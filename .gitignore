@@ -1,0 +1,60 @@
+# Rust (Cargo.lock is committed: this is a binary)
+target/
+**/*.rs.bk
+*.pdb
+
+# Decompiled game code and game files
+.decompiled/
+*.class
+*.jar
+__pycache__/
+
+# Raw captures and logs (may contain Steam IDs, IPs, passwords)
+captures/
+*.pcap
+*.pcapng
+logs/
+.log/
+.logs/
+*.log
+
+# Local config, secrets and server data
+.env
+.env.*
+!.env.example
+*.local.toml
+/server.toml
+*.pem
+*.key
+/data/
+/saves/
+*.db
+*.db-*
+*.sqlite*
+
+# Profiling
+flamegraph.svg
+perf.data*
+*.etl
+
+# IDE and OS
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# AI agents (local only)
+opencode/
+.opencode/
+.codex/
+.claude/
+AGENTS.md
+AGENTS.override.md
+CODEX.md
+CLAUDE.md
+
+# Sanitized captures used as test fixtures (keep last)
+!**/tests/fixtures/**/*.pcap
+!**/tests/fixtures/**/*.pcapng
