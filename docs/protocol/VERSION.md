@@ -33,3 +33,27 @@ from the standalone Rust implementation.
 
 **UNVERIFIED** — Steam mode, second-factor login and world entry. See the
 [first connection plan](FIRST_CONNECTION.md) for the next checks.
+
+## README packet coverage
+
+Run `python .github/scripts/packet_coverage.py` from the repository root
+with Python 3.11+ and stable Rust. The script runs the protocol integration
+tests and updates both SVGs and the marked README section on success.
+Pull requests produce a preview artifact when the charts change. Pushes
+and manual runs on `main` also commit changed output with the GitHub token.
+Branch rules must permit the bot to push for automatic publication.
+
+In a new protocol integration test, import `mod coverage;` and call
+`coverage::record(body);` after verifying a sanitized fixture. Supply a
+complete game envelope, an offline RakNet packet or a connected control
+body. Record both directions when they use different IDs. Exclude synthetic
+packets, fragments and negative cases. The collector stores only IDs and
+counts each once, even when multiple variants pass. This measures codec
+tests, not live gameplay.
+
+The [catalog](coverage.toml) records the size of the Build 42.23.0
+`PacketTypes.PacketType` enum (306), selected labels and the
+[RakNet evidence](RAKNET.md#message-coverage).
+Game keys are decimal and RakNet keys are hex. New tested IDs appear
+automatically with numeric labels until a name is added. Recheck the
+catalog against the reference build when changing the target version.
