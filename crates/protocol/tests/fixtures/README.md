@@ -41,6 +41,36 @@ identifier matches `reply1-a` and the client identifier is ASCII `client01`.
 
 Never save the full A8 payload or original game, voice or identifier fields.
 
+## Game Login exchange
+
+These are complete game envelopes from the [Login traces](../../../../docs/protocol/LOGIN.md).
+The following filenames omit the `.bin` suffix. They contain no RakNet headers.
+
+| Fixture | Frames | Redaction |
+| --- | --- | --- |
+| `login` | A8 third body, checked against B11 | Retain lengths, version and type. Substitute `Tester` and 60 ASCII X bytes. |
+| `region` | A21–33 | Retain the first seven bytes of the joined message and zero the table. |
+| `details-first`, `details-last` | A73, last record of A204 | Retain the first 17 bytes and zero all part data. |
+| `details-client` | A206, B208 | Five unchanged bytes without part data. |
+| `profile-zero`, `profile-one` | A304/B236, B242 | Four unchanged request bytes with slot number only. |
+
+The zeroed payloads validate framing only. They are never supplied to a game client.
+
+## Profile and queue fixtures
+
+These are complete [profile exchange](../../../../docs/protocol/PROFILE.md)
+envelopes after reassembly. The following names omit `.bin`.
+
+| Fixture | Frames | Changes |
+| --- | --- | --- |
+| `absent-zero`, `absent-one` | A306, B244 | Unchanged, including the terminal slot index. |
+| `present-zero` | B238–240 | Replace coordinates with 1.25, 2.5 and 0, the name with `Tester` and all 3,994 character bytes with zero. Keep flags, lengths and version. |
+| `queue` | A316, B246 | Unchanged three-byte client request. |
+| `immediate` | A318, B248 | Unchanged four-byte server response. |
+| `outfits-request` | A320, B250 | Unchanged five-byte request for the first loading resource. |
+
+Never send the inert `present-zero` fixture to the game.
+
 ## Native loopback fixtures
 
 See [controlled transport experiments](../../../../docs/protocol/RELIABILITY.md).
@@ -55,3 +85,22 @@ a synthetic test secret and replacement GUID and clock.
 `already`, `full` and `incompatible` are server responses with a replacement
 GUID. `failed` and `banned` are synthetic responses accepted by the native
 client.
+
+## Login denials
+
+The [isolated official server](../../../../docs/protocol/AUTHENTICATION.md)
+returned `denied-version.bin` for synthetic 42.20.0, `denied-name.bin`
+for an invalid name, `denied-empty.bin` for a missing password and
+`denied-password.bin` for a mismatch on a disposable account. These are
+unmodified game bodies with RakNet metadata removed. They contain no
+credentials, usernames or network addresses.
+
+## Generated world encoder references
+
+Both joins have the same first region. `world-region.bin` contains the first
+165 table bytes after the seven-byte game prefix with the first XYZ values
+zeroed. `world-header.bin` is [0,90) in the reassembled ConnectionDetails
+block. `world-climate.bin` is [11447,11595) in A, with zero ticks.
+`world-dictionary.bin` is [11828,11869), ending before the first item.
+These small framing examples contain no save data, credentials, private
+settings, timestamps, account identifiers or complete world payloads.
