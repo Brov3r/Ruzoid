@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 md-5 = "0.10"
-bcrypt = "0.17"
+bcrypt = "0.19"
 argon2 = { version = "0.5", features = ["std"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
