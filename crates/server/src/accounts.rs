@@ -160,8 +160,13 @@ fn matches_hash(secret: &[u8], phc: &str) -> anyhow::Result<bool> {
 /// Rejects empty passwords and failures in the client-compatible transform.
 fn credential(password: &str) -> anyhow::Result<Vec<u8>> {
     use md5::{Digest, Md5};
+    use std::fmt::Write;
+
     ensure!(!password.is_empty(), "password required");
-    let digest = format!("{:x}", Md5::digest(password.as_bytes()));
+    let mut digest = String::with_capacity(32);
+    for byte in Md5::digest(password.as_bytes()) {
+        write!(&mut digest, "{byte:02x}")?;
+    }
     crate::settings::transport_secret(&digest)
 }
 
