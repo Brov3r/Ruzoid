@@ -104,3 +104,32 @@ block. `world-climate.bin` is [11447,11595) in A, with zero ticks.
 `world-dictionary.bin` is [11828,11869), ending before the first item.
 These small framing examples contain no save data, credentials, private
 settings, timestamps, account identifiers or complete world payloads.
+
+## Initial terrain and completion
+
+`regions-full.bin` is A363. `queue-done.bin` and `queue-done-reply.bin`
+are A680 and A682. `zip-one.bin` reduces A404 to one request with synthetic
+coordinates and ID. `zip-current.bin` is the stock loopback server reply
+to the corresponding cached chunk request number three. See
+[terrain](../../../../docs/protocol/TERRAIN.md).
+
+## Character creation
+
+`create-player.bin` is the sanitized 610-byte A670 submission described
+in [CreatePlayer](../../../../docs/protocol/CREATE.md). A672 contributes
+only small fields of the [creation reply](../../../../docs/protocol/CHARACTER.md).
+The following offsets exclude the four-byte game header, except for the
+header fixture itself.
+
+| Fixture | Source | Sanitization |
+| --- | --- | --- |
+| `created-header.bin` | Game header and player [0,28) | Substitute synthetic coordinates |
+| `created-belt.bin` | First inventory group [231,295) | Clear the instance ID |
+| `created-stats.bin` | [856,1055) | Initial status and one healthy body part |
+| `created-thermal.bin` | [2543,2662) | Initial body conditions and first thermal node |
+| `created-skills.bin` | [3302,3501) | Starting skills and initial player flags |
+| `created-equipment.bin` | [3501,3661) | Equip locations, inventory references and player tail |
+
+The loading fixtures keep request envelopes, empty replies, framing and
+isolated fields as described in [loading evidence](../../../../docs/protocol/LOADING.md#test-evidence-and-limits).
+No fixture provides an inventory, player save or registry to the server.

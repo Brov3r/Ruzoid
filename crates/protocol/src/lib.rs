@@ -23,7 +23,11 @@
 //! # Ok::<(), DecodeError>(())
 //! ```
 
+pub mod character;
+pub mod create;
+pub mod loading;
 pub mod login;
 pub mod profile;
 pub mod raknet;
+pub mod terrain;
 pub mod world;
