@@ -308,12 +308,12 @@ pub(crate) fn authenticate(
         }
         let ip = u32::from(ip);
         if policy.max_accounts_per_ip != 0 {
-            let count: u64 = tx.query_row(
+            let count: i64 = tx.query_row(
                 "SELECT count(*) FROM players WHERE registered_ip=?",
                 [ip],
                 |r| r.get(0),
             )?;
-            if count >= u64::from(policy.max_accounts_per_ip) {
+            if count >= i64::from(policy.max_accounts_per_ip) {
                 return Ok(Err(AccessDenied::MaxAccountsReached));
             }
         }
