@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="328 28 472 54" width="472" height="54" role="img" aria-labelledby="title">
+    <title id="title">Ruzoid</title>
+    <defs>
+        <linearGradient id="rust">
+            <stop stop-color="#f17832"/>
+            <stop offset="1" stop-color="#db4540"/>
+        </linearGradient>
+        <g id="link" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+            <path opacity=".36" d="M0 30h50l25 25h42m38 0h36l23-23h22M0 80h66l12-12h26m67 0h21l10 10h16"/>
+            <path class="packet" d="M0 30h50l25 25h42m38 0h36l23-23h22"/>
+            <circle cx="136" cy="55" r="19" opacity=".55"/>
+            <circle cx="236" cy="32" r="2.5"/>
+            <circle cx="218" cy="78" r="2" fill="currentColor"/>
+        </g>
+    </defs>
+    <style>
+        text { font-family: Inter, "Segoe UI", sans-serif; text-anchor: middle; }
+        .packet { stroke-dasharray: 14 150; animation: flow 4s linear infinite; }
+        @keyframes flow { to { stroke-dashoffset: -164; } }
+        @media (prefers-color-scheme: dark) {
+            #rust stop:first-child { stop-color: #ffb463; }
+            #rust stop:last-child { stop-color: #ff735c; }
+        }
+        @media (prefers-reduced-motion: reduce) { .packet { animation: none; } }
+    </style>
+    <g fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <g color="#ed6050" stroke="currentColor">
+            <use href="#link" transform="rotate(180 400 55)"/>
+            <rect x="654" y="47" width="20" height="13" rx="2"/>
+            <path d="M664 60v4m-5 0h10"/>
+        </g>
+    </g>
+    <text x="434" y="74" font-size="56" font-weight="800" letter-spacing="-2" fill="url(#rust)" textLength="188" lengthAdjust="spacingAndGlyphs">Ruzoid</text>
+</svg>

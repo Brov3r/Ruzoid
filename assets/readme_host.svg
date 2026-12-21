@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 28 272 54" width="272" height="54" role="img" aria-labelledby="title">
+    <title id="title">Server</title>
+    <defs>
+        <g id="link" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5">
+            <path opacity=".36" d="M0 30h50l25 25h42m38 0h36l23-23h22M0 80h66l12-12h26m67 0h21l10 10h16"/>
+            <path class="packet" d="M0 30h50l25 25h42m38 0h36l23-23h22"/>
+            <circle cx="136" cy="55" r="19" opacity=".55"/>
+            <circle cx="236" cy="32" r="2.5"/>
+            <circle cx="218" cy="78" r="2" fill="currentColor"/>
+        </g>
+    </defs>
+    <style>
+        .packet { stroke-dasharray: 14 150; animation: flow 4s linear infinite; }
+        @keyframes flow { to { stroke-dashoffset: -164; } }
+        @media (prefers-reduced-motion: reduce) { .packet { animation: none; } }
+    </style>
+    <g fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <g color="#ed8739" stroke="currentColor">
+            <use href="#link"/>
+            <rect x="127" y="46" width="18" height="7" rx="2"/>
+            <rect x="127" y="57" width="18" height="7" rx="2"/>
+            <path d="M131 49.5h1m-1 11h1"/>
+        </g>
+    </g>
+</svg>

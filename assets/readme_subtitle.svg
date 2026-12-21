@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 248 22" width="248" height="22" role="img" aria-labelledby="title">
+    <title id="title">Project Zomboid • Dedicated Server</title>
+    <style>
+        text { font: 15px Inter, "Segoe UI", sans-serif; fill: #59636e; }
+        @media (prefers-color-scheme: dark) { text { fill: #aab4bf; } }
+    </style>
+    <text x="124" y="13" text-anchor="middle" textLength="242" lengthAdjust="spacingAndGlyphs">Project Zomboid • Dedicated Server</text>
+</svg>

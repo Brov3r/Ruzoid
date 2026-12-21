@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 836 130" width="836" height="130" role="img" aria-labelledby="title description">
+    <title id="title">Vanilla packet coverage for Project Zomboid Build 42.23.0</title>
+    <desc id="description">13 packet types with at least one supported variant, 293 remaining.</desc>
+    <defs>
+        <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
+        <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+            <use href="#cell" fill="#9299a3" fill-opacity=".4"/>
+        </pattern>
+    </defs>
+    <style>
+        text { font: 600 18px "Segoe UI", sans-serif; fill: #24292f; }
+        .count { font-size: 16px; fill: #59636e; }
+        @media (prefers-color-scheme: dark) {
+            text { fill: #e6edf3; }
+            .count { fill: #adbac7; }
+        }
+    </style>
+    <path d="M1 -28V94" stroke="#9299a3" stroke-opacity=".4"/>
+    <text x="22" y="-12">Vanilla</text>
+    <text x="834" y="-12" text-anchor="end" class="count">13 / 306 · 4.2%</text>
+    <g transform="translate(20)">
+        <rect width="816" height="96" fill="url(#grid)"/>
+        <rect y="96" width="0" height="16" fill="url(#grid)"/>
+    </g>
+    <g fill="#26a641">
+        <use href="#cell" x="36" y="0"><title>Login</title></use>
+        <use href="#cell" x="52" y="0"><title>LoginQueueRequest</title></use>
+        <use href="#cell" x="68" y="0"><title>LoginQueueDone</title></use>
+        <use href="#cell" x="84" y="0"><title>LoadPlayerProfile</title></use>
+        <use href="#cell" x="100" y="0"><title>CreatePlayer</title></use>
+        <use href="#cell" x="676" y="0"><title>RequestZipList</title></use>
+        <use href="#cell" x="692" y="0"><title>NotRequiredInZip</title></use>
+        <use href="#cell" x="708" y="0"><title>RequestData</title></use>
+        <use href="#cell" x="20" y="32"><title>AccessDenied</title></use>
+        <use href="#cell" x="260" y="32"><title>SpawnRegion</title></use>
+        <use href="#cell" x="676" y="48"><title>IsoRegionClientRequestFullUpdate</title></use>
+        <use href="#cell" x="244" y="64"><title>FishingData</title></use>
+        <use href="#cell" x="644" y="80"><title>RadioServerData</title></use>
+    </g>
+</svg>

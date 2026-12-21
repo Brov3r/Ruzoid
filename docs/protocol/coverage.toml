@@ -1,0 +1,46 @@
+# Build-specific labels and bounds. Passing fixture tests determine coverage.
+version = "42.23.0"
+game_count = 306
+
+[game]
+1 = "Login"
+2 = "LoginQueueRequest"
+3 = "LoginQueueDone"
+4 = "LoadPlayerProfile"
+5 = "CreatePlayer"
+41 = "RequestZipList"
+42 = "NotRequiredInZip"
+43 = "RequestData"
+102 = "AccessDenied"
+117 = "SpawnRegion"
+194 = "IsoRegionClientRequestFullUpdate"
+218 = "FishingData"
+294 = "RadioServerData"
+
+[raknet]
+00 = "Connected ping"
+01 = "Unconnected ping"
+03 = "Connected pong"
+05 = "Open connection request 1"
+06 = "Open connection reply 1"
+07 = "Open connection request 2"
+08 = "Open connection reply 2"
+09 = "Connection request"
+10 = "Connection accepted"
+11 = "Connection failed"
+12 = "Already connected"
+13 = "New incoming connection"
+14 = "Server full"
+15 = "Disconnect"
+17 = "Banned"
+18 = "Invalid password"
+19 = "Incompatible protocol"
+1c = "Unconnected pong"
+2c = "Voice request"
+2d = "Voice reply"
+
+[unverified]
+1f = "Remote disconnection"
+20 = "Remote connection lost"
+21 = "Remote incoming connection"
+2e = "Voice channel close"

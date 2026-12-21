@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 114 130" width="114" height="130" role="img" aria-labelledby="title description">
+    <title id="title">RakNet message coverage for Project Zomboid Build 42.23.0</title>
+    <desc id="description">20 covered, 4 unverified.</desc>
+    <defs>
+        <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
+        <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+            <use href="#cell" fill="#9299a3" fill-opacity=".4"/>
+        </pattern>
+    </defs>
+    <style>
+        text { font: 600 18px "Segoe UI", sans-serif; fill: #24292f; }
+        .count { font-size: 16px; fill: #59636e; }
+        @media (prefers-color-scheme: dark) {
+            text { fill: #e6edf3; }
+            .count { fill: #adbac7; }
+        }
+    </style>
+    <text x="48" y="-12" text-anchor="middle">RakNet</text>
+    <g fill="#26a641">
+        <use href="#cell" x="16" y="0"><title>00 Connected ping</title></use>
+        <use href="#cell" x="32" y="0"><title>01 Unconnected ping</title></use>
+        <use href="#cell" x="48" y="0"><title>03 Connected pong</title></use>
+        <use href="#cell" x="64" y="0"><title>05 Open connection request 1</title></use>
+        <use href="#cell" x="16" y="16"><title>06 Open connection reply 1</title></use>
+        <use href="#cell" x="32" y="16"><title>07 Open connection request 2</title></use>
+        <use href="#cell" x="48" y="16"><title>08 Open connection reply 2</title></use>
+        <use href="#cell" x="64" y="16"><title>09 Connection request</title></use>
+        <use href="#cell" x="16" y="32"><title>10 Connection accepted</title></use>
+        <use href="#cell" x="32" y="32"><title>11 Connection failed</title></use>
+        <use href="#cell" x="48" y="32"><title>12 Already connected</title></use>
+        <use href="#cell" x="64" y="32"><title>13 New incoming connection</title></use>
+        <use href="#cell" x="16" y="48"><title>14 Server full</title></use>
+        <use href="#cell" x="32" y="48"><title>15 Disconnect</title></use>
+        <use href="#cell" x="48" y="48"><title>17 Banned</title></use>
+        <use href="#cell" x="64" y="48"><title>18 Invalid password</title></use>
+        <use href="#cell" x="16" y="64"><title>19 Incompatible protocol</title></use>
+        <use href="#cell" x="32" y="64"><title>1c Unconnected pong</title></use>
+        <use href="#cell" x="48" y="64"><title>2c Voice request</title></use>
+        <use href="#cell" x="64" y="64"><title>2d Voice reply</title></use>
+    </g>
+    <g fill="#d59216">
+        <use href="#cell" x="16" y="80"><title>1f Remote disconnection</title></use>
+        <use href="#cell" x="32" y="80"><title>20 Remote connection lost</title></use>
+        <use href="#cell" x="48" y="80"><title>21 Remote incoming connection</title></use>
+        <use href="#cell" x="64" y="80"><title>2e Voice channel close</title></use>
+    </g>
+</svg>
