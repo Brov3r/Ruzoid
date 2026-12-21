@@ -9,7 +9,7 @@ publish = false
 md-5 = "0.10"
 bcrypt = "0.19"
 argon2 = { version = "0.5", features = ["std"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 anyhow = "1"

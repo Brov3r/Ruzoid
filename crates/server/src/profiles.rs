@@ -120,7 +120,7 @@ impl Job {
                 Ok((
                     [r.get::<_, f32>(0)?, r.get(1)?, r.get(2)?],
                     r.get::<_, i32>(3)?,
-                    r.get::<_, usize>(4)?,
+                    r.get::<_, i64>(4)?,
                     r.get::<_, Vec<u8>>(5)?,
                     r.get::<_, String>(6)?,
                 ))
@@ -130,7 +130,7 @@ impl Job {
             None => (Reply::Absent(PlayerSlot(0)).encode()?, false),
             Some((position, version, size, bytes, name)) => {
                 ensure!(
-                    version == 253 && size == bytes.len(),
+                    version == 253 && usize::try_from(size)? == bytes.len(),
                     "incompatible saved character"
                 );
                 let stored = bytes.get(10..22).context("incomplete player position")?;
