@@ -1,0 +1,37 @@
+# Ruzoid reads this file at startup. Unknown keys stop startup.
+name = "Ruzoid"
+# Public message shown by the stock chat after joining the world.
+motd = ""
+bind = "127.0.0.1"
+port = 16261
+database = "data/players.sqlite3"
+# Empty allows incoming connections without a transport password.
+password = ""
+banned_ips = []
+
+# Repeat this block to replace spawn lists at startup. Omit profession
+# to replace all jobs in the region. Job rules override regional ones.
+# [[spawn]]
+# region = "Muldraugh, KY"
+# profession = "chef"
+# points = [[10770, 10271, 0], [10637, 10267, 0]]
+
+[auth]
+# Player slots are separate from transport connections.
+max_players = 32
+auto_register = true
+allow_non_ascii = false
+# Zero disables the per-address registration or latency limit.
+max_accounts_per_ip = 0
+ping_limit_ms = 0
+attempts_per_minute = 30
+login_timeout_secs = 15
+
+[rcon]
+# Reserved for the future RCON listener. Use a separate secret.
+password = ""
+
+[logging]
+# off, error, warn, info, debug, trace
+console = "info"
+file = "info"

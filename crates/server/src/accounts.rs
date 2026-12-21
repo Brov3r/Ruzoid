@@ -1,0 +1,412 @@
+//! Local password administration, versioned storage and worker-side game admission.
+//!
+//! Startup and CLI work run synchronously. Online checks have a single database owner.
+use crate::settings::Auth;
+use anyhow::{Context, ensure};
+use argon2::{
+    Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::{
+        SaltString,
+        rand_core::{OsRng, RngCore},
+    },
+};
+use protocol::login::AccessDenied;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::net::Ipv4Addr;
+use std::{
+    io::{self, IsTerminal, Read},
+    path::Path,
+    time::Duration,
+};
+
+/// Opens `path` and atomically initializes the account schema if needed.
+///
+/// # Errors
+///
+/// Propagates directory, SQLite and migration errors, including newer schemas.
+pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(3))?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    let tx = db.transaction()?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
+        0 => tx.execute_batch(
+            "CREATE TABLE players (
+            id INTEGER PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE CHECK(length(username) BETWEEN 1 AND 64),
+            password_phc TEXT NOT NULL CHECK(length(password_phc) BETWEEN 1 AND 256),
+            created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        ) STRICT;
+        PRAGMA user_version=1;",
+        )?,
+        1 | 2 => {
+            tx.prepare("SELECT id, username, password_phc, created_at FROM players LIMIT 0")?;
+        }
+        _ => anyhow::bail!("unsupported database schema version {version}"),
+    }
+    if version < 2 {
+        migrate(&tx)?;
+    }
+    tx.prepare(
+        "SELECT username_key,game_credential,registered_ip,last_login FROM players LIMIT 0",
+    )?;
+    tx.prepare("SELECT username_key, reason FROM bans LIMIT 0")?;
+    tx.commit()?;
+    Ok(db)
+}
+
+/// Stable database identity for an admitted player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayerId(
+    /// SQLite primary key, independent of transport identity.
+    pub(crate) i64,
+);
+
+/// Successful admission to the world setup boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Grant {
+    /// Database identity of this session.
+    pub(crate) player: PlayerId,
+    /// Whether this admission created the account.
+    pub(crate) registered: bool,
+}
+
+/// Adds canonical account keys and preserves legacy password verifiers.
+///
+/// # Errors
+///
+/// Aborts the enclosing `tx` on schema errors, invalid names or case collisions.
+fn migrate(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+    tx.execute_batch("ALTER TABLE players ADD COLUMN username_key TEXT;
+    ALTER TABLE players ADD COLUMN game_credential INTEGER NOT NULL DEFAULT 0 CHECK(game_credential IN (0,1));
+    ALTER TABLE players ADD COLUMN registered_ip INTEGER;
+    ALTER TABLE players ADD COLUMN last_login INTEGER;
+    CREATE UNIQUE INDEX players_key ON players(username_key);
+    CREATE INDEX players_registration ON players(registered_ip);
+    CREATE TABLE bans(username_key TEXT PRIMARY KEY,reason TEXT NOT NULL CHECK(length(reason)<=256)) STRICT;")?;
+    let mut names = tx.prepare(
+        "SELECT id, CASE WHEN length(CAST(username AS BLOB)) <= 256 THEN username END FROM players",
+    )?;
+    let mut rows = names.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        tx.execute(
+            "UPDATE players SET username_key=? WHERE id=?",
+            params![name.to_lowercase(), id],
+        )
+        .context("migrate unique account names")?;
+    }
+    tx.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+/// Returns a bounded Argon2id engine for both local and online checks.
+///
+/// # Errors
+///
+/// Reports inconsistent local memory, time, lane or output settings.
+fn engine() -> anyhow::Result<Argon2<'static>> {
+    Ok(Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        Params::new(19 * 1024, 2, 1, Some(32))?,
+    ))
+}
+
+/// Hashes `secret` with a fresh 128-bit salt and returns its PHC string.
+///
+/// # Errors
+///
+/// Propagates randomness, salt encoding and hash computation failures.
+fn hash(secret: &[u8]) -> anyhow::Result<String> {
+    let mut salt = [0u8; 16];
+    OsRng
+        .try_fill_bytes(&mut salt)
+        .map_err(|_| anyhow::anyhow!("salt generation failed"))?;
+    let salt = SaltString::encode_b64(&salt)?;
+    Ok(engine()?.hash_password(secret, &salt)?.to_string())
+}
+
+/// Compares `secret` with `phc` and returns false only for an ordinary mismatch.
+///
+/// # Errors
+///
+/// Rejects malformed or unexpected parameters before allocating Argon2 memory.
+fn matches_hash(secret: &[u8], phc: &str) -> anyhow::Result<bool> {
+    let hash = PasswordHash::new(phc)?;
+    let engine = engine()?;
+    ensure!(
+        hash.algorithm.as_str() == "argon2id"
+            && hash.version == Some(19)
+            && Params::try_from(&hash)? == *engine.params(),
+        "unsupported account password format"
+    );
+    match engine.verify_password(secret, &hash) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::Password) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Converts a local `password` to the credential carried by this game build.
+///
+/// # Errors
+///
+/// Rejects empty passwords and failures in the client-compatible transform.
+fn credential(password: &str) -> anyhow::Result<Vec<u8>> {
+    use md5::{Digest, Md5};
+    ensure!(!password.is_empty(), "password required");
+    let digest = format!("{:x}", Md5::digest(password.as_bytes()));
+    crate::settings::transport_secret(&digest)
+}
+
+/// Checks the trimmed `name` against the reference rules and `allow_non_ascii`.
+///
+/// # Errors
+///
+/// Returns a localized rejection for invalid characters, length or reserved names.
+pub(crate) fn validate_name(name: &str, allow_non_ascii: bool) -> Result<(), AccessDenied> {
+    if !allow_non_ascii && !name.is_ascii() {
+        return Err(AccessDenied::NonAsciiCharacters);
+    }
+    if !(2..=32).contains(&name.encode_utf16().count())
+        || name.trim() != name
+        || name
+            .chars()
+            .any(|c| c.is_control() || ";@$,\\/.'?\"".contains(c))
+        || (name != "admin" && name.to_lowercase().starts_with("admin"))
+    {
+        return Err(AccessDenied::InvalidUsername);
+    }
+    Ok(())
+}
+
+/// Changes the local account ban for `name` in `db`, including unregistered names.
+///
+/// `reason` is absent when unbanning, empty for an unexplained ban or public
+/// text for the client. A ban applies to all case variants on future logins.
+///
+/// # Errors
+///
+/// Rejects invalid names or reasons, missing bans on removal and database errors.
+pub(crate) fn ban(db: &Connection, name: &str, reason: Option<&str>) -> anyhow::Result<()> {
+    validate_name(name, true).map_err(|_| anyhow::anyhow!("invalid account name"))?;
+    let key = name.to_lowercase();
+    if let Some(reason) = reason {
+        if !reason.is_empty() {
+            AccessDenied::BannedReason(reason.to_owned()).encode()?;
+        }
+        db.execute(
+            "INSERT INTO bans (username_key,reason) VALUES (?1,?2)
+            ON CONFLICT(username_key) DO UPDATE SET reason=excluded.reason",
+            params![key, reason],
+        )?;
+    } else {
+        ensure!(
+            db.execute("DELETE FROM bans WHERE username_key=?", [key])? == 1,
+            "no matching ban"
+        );
+    }
+    Ok(())
+}
+
+/// Stored verifier and canonical spelling for a single lookup.
+struct Account {
+    /// Internal immutable identifier.
+    id: PlayerId,
+    /// Case-sensitive account name.
+    name: String,
+    /// Bounded local PHC string.
+    phc: String,
+    /// False for a legacy CLI password awaiting local migration.
+    game: bool,
+}
+
+/// Finds `name` case-insensitively in `db`, preserving exact spelling.
+///
+/// # Errors
+///
+/// Propagates database failures and rejects malformed rows without treating them as missing.
+fn lookup(db: &Connection, name: &str) -> anyhow::Result<Option<Account>> {
+    Ok(db
+        .query_row(
+            "SELECT id,
+        CASE WHEN length(CAST(username AS BLOB))<=256 THEN username END,
+        CASE WHEN length(CAST(password_phc AS BLOB))<=256 THEN password_phc END,
+        game_credential FROM players WHERE username_key=?",
+            [name.to_lowercase()],
+            |row| {
+                Ok(Account {
+                    id: PlayerId(row.get(0)?),
+                    name: row.get(1)?,
+                    phc: row.get(2)?,
+                    game: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Checks `name` and game `secret` under `policy` for source `ip`.
+///
+/// Runs only on the dedicated database worker. A successful transaction updates
+/// the last login or creates exactly one account. `cancelled` prevents committing
+/// work for a session that expired during password processing.
+///
+/// # Errors
+///
+/// An outer failure denotes storage or password engine errors. An inner error
+/// is a client denial. Both roll back the transaction.
+pub(crate) fn authenticate(
+    db: &mut Connection,
+    policy: Auth,
+    ip: Ipv4Addr,
+    name: &str,
+    secret: &[u8],
+    cancelled: impl Fn() -> bool,
+) -> anyhow::Result<Result<Grant, AccessDenied>> {
+    let key = name.to_lowercase();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ban: Option<String> = tx
+        .query_row(
+            "SELECT CASE WHEN length(CAST(reason AS BLOB))<=256 THEN reason END
+         FROM bans WHERE username_key=?",
+            [&key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(reason) = ban {
+        return Ok(Err(if reason.is_empty() {
+            AccessDenied::Banned
+        } else {
+            AccessDenied::BannedReason(reason)
+        }));
+    }
+    let grant = if let Some(account) = lookup(&tx, name)? {
+        if !account.game || !matches_hash(secret, &account.phc)? {
+            return Ok(Err(AccessDenied::InvalidUsernamePassword));
+        }
+        if name != account.name {
+            return Ok(Err(AccessDenied::InvalidUsername));
+        }
+        tx.execute(
+            "UPDATE players SET last_login=unixepoch() WHERE id=?",
+            [account.id.0],
+        )?;
+        Grant {
+            player: account.id,
+            registered: false,
+        }
+    } else {
+        if !policy.auto_register || name == "admin" {
+            return Ok(Err(AccessDenied::UnknownUsername));
+        }
+        let ip = u32::from(ip);
+        if policy.max_accounts_per_ip != 0 {
+            let count: u64 = tx.query_row(
+                "SELECT count(*) FROM players WHERE registered_ip=?",
+                [ip],
+                |r| r.get(0),
+            )?;
+            if count >= u64::from(policy.max_accounts_per_ip) {
+                return Ok(Err(AccessDenied::MaxAccountsReached));
+            }
+        }
+        let phc = hash(secret)?;
+        tx.execute("INSERT INTO players (username,username_key,password_phc,game_credential,registered_ip,last_login)
+            VALUES (?1,?2,?3,1,?4,unixepoch())",params![name,key,phc,ip])?;
+        Grant {
+            player: PlayerId(tx.last_insert_rowid()),
+            registered: true,
+        }
+    };
+    if cancelled() {
+        return Ok(Err(AccessDenied::Denied));
+    }
+    tx.commit()?;
+    Ok(Ok(grant))
+}
+
+/// Reads one piped password for `action` and local account `name` in `db`.
+///
+/// # Errors
+///
+/// Requires a noninteractive UTF-8 input of at most 1,024 bytes plus a line ending.
+/// Propagates validation, password processing and database failures.
+pub(crate) fn run(db: &Connection, action: &str, name: &str) -> anyhow::Result<()> {
+    ensure!(
+        !io::stdin().is_terminal(),
+        "pipe the password through standard input"
+    );
+    let mut input = String::new();
+    io::stdin().lock().take(1027).read_to_string(&mut input)?;
+    let password = input
+        .strip_suffix("\r\n")
+        .or_else(|| input.strip_suffix('\n'))
+        .unwrap_or(&input);
+    apply(db, action, name, password)
+}
+
+/// Creates, checks or upgrades `name` with `password` in `db` as requested by `action`.
+///
+/// # Errors
+///
+/// Rejects invalid values, unknown actions, duplicate accounts, failed authentication,
+/// unexpected stored hash parameters and I/O or entropy failures.
+fn apply(db: &Connection, action: &str, name: &str, password: &str) -> anyhow::Result<()> {
+    ensure!(
+        (1..=64).contains(&name.encode_utf16().count())
+            && name.trim() == name
+            && !name.chars().any(char::is_control),
+        "invalid account name"
+    );
+    ensure!(
+        (1..=1024).contains(&password.len()) && !password.contains(['\n', '\r', '\0']),
+        "invalid password input"
+    );
+    match action {
+        "create" => {
+            validate_name(name, true).map_err(|_| anyhow::anyhow!("invalid game account name"))?;
+            let phc = hash(&credential(password)?)?;
+            db.execute(
+                "INSERT INTO players (username,username_key,password_phc,game_credential)
+                VALUES (?1,?2,?3,1)",
+                params![name, name.to_lowercase(), phc],
+            )
+            .context("create local account")?;
+        }
+        "verify" => {
+            let account = lookup(db, name)?.context("account verification failed")?;
+            ensure!(name == account.name, "account verification failed");
+            if account.game {
+                ensure!(
+                    matches_hash(&credential(password)?, &account.phc)?,
+                    "account verification failed"
+                );
+            } else {
+                ensure!(
+                    matches_hash(password.as_bytes(), &account.phc)?,
+                    "account verification failed"
+                );
+                let phc = hash(&credential(password)?)?;
+                let changed = db.execute(
+                    "UPDATE players SET password_phc=?1,game_credential=1
+                     WHERE id=?2 AND password_phc=?3 AND game_credential=0",
+                    params![phc, account.id.0, account.phc],
+                )?;
+                ensure!(changed == 1, "account changed during upgrade");
+            }
+        }
+        _ => anyhow::bail!("unknown account operation"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/accounts.rs"]
+mod tests;
