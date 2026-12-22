@@ -12,7 +12,10 @@
 //! assert_eq!(packet[2], 0x75);
 //! # Ok::<(), protocol::login::Error>(())
 //! ```
-use crate::login::{Error, PART_SIZE, RegionId};
+use crate::{
+    connected::GameTime,
+    login::{Error, PART_SIZE, RegionId},
+};
 
 /// Maximum reassembled message supported at the smallest RakNet MTU.
 const REGION_LIMIT: usize = 64 * (576 - 60);
@@ -21,15 +24,15 @@ const WINDOW: usize = 204800;
 
 /// Big-endian writer for the fixed set of fields used by world setup.
 #[derive(Default)]
-struct Writer(
+pub(crate) struct Writer(
     /// Bytes in transmission order.
-    Vec<u8>,
+    pub(crate) Vec<u8>,
 );
 
 /// Wire primitives shared by the table and dictionary encoders.
 impl Writer {
     /// Appends signed `value` in network order.
-    fn int(&mut self, value: i32) {
+    pub(crate) fn int(&mut self, value: i32) {
         self.0.extend(value.to_be_bytes());
     }
 
@@ -62,7 +65,7 @@ impl Writer {
     /// # Errors
     ///
     /// Rejects lengths beyond a signed short.
-    fn utf(&mut self, text: &str) -> Result<(), Error> {
+    pub(crate) fn utf(&mut self, text: &str) -> Result<(), Error> {
         self.short(text.len())?;
         self.0.extend(text.as_bytes());
         Ok(())
@@ -256,18 +259,34 @@ pub struct InitialState {
     pub mushroom: String,
 }
 
-/// Encodes `state` as the initial game clock and dynamic radio table in `w`.
+/// Appends the ordinary user role shared by world setup and player admission to `w`.
+///
+/// # Errors
+///
+/// Propagates an unrepresentable role name or description after any earlier fields.
+pub(crate) fn user_role(w: &mut Writer) -> Result<(), Error> {
+    w.utf("user")?;
+    w.utf("Have no capabilities.")?;
+    for component in [0.9f32, 0.9, 0.9, 1.0] {
+        w.0.extend(component.to_be_bytes());
+    }
+    w.int(2000);
+    w.0.extend([1, 1, 1]);
+    Ok(())
+}
+
+/// Appends the validated clock `time` and its dynamic radio table to `w`.
 ///
 /// # Errors
 ///
 /// Returns an error on unrepresentable strings or table lengths.
-fn game_time(w: &mut Writer, state: &InitialState) -> Result<(), Error> {
+pub(crate) fn game_time(w: &mut Writer, time: &GameTime) -> Result<(), Error> {
     w.0.extend(1.0f32.to_be_bytes());
-    w.int(0);
+    w.int(time.nights_survived);
     w.int(750);
-    w.0.extend(0.0f32.to_be_bytes());
-    w.0.extend(9.0f32.to_be_bytes());
-    for value in [8, 6, 1993, 0, 0, 0] {
+    w.0.extend(time.previous_hour.to_be_bytes());
+    w.0.extend(time.hour.to_be_bytes());
+    for value in [time.day, time.month, time.year, 0, 0, 0] {
         w.int(value);
     }
     w.0.push(1);
@@ -279,7 +298,7 @@ fn game_time(w: &mut Writer, state: &InitialState) -> Result<(), Error> {
     w.string("name")?;
     w.string("Automated Emergency Broadcast System")?;
     w.string("freq")?;
-    w.number(f64::from(state.frequency));
+    w.number(f64::from(time.frequency));
     w.string("category")?;
     w.string("Emergency")?;
     w.string("uuid")?;
@@ -289,7 +308,7 @@ fn game_time(w: &mut Writer, state: &InitialState) -> Result<(), Error> {
     w.string("airCounterMultiplier")?;
     w.number(1.0);
     w.string("lastWipe")?;
-    w.number(f64::from(state.last_wipe));
+    w.number(f64::from(time.last_wipe));
     Ok(())
 }
 
@@ -384,13 +403,7 @@ impl ConnectionDetails<'_> {
         w.0.push(0);
         w.int(i32::from(self.capacity));
         w.0.extend([0, 0]);
-        w.utf("user")?;
-        w.utf("Have no capabilities.")?;
-        for component in [0.9f32, 0.9, 0.9, 1.0] {
-            w.0.extend(component.to_be_bytes());
-        }
-        w.int(2000);
-        w.0.extend([1, 1, 1]);
+        user_role(&mut w)?;
         w.utf("Muldraugh, KY")?;
         w.int(0);
         for coord in [10745, 9412, 0] {
@@ -402,7 +415,7 @@ impl ConnectionDetails<'_> {
         w.int(6);
         w.options(self.sandbox)?;
         w.utf("Apocalypse")?;
-        game_time(&mut w, self.state)?;
+        game_time(&mut w, &GameTime::initial(self.state))?;
         erosion(&mut w);
         globals(&mut w)?;
         w.int(self.state.reset_id);

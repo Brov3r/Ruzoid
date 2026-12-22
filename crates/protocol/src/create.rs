@@ -74,10 +74,10 @@ pub struct CreatePlayer<'a> {
     pub traits: Vec<&'a str>,
 }
 
-/// Checked reader that can recover exact byte spans without copying strings.
-struct Reader<'a>(
+/// Checked reader for shared fields of an editor submission and a saved survivor.
+pub(super) struct Reader<'a>(
     /// Unconsumed suffix of the game message.
-    &'a [u8],
+    pub(super) &'a [u8],
 );
 
 /// Field readers consume only the data of the current submission.
@@ -87,7 +87,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects a truncated field before moving the cursor.
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
+    pub(super) fn bytes(&mut self, n: usize) -> Result<&'a [u8], Error> {
         let (part, rest) = self.0.split_at_checked(n).ok_or(Error::Length)?;
         self.0 = rest;
         Ok(part)
@@ -107,7 +107,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Fails if fewer than four bytes remain.
-    fn int(&mut self) -> Result<i32, Error> {
+    pub(super) fn int(&mut self) -> Result<i32, Error> {
         Ok(i32::from_be_bytes(take(&mut self.0)?))
     }
 
@@ -116,7 +116,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects missing, negative and excessive counts.
-    fn count(&mut self, limit: usize) -> Result<usize, Error> {
+    pub(super) fn count(&mut self, limit: usize) -> Result<usize, Error> {
         let n = usize::from(u16::from_be_bytes(take(&mut self.0)?));
         if n > limit || n > self.0.len() {
             return Err(Error::Length);
@@ -129,7 +129,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects invalid lengths, malformed UTF-8 and control characters.
-    fn text(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn text(&mut self) -> Result<&'a str, Error> {
         let size = self.count(256)?;
         let value = str::from_utf8(self.bytes(size)?).map_err(|_| Error::Field)?;
         if value.chars().any(char::is_control) {
@@ -156,7 +156,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects missing, unqualified, malformed or non-vanilla identifiers.
-    fn resource(&mut self) -> Result<&'a str, Error> {
+    pub(super) fn resource(&mut self) -> Result<&'a str, Error> {
         let value = self.name()?;
         let path = value.strip_prefix("base:").ok_or(Error::Field)?;
         // A few vanilla trait IDs, including "out of shape", contain spaces.
@@ -176,7 +176,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects truncated, non-finite or out-of-range values.
-    fn number(&mut self, low: f32, high: f32) -> Result<f32, Error> {
+    pub(super) fn number(&mut self, low: f32, high: f32) -> Result<f32, Error> {
         let value = f32::from_be_bytes(take(&mut self.0)?);
         if !(low..=high).contains(&value) {
             return Err(Error::Field);
@@ -266,7 +266,7 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects unknown flags, missing payloads and excessive nested counts.
-    fn appearance(&mut self) -> Result<&'a [u8], Error> {
+    pub(super) fn appearance(&mut self) -> Result<&'a [u8], Error> {
         let start = self.0;
         let flags = self.byte()?;
         if flags & !0x7e != 0 {
@@ -309,36 +309,43 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// Rejects a cursor shorter than the remaining input.
-    fn consumed(&self, start: &'a [u8]) -> Result<&'a [u8], Error> {
+    pub(super) fn consumed(&self, start: &'a [u8]) -> Result<&'a [u8], Error> {
         let size = start.len().checked_sub(self.0.len()).ok_or(Error::Length)?;
         start.get(..size).ok_or(Error::Length)
     }
 }
 
-/// Parsing for the client-to-server direction only.
-impl<'a> CreatePlayer<'a> {
-    /// Decodes one reassembled `body` for the primary local player.
-    ///
-    /// Validated slices borrow the original bytes. Lists have fixed local
-    /// upper bounds. See the [module example](crate::create).
+/// Validated version-253 descriptor fields borrowing the source for `'a`.
+pub(super) struct Descriptor<'a> {
+    /// Full encoded descriptor.
+    descriptor: &'a [u8],
+    /// Encoded identity through the optional model extras.
+    before_boosts: &'a [u8],
+    /// Voice settings following the perk list.
+    after_boosts: &'a [u8],
+    /// First name selected by the player.
+    forename: &'a str,
+    /// Family name selected by the player.
+    surname: &'a str,
+    /// Gender selector for the model.
+    female: bool,
+    /// Profession used to validate saved experience.
+    pub(super) profession: &'a str,
+    /// Selected voice variant.
+    pub(super) voice_type: u8,
+    /// Perk adjustments in serialized order.
+    pub(super) boosts: Vec<(&'a str, i32)>,
+}
+
+/// Shared descriptor parsing for character creation and observer introductions.
+impl<'a> Descriptor<'a> {
+    /// Consumes one descriptor from `reader`, borrowing the variable-length fields.
     ///
     /// # Errors
     ///
-    /// Rejects wrong envelopes, nonzero slots, messages above 16 KiB, invalid
-    /// strings or numbers, excessive counts, duplicate perks or traits,
-    /// invalid appearance records, truncation and trailing bytes.
-    pub fn decode(body: &'a [u8]) -> Result<Self, Error> {
-        if body.len() > 16 * 1024 {
-            return Err(Error::Length);
-        }
-        let [0x86, 0, 5, slot, tail @ ..] = body else {
-            return Err(Error::Message);
-        };
-        if *slot != 0 {
-            return Err(Error::Index);
-        }
-        let mut reader = Reader(tail);
-        let region = reader.name()?;
+    /// Rejects malformed or truncated fields, unsupported selectors, excessive
+    /// counts and duplicate perks. Discard the partially consumed reader on failure.
+    pub(super) fn read(reader: &mut Reader<'a>) -> Result<Self, Error> {
         let start = reader.0;
         if reader.int()? < 0 {
             return Err(Error::Field);
@@ -388,6 +395,55 @@ impl<'a> CreatePlayer<'a> {
         }
         let after_boosts = reader.consumed(voice_start)?;
         let descriptor = reader.consumed(start)?;
+        Ok(Self {
+            descriptor,
+            before_boosts,
+            after_boosts,
+            forename,
+            surname,
+            female,
+            profession,
+            voice_type,
+            boosts,
+        })
+    }
+}
+
+/// Parsing for the client-to-server direction only.
+impl<'a> CreatePlayer<'a> {
+    /// Decodes one reassembled `body` for the primary local player.
+    ///
+    /// Validated slices borrow the original bytes. Lists have fixed local
+    /// upper bounds. See the [module example](crate::create).
+    ///
+    /// # Errors
+    ///
+    /// Rejects wrong envelopes, nonzero slots, messages above 16 KiB, invalid
+    /// strings or numbers, excessive counts, duplicate perks or traits,
+    /// invalid appearance records, truncation and trailing bytes.
+    pub fn decode(body: &'a [u8]) -> Result<Self, Error> {
+        if body.len() > 16 * 1024 {
+            return Err(Error::Length);
+        }
+        let [0x86, 0, 5, slot, tail @ ..] = body else {
+            return Err(Error::Message);
+        };
+        if *slot != 0 {
+            return Err(Error::Index);
+        }
+        let mut reader = Reader(tail);
+        let region = reader.name()?;
+        let Descriptor {
+            descriptor,
+            before_boosts,
+            after_boosts,
+            forename,
+            surname,
+            female,
+            profession,
+            voice_type,
+            boosts,
+        } = Descriptor::read(&mut reader)?;
         let worn = (0..reader.count(32)?)
             .map(|_| reader.worn_item())
             .collect::<Result<Vec<_>, _>>()?;

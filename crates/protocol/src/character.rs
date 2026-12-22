@@ -15,7 +15,7 @@
 //! ```
 
 use crate::{
-    create::{CreatePlayer, WornItem},
+    create::{CreatePlayer, Descriptor, Reader, WornItem},
     login::{Error, PlayerSlot},
 };
 use std::{
@@ -23,8 +23,11 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
+/// Owned items and mutable wear state from a verified player save. See [Inventory].
+pub use crate::connected::appearance::{Clothing, Inventory};
+
 /// Maximum record fitting 64 reliable fragments with the profile wrapper.
-const MAX_SAVE: usize = 32768;
+pub(super) const MAX_SAVE: usize = 32768;
 
 /// Number of healthy body parts and corresponding thermal nodes.
 const PARTS: i32 = 17;
@@ -157,6 +160,8 @@ impl Save {
 
     /// Writes the starting `traits`, trusted `skills` and `recipes` before equipment.
     ///
+    /// Returns the absolute offset immediately after the XP multiplier table.
+    ///
     /// # Errors
     ///
     /// Rejects invalid counts, levels or identifiers and oversized saves.
@@ -165,7 +170,7 @@ impl Save {
         traits: &[&str],
         skills: &[(&str, i32)],
         recipes: &[&str],
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         self.count(traits.len())?;
         for name in traits {
             self.utf(name)?;
@@ -184,6 +189,7 @@ impl Save {
             self.int(level);
         }
         self.int(0); // No timed XP multipliers.
+        let xp_end = self.0.len();
         self.int(-1);
         self.int(-1);
         self.0.push(0);
@@ -201,7 +207,7 @@ impl Save {
         self.int(0);
         self.0.extend(0i64.to_be_bytes());
         self.int(0);
-        Ok(())
+        Ok(xp_end)
     }
 
     /// Writes worn `locations` by inventory index, initial `weight` in kg and `voice`.
@@ -380,6 +386,149 @@ fn inventory<'a>(
     Ok(locations)
 }
 
+/// Starting benefits borrowed from the world's definitions for `'a`.
+struct Grants<'a> {
+    /// Perk identifiers and levels after applying the starting adjustments.
+    skills: Vec<(&'a str, i32)>,
+    /// Unique recipes in the order they were granted.
+    recipes: Vec<&'a str>,
+}
+
+/// Computes the benefits of `profession` and `traits` using trusted `definitions`.
+///
+/// # Errors
+///
+/// Rejects unknown definitions and overflowing adjustments.
+fn grants<'a>(
+    profession: &str,
+    traits: &[&str],
+    definitions: &'a Definitions,
+) -> Result<Grants<'a>, Error> {
+    let mut skills = vec![("Strength", 5i32), ("Fitness", 5i32)];
+    let mut recipes = Vec::new();
+    let mut known = HashSet::new();
+    let profession = definitions
+        .professions
+        .get(profession)
+        .ok_or(Error::Field)?;
+    let traits = traits
+        .iter()
+        .map(|name| definitions.traits.get(*name).ok_or(Error::Field));
+    for granted in std::iter::once(Ok(profession)).chain(traits) {
+        let granted = granted?;
+        for (perk, adjustment) in &granted.boosts {
+            if let Some((_, level)) = skills.iter_mut().find(|(id, _)| *id == perk.as_str()) {
+                *level = level.checked_add(*adjustment).ok_or(Error::Field)?;
+            } else {
+                skills.push((perk.as_str(), *adjustment));
+            }
+        }
+        for name in &granted.recipes {
+            if known.insert(name.as_str()) {
+                recipes.push(name.as_str());
+            }
+        }
+    }
+
+    for (_, level) in &mut skills {
+        *level = (*level).clamp(0, 10);
+    }
+    Ok(Grants { skills, recipes })
+}
+
+/// Verified parts of a character body separated by the adjustable equipment table.
+#[derive(Clone)]
+pub(super) struct Body {
+    /// Health, XP, history, survival time and kills, ending before the worn count.
+    pub(super) before: Vec<u8>,
+    /// Starting at the hand indices and ending at the final crafting count.
+    pub(super) after: Vec<u8>,
+    /// Ordered indices into the independently validated inventory.
+    pub(super) worn: Vec<usize>,
+    /// Public XP, without any health or equipment fields.
+    pub(super) experience: Vec<u8>,
+}
+
+/// Verifies a Ruzoid save `tail` starting at health and isolates its worn list.
+///
+/// The `descriptor` and inventory `locations` must agree with the tail and
+/// the trusted `definitions`. Matching the generated records keeps the exact
+/// layout in one place and excludes private stats and equipment indices.
+///
+/// # Errors
+///
+/// Rejects unsupported health state, malformed or repeated traits, mismatched
+/// boosts, stale definitions, invalid wear indices and incomplete or trailing data.
+pub(super) fn verified_xp(
+    tail: &[u8],
+    descriptor: &Descriptor<'_>,
+    locations: &[&str],
+    definitions: &Definitions,
+) -> Result<Body, Error> {
+    let mut save = Save::default();
+    save.health();
+    let progress = tail.strip_prefix(save.0.as_slice()).ok_or(Error::Field)?;
+    let mut reader = Reader(progress);
+    let count = reader.int()?;
+    if !(0..=64).contains(&count) {
+        return Err(Error::Length);
+    }
+    let mut traits = Vec::new();
+    for _ in 0..count {
+        let name = reader.resource()?;
+        if traits.contains(&name) {
+            return Err(Error::Field);
+        }
+        traits.push(name);
+    }
+    let Grants { skills, recipes } = grants(descriptor.profession, &traits, definitions)?;
+    if !descriptor
+        .boosts
+        .iter()
+        .copied()
+        .eq(skills.iter().map(|&(name, level)| (name, level.min(3))))
+    {
+        return Err(Error::Field);
+    }
+    save.0.clear();
+    let end = save.experience(&traits, &skills, &recipes)?;
+    // The empty table gives us an independent reference for the invariant
+    // fields surrounding the count, after f64 hours and i32 kills.
+    let before_count = save.0.len() + 12;
+    save.player(&[], weight(&traits), descriptor.voice_type)?;
+    let (leading, rest) = save.0.split_at_checked(before_count).ok_or(Error::Length)?;
+    let trailing = rest.strip_prefix(&[0]).ok_or(Error::Field)?;
+    let mut list = Reader(progress.strip_prefix(leading).ok_or(Error::Field)?);
+    let before = list.consumed(tail)?.to_vec();
+    let [count] = crate::login::take(&mut list.0)?;
+    let count = usize::from(count);
+    if count > locations.len() {
+        return Err(Error::Length);
+    }
+    let mut worn = Vec::with_capacity(count);
+    let mut occupied = HashSet::new();
+    for _ in 0..count {
+        let location = list.text()?;
+        let index = usize::from(u16::from_be_bytes(crate::login::take(&mut list.0)?));
+        if locations.get(index) != Some(&location)
+            || worn.last().is_some_and(|last| *last >= index)
+            || !occupied.insert(location)
+        {
+            return Err(Error::Field);
+        }
+        worn.push(index);
+    }
+    if list.0 != trailing {
+        return Err(Error::Field);
+    }
+    Ok(Body {
+        before,
+        after: trailing.to_vec(),
+        worn,
+        experience: progress.get(..end).ok_or(Error::Length)?.to_vec(),
+    })
+}
+
 /// Builds the primary player's save from a decoded `request` and trusted `definitions`.
 ///
 /// Supply the server-selected `position` with X and Y already centered on the
@@ -404,41 +553,14 @@ pub fn initial(
     {
         return Err(Error::Field);
     }
-    let mut skills = vec![("Strength", 5i32), ("Fitness", 5i32)];
-    let mut recipes = Vec::new();
-    let mut known = HashSet::new();
-    let profession = definitions
-        .professions
-        .get(request.profession)
-        .ok_or(Error::Field)?;
-    let traits = request
-        .traits
-        .iter()
-        .map(|name| definitions.traits.get(*name).ok_or(Error::Field));
-    for granted in std::iter::once(Ok(profession)).chain(traits) {
-        let granted = granted?;
-        for (perk, adjustment) in &granted.boosts {
-            if let Some((_, level)) = skills.iter_mut().find(|(id, _)| *id == perk.as_str()) {
-                *level = level.checked_add(*adjustment).ok_or(Error::Field)?;
-            } else {
-                skills.push((perk.as_str(), *adjustment));
-            }
-        }
-        for name in &granted.recipes {
-            if known.insert(name.as_str()) {
-                recipes.push(name.as_str());
-            }
-        }
-    }
-
+    let Grants { skills, recipes } = grants(request.profession, &request.traits, definitions)?;
     let mut save = Save(vec![1, 1]);
     save.floats([0.0, 0.0, x, y, z]);
     save.int(5);
     save.0.extend([0, 1]);
     save.0.extend(request.before_boosts);
     save.count(skills.len())?;
-    for (perk, level) in &mut skills {
-        *level = (*level).clamp(0, 10);
+    for (perk, level) in &skills {
         save.utf(perk)?;
         save.int((*level).min(3));
     }

@@ -1,0 +1,319 @@
+//! Inventory, appearance and action messages for the direct Build 42 client.
+//!
+//! Decode only complete game envelopes. The caller supplies the sender and
+//! checks inventory ownership, visibility and action permissions. Structural
+//! validation grants no permission to execute a script or mutate world state.
+//! Text, item fields and action arguments can contain private data.
+//!
+//! # Examples
+//!
+//! Decode a primary-hand clear request and build the observer's notification
+//! after the world has accepted the change.
+//!
+//! ```
+//! use protocol::{connected::OnlineId, equipment::{Packet, Source, empty_hands}};
+//! let request = [0x86, 0, 19, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255];
+//! let packet = Packet::decode(&request, Source::Client)?;
+//! assert!(matches!(packet, Packet::EquipRequest { assigned: true, primary: None }));
+//! let reply = Packet::Equip { player: OnlineId(4), primary: None };
+//! assert_eq!(reply.encode()?, empty_hands(OnlineId(4))?);
+//! # Ok::<(), protocol::equipment::Error>(())
+//! ```
+
+use crate::{connected::OnlineId, create::Reader, login};
+
+mod decode;
+mod encode;
+
+/// Maximum size of a reassembled equipment message accepted by this codec.
+const LIMIT: usize = 16 * 1024;
+
+/// Maximum number of worn layers or item groups per supported message.
+const LIST_LIMIT: usize = 32;
+
+/// Structural error without player or item data. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// Unexpected envelope or direction.
+    #[error("unexpected equipment message")]
+    Message,
+    /// Truncated or excessive data or trailing bytes.
+    #[error("invalid equipment message length")]
+    Length,
+    /// Invalid numeric value, identity, flag or string.
+    #[error("invalid equipment field")]
+    Field,
+    /// Layout outside the verified subset.
+    #[error("unsupported equipment variant")]
+    Unsupported,
+}
+
+/// Converts shared string and appearance parsing failures into equipment errors.
+impl From<login::Error> for Error {
+    /// Maps missing or excessive bytes in `error` to a length failure.
+    fn from(error: login::Error) -> Self {
+        match error {
+            login::Error::Length => Self::Length,
+            _ => Self::Field,
+        }
+    }
+}
+
+/// Sender of a reassembled envelope. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A client reporting its primary character.
+    Client,
+    /// The server addressing a character by OnlineID.
+    Server,
+}
+
+/// Character reference on the wire. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Actor {
+    /// Slot zero of the authenticated connection.
+    Primary,
+    /// A server-selected character.
+    Online(
+        /// Identity allocated for this connection by the server.
+        OnlineId,
+    ),
+}
+
+/// Wire identity of an inventory instance. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ItemId(
+    /// Signed identity distinct from the minus-one empty-hand marker.
+    pub i32,
+);
+
+/// Session-scoped action or transfer reference. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionId(
+    /// Opaque byte echoed in replies.
+    pub u8,
+);
+
+/// One verified primary-player `ISUnequipAction` request. See [Self::decode].
+///
+/// The caller checks that the item is currently equipped by the sender.
+/// The server chooses a duration and rechecks ownership before completion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Unequip {
+    /// Nonzero reference for cancellation and both timed replies.
+    pub action: ActionId,
+    /// Instance in the requesting character's primary inventory.
+    pub item: ItemId,
+}
+
+/// Dictionary-backed version-253 item. See the [module example](crate::equipment).
+///
+/// The borrowed payload has already passed framing checks. Its interpretation
+/// requires a matching item definition. Do not trust it as a grant of ownership.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Item<'a> {
+    /// Nonnegative index in the current world dictionary.
+    pub registry: i16,
+    /// Instance identity.
+    pub id: ItemId,
+    /// Opaque fields following the instance ID, borrowed from the input.
+    pub fields: &'a [u8],
+}
+
+/// A group serialized once with up to two identities. See the [module example](crate::equipment).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Group<'a> {
+    /// First instance and shared borrowed item fields.
+    pub item: Item<'a>,
+    /// Second instance of the same kind, if present.
+    pub second: Option<ItemId>,
+}
+
+/// A worn item from a SyncClothing list. See the [module example](crate::equipment).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Garment<'a> {
+    /// Stable instance in the actor's inventory.
+    pub id: ItemId,
+    /// Full item type borrowed from the envelope.
+    pub kind: &'a str,
+    /// Body location borrowed from the envelope.
+    pub location: &'a str,
+    /// Texture choice or minus one.
+    pub texture: i32,
+    /// Base texture or minus one.
+    pub base: i32,
+    /// Unit-range red, green, blue and alpha components.
+    pub tint: [f32; 4],
+}
+
+/// Container location as observed on the wire. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// Inventory of the referenced character.
+    Inventory(
+        /// Character who owns this inventory.
+        Actor,
+    ),
+    /// Storage in an object on a loaded square.
+    Object {
+        /// X, Y and floor in tiles.
+        square: [i32; 3],
+        /// Nonnegative object index in the square.
+        object: i16,
+        /// Nonnegative container index on the object.
+        index: i16,
+    },
+    /// A body on a loaded square, observed in server additions.
+    Body {
+        /// X, Y and floor in tiles.
+        square: [i32; 3],
+        /// Nonnegative body index.
+        index: i16,
+    },
+    /// Single floor square as the destination of a drop.
+    Floor(
+        /// X, Y and floor in tiles.
+        [i32; 3],
+    ),
+}
+
+/// Phase of a single-item transaction. See the [module example](crate::equipment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Client asks the server to move the item.
+    Request,
+    /// Server accepted a transfer.
+    Accepted(
+        /// Nonnegative server duration in milliseconds.
+        i64,
+    ),
+    /// Server finished a transfer.
+    Done(
+        /// Nonnegative server duration in milliseconds.
+        i64,
+    ),
+}
+
+/// A checked inventory or action message. See the [module example](crate::equipment).
+///
+/// Borrowed fields share the input lifetime. Construct a new variant from
+/// authoritative state for replies. Never echo untrusted client data directly.
+#[derive(PartialEq)]
+pub enum Packet<'a> {
+    /// Version-253 appearance snapshot, ID 16.
+    HumanVisual {
+        /// Character represented by the appearance.
+        actor: Actor,
+        /// Encoded HumanVisual without a version prefix.
+        visual: &'a [u8],
+    },
+    /// Worn inventory list, ID 17.
+    Clothing {
+        /// Character wearing these items.
+        actor: Actor,
+        /// Ordered garments without extra tailoring patches.
+        items: Vec<Garment<'a>>,
+    },
+    /// Material condition by clothing layer, ID 18.
+    Visuals {
+        /// Character whose clothing order defines the layers.
+        actor: Actor,
+        /// Validated 230-byte clothing records, one per layer.
+        layers: &'a [[u8; 230]],
+        /// Held weapon identity and blood level, if present.
+        weapon: Option<(ItemId, f32)>,
+    },
+    /// Local hand selection, ID 19.
+    EquipRequest {
+        /// True for slot zero. An unassigned clear must not affect a player.
+        assigned: bool,
+        /// Requested primary item, or empty hands. Secondary is always empty.
+        primary: Option<ItemId>,
+    },
+    /// Server hand notification, ID 19.
+    Equip {
+        /// Character whose hands have changed.
+        player: OnlineId,
+        /// Primary hand item, or empty hands. Secondary is always empty.
+        primary: Option<Item<'a>>,
+    },
+    /// Single-item transaction, ID 120.
+    Transfer {
+        /// Session-local transaction.
+        action: ActionId,
+        /// Request or server result.
+        phase: Phase,
+        /// Owner of the inventory endpoint.
+        actor: Actor,
+        /// Item being moved.
+        item: ItemId,
+        /// Current container.
+        from: Container,
+        /// Requested destination.
+        to: Container,
+    },
+    /// Stop the primary player's current action, ID 121.
+    Cancel(
+        /// Session-local reference of the action to stop.
+        ActionId,
+    ),
+    /// Timed action request, ID 122.
+    TimedRequest {
+        /// Session-local action reference.
+        action: ActionId,
+        /// Borrowed action type.
+        kind: &'a str,
+        /// Borrowed action name.
+        name: &'a str,
+        /// Bounded typed network table, including the entry count.
+        arguments: &'a [u8],
+    },
+    /// Timed action acceptance or completion, ID 122.
+    TimedResult {
+        /// Reference matching the request.
+        action: ActionId,
+        /// Server-assigned OnlineID of the character performing the action.
+        player: OnlineId,
+        /// Server milliseconds on acceptance, or the minus-one sentinel. Absent on completion.
+        duration: Option<i64>,
+    },
+    /// Server additions to an inventory or world container, ID 125.
+    Add {
+        /// Destination container.
+        target: Container,
+        /// Bounded groups of dictionary-backed item records.
+        groups: Vec<Group<'a>>,
+    },
+    /// Single-item removal by the server, ID 126.
+    Remove {
+        /// Container holding the removed item.
+        target: Container,
+        /// Instance to remove.
+        item: ItemId,
+    },
+    /// Inventory update for an item without a sharpness field, ID 149.
+    ItemFields {
+        /// Owner of the player inventory.
+        actor: Actor,
+        /// Existing item to update.
+        item: ItemId,
+        /// Checked field block after the item ID, including mod data.
+        fields: &'a [u8],
+    },
+}
+
+/// Builds an observer notification that both hands of `id` are empty.
+///
+/// Returns the complete seven-byte server message for reliable ordered
+/// channel zero. See the [module example](crate::equipment).
+///
+/// # Errors
+///
+/// Rejects a character outside the OnlineID range 0 through 1023.
+pub fn empty_hands(id: OnlineId) -> Result<[u8; 7], Error> {
+    if !(0..1024).contains(&id.0) {
+        return Err(Error::Field);
+    }
+    let [hi, lo] = id.0.to_be_bytes();
+    Ok([0x86, 0, 19, hi, lo, 0, 0])
+}

@@ -24,9 +24,13 @@
 //! ```
 
 pub mod character;
+pub mod connect;
+pub mod connected;
 pub mod create;
+pub mod equipment;
 pub mod loading;
 pub mod login;
+pub mod movement;
 pub mod profile;
 pub mod raknet;
 pub mod terrain;
