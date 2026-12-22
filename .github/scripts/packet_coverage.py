@@ -1,4 +1,4 @@
-"""Rebuild the README charts from successful protocol fixture tests."""
+"""Rebuild README charts from distinct captured and source-derived test results."""
 
 import os
 import re
@@ -11,7 +11,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 START = "<!-- packet-coverage:start -->"
 END = "<!-- packet-coverage:end -->"
-GREEN, GRAY, AMBER = "#26a641", "#9299a3", "#d59216"
+GREEN, GRAY, BLUE = "#26a641", "#9299a3", "#43a6ed"
+UNIMPLEMENTED = f'fill="{GRAY}" fill-opacity=".4"'
+SOURCE = f'{UNIMPLEMENTED} stroke="{BLUE}" stroke-width="2"'
+TESTED = f'{UNIMPLEMENTED} stroke="{GREEN}" stroke-width="2"'
+ACTIVE = f'fill="{GREEN}"'
 
 
 def collect():
@@ -21,35 +25,36 @@ def collect():
             ["cargo", "test", "--locked", "-p", "protocol", "--tests"],
             cwd=ROOT, env=dict(os.environ, RUZOID_PACKET_COVERAGE=output), check=True,
         )
-        ids = {"game": set(), "raknet": set()}
+        ids = {"game": set(), "raknet": set(), "reference": set()}
         for marker in Path(output).iterdir():
             kind, number = marker.name.split("-")
             ids[kind].add(int(number))
-        return ids["game"], ids["raknet"]
+        return ids["game"], ids["raknet"], ids["reference"]
 
 
-def cells(entries, columns, left=0):
-    """Place each (position, label) in a 16-unit square on the grid."""
+def cells(entries, columns, left, style):
+    """Render a status group with the same outer cell size for every style."""
+    shape = "outlined" if style in (SOURCE, TESTED) else "cell"
     lines = []
     for index, label in entries:
         row, col = divmod(index, columns)
         lines.append(
-            f'        <use href="#cell" x="{left + col * 16}" y="{row * 16}">'
+            f'        <use href="#{shape}" x="{left + col * 16}" y="{row * 16}">'
             f'<title>{escape(label)}</title></use>'
         )
-    return "\n".join(lines)
+    if not lines:
+        return ""
+    return f'    <g {style}>\n' + "\n".join(lines) + "\n    </g>"
 
 
 def chart(title, description, width, body):
     """Return a self-contained SVG with a shared baseline in both themes."""
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 {width} 130" width="{width}" height="130" role="img" aria-labelledby="title description">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 {width} 164" width="{width}" height="164" role="img" aria-labelledby="title description">
     <title id="title">{escape(title)}</title>
     <desc id="description">{escape(description)}</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
-        <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
-            <use href="#cell" fill="{GRAY}" fill-opacity=".4"/>
-        </pattern>
+        <rect id="outlined" x="3" y="3" width="10" height="10" rx="1"/>
     </defs>
     <style>
         text {{ font: 600 18px "Segoe UI", sans-serif; fill: #24292f; }}
@@ -64,39 +69,73 @@ def chart(title, description, width, body):
 '''
 
 
-def render(readme, catalog, game, raknet):
+def server_ids(registry, total):
+    """Read the reviewed Server column, rejecting incomplete or ambiguous audits."""
+    rows = {}
+    for line in registry.splitlines():
+        if not re.match(r"^\| \d+ \|", line):
+            continue
+        fields = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(fields) != 8:
+            raise ValueError(f"Unexpected registry row for ID {fields[0]}")
+        number = int(fields[0])
+        if number in rows or fields[-1] not in {"Used", "–"}:
+            raise ValueError(f"Duplicate ID or unknown server status for {number}")
+        rows[number] = fields[-1] == "Used"
+    if rows.keys() != set(range(total)):
+        raise ValueError("Incomplete registry audit for this build")
+    return {i for i, used in rows.items() if used}
+
+
+def render(readme, catalog, game, raknet, reference=frozenset(), used=frozenset()):
     """Render the two grids and replace only the marked README section."""
     version = catalog["version"]
     total = catalog["game_count"]
     if not game or not raknet:
         raise ValueError("Missing game or RakNet test results")
-    if not game <= set(range(total)) or not raknet <= set(range(256)):
+    if not (game | reference | used) <= set(range(total)) or not raknet <= set(range(256)):
         raise ValueError("Packet ID outside the target build")
     if readme.count(START) != 1 or readme.count(END) != 1 or readme.index(END) < readme.index(START):
         raise ValueError("Expected one ordered pair of README coverage markers")
 
     covered = len(game)
-    remaining = total - covered
+    # A real fixture always supersedes the reference-only marker for an ID.
+    derived = reference - game
+    untested = set(range(total)) - game - derived
+    remaining = len(untested)
+    active = game & used
+    tested = game - used
     percent = f"{covered / total:.1%}"
     labels = catalog["game"]
-    vanilla = [(i, labels.get(str(i), f"Packet {i}")) for i in sorted(game)]
+    summary = f"{covered} of {total} covered ({percent}), {remaining} remaining"
+    if derived:
+        summary = f"{covered} of {total} fixture-tested ({percent}), {len(derived)} source-only, {remaining} remaining"
     columns = (total + 5) // 6
     width = 20 + columns * 16
-    full_rows, tail = divmod(total, columns)
+    groups, legend = [], []
+    for x, style, ids, status in (
+        (20, UNIMPLEMENTED, untested, "Not implemented"),
+        (244, SOURCE, derived, "Source only"),
+        (432, TESTED, tested, "Tested, unused"),
+        (636, ACTIVE, active, "Tested and used"),
+    ):
+        entries = [(i, labels.get(str(i), f"Packet {i}")) for i in sorted(ids)]
+        if entries:
+            groups.append(cells(entries, columns, 20, style))
+        shape = "outlined" if style in (SOURCE, TESTED) else "cell"
+        legend.append(
+            f'    <use href="#{shape}" x="{x}" y="108" {style}/>\n'
+            f'    <text class="count" x="{x + 22}" y="122">{status} · {len(ids)}</text>'
+        )
+    grid = "\n".join(groups + legend)
     game_svg = chart(
         f"Vanilla packet coverage for Project Zomboid Build {version}",
-        f"{covered} packet types with at least one supported variant, {remaining} remaining.",
+        f"{summary}. {len(active)} tested and used, {len(tested)} tested but unused.",
         width,
         f'''    <path d="M1 -28V94" stroke="{GRAY}" stroke-opacity=".4"/>
-    <text x="22" y="-12">Vanilla</text>
-    <text x="{width - 2}" y="-12" text-anchor="end" class="count">{covered} / {total} · {percent}</text>
-    <g transform="translate(20)">
-        <rect width="{columns * 16}" height="{full_rows * 16}" fill="url(#grid)"/>
-        <rect y="{full_rows * 16}" width="{tail * 16}" height="16" fill="url(#grid)"/>
-    </g>
-    <g fill="{GREEN}">
-{cells(vanilla, columns, 20)}
-    </g>''',
+    <text x="22" y="-12">Game packets</text>
+    <text x="{width - 2}" y="-12" text-anchor="end" class="count">{covered}/{total} tested on captured bytes ({percent})</text>
+{grid}''',
     )
 
     names = {int(k, 16): v for k, v in catalog["raknet"].items()}
@@ -110,10 +149,12 @@ def render(readme, catalog, game, raknet):
     rak_width = columns * 16 + 50
     groups = []
     offset = 0
-    for color, ids in ((GREEN, raknet), (GRAY, missing), (AMBER, unknown)):
+    rak_used = {int(k, 16) for k in catalog.get("raknet_used", [])}
+    for style, ids in ((ACTIVE, raknet & rak_used), (TESTED, raknet - rak_used),
+                       (UNIMPLEMENTED, missing | unknown)):
         if ids:
             entries = [(i, f"{n:02x} {names.get(n, 'RakNet message')}") for i, n in enumerate(sorted(ids), offset)]
-            groups.append(f'    <g fill="{color}">\n{cells(entries, columns, 16)}\n    </g>')
+            groups.append(cells(entries, columns, 16, style))
             offset += len(ids)
     rak_summary = f"{len(raknet)} covered, {len(unknown)} unverified"
     if missing:
@@ -122,15 +163,17 @@ def render(readme, catalog, game, raknet):
         f"RakNet message coverage for Project Zomboid Build {version}",
         rak_summary + ".",
         rak_width,
-        f'    <text x="{16 + columns * 8}" y="-12" text-anchor="middle">RakNet</text>\n' + "\n".join(groups),
+        f'    <text x="{16 + columns * 8}" y="-12" text-anchor="middle">RakNet</text>\n'
+        f'    <text x="{16 + columns * 8}" y="122" text-anchor="middle" class="count">{len(raknet)}/{len(names.keys() | raknet)}</text>\n'
+        + "\n".join(groups),
     )
 
     left = round(100 * rak_width / (width + rak_width), 3)
-    gap = f"{remaining} vanilla" + (f", {len(missing)} RakNet" if missing else "")
+    rak_total = len(names.keys() | raknet)
     section = f'''{START}
-<p><img width="{left:g}%" src="./assets/raknet_coverage.svg" alt="RakNet — {rak_summary}"><img width="{100-left:g}%" src="./assets/packet_coverage.svg" alt="Vanilla — {covered} of {total} covered ({percent}), {remaining} remaining"></p>
+<p><img width="{left:g}%" src="./assets/raknet_coverage.svg" alt="RakNet — {rak_summary}"><img width="{100-left:g}%" src="./assets/packet_coverage.svg" alt="Game packets — {summary}. {len(active)} tested and used, {len(tested)} tested but unused."></p>
 
-<sub>🟩 At least one variant supported ({len(raknet)} RakNet, {covered} vanilla) &nbsp; ⬜ Uncovered ({gap}) &nbsp; 🟨 [{len(unknown)} unverified RakNet IDs](./docs/protocol/packets/README.md#message-coverage)</sub>
+<sub>One square per ID. **{len(active)}/{total} ({len(active) / total:.1%})** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) is counted separately with {len(raknet)}/{rak_total} tested.</sub>
 {END}'''
     return {
         "assets/packet_coverage.svg": game_svg,
@@ -147,8 +190,10 @@ def main():
     version = re.search(r"\*\*Build (\d+\.\d+\.\d+)\*\*", target)
     if not version or version[1] != catalog["version"]:
         raise ValueError("Review the packet catalog for the target game version")
-    game, raknet = collect()
-    files = render((ROOT / "README.md").read_text(encoding="utf-8"), catalog, game, raknet)
+    game, raknet, reference = collect()
+    registry = (ROOT / "docs/protocol/REGISTRY.md").read_text(encoding="utf-8")
+    used = server_ids(registry, catalog["game_count"])
+    files = render((ROOT / "README.md").read_text(encoding="utf-8"), catalog, game, raknet, reference, used)
     for name, content in files.items():
         path = ROOT / name
         if not path.exists() or path.read_text(encoding="utf-8") != content:

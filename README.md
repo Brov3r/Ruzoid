@@ -24,18 +24,23 @@ and returned to the last saved location after walking outside and restarting bot
 Ruzoid supports initial lighting and the welcome message.
 [Two stock clients](./docs/protocol/packets/game-007-ConnectedPlayer.md#two-stock-clients-on-ruzoid)
 saw [nearby survivors](./docs/SERVER.md#nearby-survivors) walk, leave
-and rejoin. Two players exchanged chat and animation events. Automated
-tests cover [garment removal and floor drops](./docs/SERVER.md#inventory-and-items-on-the-floor)
-through SQLite and RakNet. The updated item flow still needs a stock client check.
+and rejoin. Two players exchanged chat and animation events.
+
+[One stock client](./docs/protocol/VERSION.md#inventory-checks-on-2026-12-22-and-2026-12-23)
+removed, dropped, picked up and wore a hat. After restart the player saw the
+hat and a test schoolbag on the floor, wore both, moved the hat from the
+floor into the bag and took it out. [Automated tests](./docs/INVENTORY.md#carried-schoolbags)
+cover hands, nested bags, direct transfers of worn items and competing pickups.
+The two-player item exchange still needs a stock client check on Ruzoid.
 
 ### 📊 Packet coverage
 
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 covered, 3 unverified"><img width="88%" src="./assets/packet_coverage.svg" alt="Vanilla — 102 of 306 covered (33.3%), 204 remaining"></p>
+<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 covered, 3 unverified"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 53 tested and used, 50 tested but unused."></p>
 
-<sub>🟩 At least one variant supported (21 RakNet, 102 vanilla) &nbsp; ⬜ Uncovered (204 vanilla) &nbsp; 🟨 [3 unverified RakNet IDs](./docs/protocol/packets/README.md#message-coverage)</sub>
+<sub>One square per ID. **53/306 (17.3%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) is counted separately with 21/24 tested.</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features

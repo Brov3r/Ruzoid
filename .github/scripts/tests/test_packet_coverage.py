@@ -17,6 +17,15 @@ CATALOG = {
 }
 
 
+def by_style(svg):
+    """Return packet labels by fill and border, excluding the legend."""
+    return {
+        (group.get("fill"), group.get("stroke")): [
+            node.text for node in group.findall("{*}use/{*}title")
+        ] for group in svg.findall("{*}g")
+    }
+
+
 class CoverageTests(unittest.TestCase):
     """Verify updates, removals and fail-closed handling of invalid input."""
 
@@ -29,8 +38,9 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("2 of 306 covered (0.7%), 304 remaining", text)
         self.assertEqual(render(text, CATALOG, {305, 1}, {1}), first)
         svg = ET.fromstring(first["assets/packet_coverage.svg"])
-        labels = [node.text for node in svg.findall(".//{*}use/{*}title")]
-        self.assertEqual(labels, ["Example & test", "Packet 305"])
+        groups = by_style(svg)
+        self.assertEqual(groups[script["GRAY"], script["GREEN"]], ["Example & test", "Packet 305"])
+        self.assertEqual(len(groups[script["GRAY"], None]), 304)
 
     def test_changed_evidence(self):
         """Newly tested IDs must appear once, and lost coverage must be visible."""
@@ -39,6 +49,57 @@ class CoverageTests(unittest.TestCase):
         svg = ET.fromstring(output["assets/raknet_coverage.svg"])
         titles = [node.text for node in svg.findall(".//{*}use/{*}title")]
         self.assertEqual(titles, ["02 Pending", "03 RakNet message", "01 Known"])
+
+    def test_reference_only(self):
+        """A captured variant takes precedence without crediting a synthetic case."""
+        output = render(README, CATALOG, {1}, {1}, {1, 2})
+        self.assertIn("1 of 306 fixture-tested (0.3%), 1 source-only, 304 remaining", output["README.md"])
+        svg = ET.fromstring(output["assets/packet_coverage.svg"])
+        groups = by_style(svg)
+        self.assertEqual(groups[script["GRAY"], script["GREEN"]], ["Example & test"])
+        self.assertEqual(groups[script["GRAY"], script["BLUE"]], ["Packet 2"])
+        self.assertEqual(render(output["README.md"], CATALOG, {1}, {1}, {2}), output)
+        with self.assertRaises(ValueError):
+            render(README, CATALOG, {1}, {1}, {306})
+
+    def test_server_usage(self):
+        """Keep audited integration and passing codec evidence independent."""
+        row = "| {} | packet | S | R | – | – | Test | {} |"
+        rows = [row.format(i, "Used" if i in {0, 2, 3} else "–") for i in range(4)]
+        used = script["server_ids"]("\n".join(rows), 4)
+        self.assertEqual(used, {0, 2, 3})
+        output = render(README, dict(CATALOG, game_count=4), {0, 1}, {1}, {0, 2}, used)
+        report = output["README.md"]
+        self.assertIn("1/4 (25.0%)", report)
+        self.assertIn("2 of 4 fixture-tested (50.0%)", report)
+        self.assertIn("1 tested and used, 1 tested but unused", report)
+        self.assertIn("1 source-only, 1 remaining", report)
+        self.assertNotIn("<details>", report)
+        self.assertNotIn("| ---", report)
+        svg = ET.fromstring(output["assets/packet_coverage.svg"])
+        gray, green, blue = script["GRAY"], script["GREEN"], script["BLUE"]
+        self.assertEqual(by_style(svg), {
+            (green, None): ["Packet 0"],
+            (gray, green): ["Example & test"],
+            (gray, blue): ["Packet 2"],
+            (gray, None): ["Packet 3"],
+        })
+        self.assertFalse(svg.findall(".//{*}g/{*}path"))
+        self.assertEqual(len(svg.findall("{*}g/{*}use")), 4)
+        for invalid in [rows[:-1], rows + rows[:1], rows[:-1] + [row.format(3, "Unknown")]]:
+            with self.assertRaises(ValueError):
+                script["server_ids"]("\n".join(invalid), 4)
+
+    def test_raknet_usage(self):
+        """Only transport IDs with evidence and a live path get solid green."""
+        catalog = dict(CATALOG, raknet_used=["01", "02"])
+        output = render(README, catalog, {1}, {1, 3})
+        svg = ET.fromstring(output["assets/raknet_coverage.svg"])
+        self.assertEqual(by_style(svg), {
+            (script["GREEN"], None): ["01 Known"],
+            (script["GRAY"], script["GREEN"]): ["03 RakNet message"],
+            (script["GRAY"], None): ["02 Pending"],
+        })
 
     def test_invalid_inputs(self):
         """Reject missing results, bad IDs and unsafe README boundaries."""
