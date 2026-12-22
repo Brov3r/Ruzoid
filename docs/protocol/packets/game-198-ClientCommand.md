@@ -23,3 +23,11 @@ Reference: `PacketTypes.PacketType.ClientCommand`. Observed sizes are samples, n
 Invoke a gameplay command. The client supplies a local player byte. Module and command UTF strings and a flag for optional table arguments follow. The reverse form omits the local player. The command determines the argument schema.
 
 **UNVERIFIED** — Per-command permissions, argument types and effects. No generic command executor is implied.
+
+## Build 42.23.0 reference layout
+
+Both directions. Client requests prefix an i8 local player index (minus one selects any player on the connection). Both directions carry UTF module and command, then a boolean indicating an arguments table. TableNetworkUtils uses i32 count and tagged pairs (0 UTF, 1 f64, 2 nested table, 3 boolean). Values requiring item, direction or corpse tags are outside this subset. The receiver dispatches to the requested module. Ruzoid does not execute scripts.
+
+Source: `PacketTypes.PacketType.ClientCommand` and `GameServer::receiveClientCommand, GameClient::receiveClientCommand`.
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

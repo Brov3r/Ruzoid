@@ -20,3 +20,11 @@ Reference: `PacketTypes.PacketType.AttackCollisionCheckPacket` and `AttackCollis
 Check an attack collision. The wielder and weapon are followed by an i32 hit count and a short flags field. This check is separate from the hit sequence.
 
 **UNVERIFIED** — Flag meanings, timing window and collision result.
+
+## Build 42.23.0 reference layout
+
+Client to server. ConnectionPlayer i16, weapon instance i32, proposed hit count i32 and i16 flags. The server checks the collision report against the equipped weapon and actor. The count is metadata with no following list.
+
+Source: `PacketTypes.PacketType.AttackCollisionCheckPacket` and `AttackCollisionCheckPacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

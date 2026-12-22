@@ -21,3 +21,21 @@ Reference: `PacketTypes.PacketType.ZombieStagger` and `ZombieStaggerPacket`. Obs
 Propagate a zombie stagger. A zombie reference identifies the affected entity. The fall structure carries the reaction. Both directions occur in N, where receivers use it to update the zombie animation.
 
 **UNVERIFIED** — Fall parameters, collision cause and validation of client authority.
+
+## Reference layout
+
+The zombie owner reports a stagger. The server checks ownership. Observers apply a fall
+to the remote zombie.
+
+i16 zombie ID, three f32 tile coordinates and f32 direction. Angular units remain
+UNVERIFIED.
+
+The server requires the reporting connection to own the zombie and checks
+that squared horizontal displacement is at most 15 square tiles before relay.
+
+Build 42.23.0 sources include `PacketTypes.PacketType.ZombieStagger` and
+`ZombieStaggerPacket`, with Fall and Position. Multibyte fields are big-endian.
+
+**UNVERIFIED** on the wire for the variants in the
+[synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
+The structural codec makes no gameplay decisions.

@@ -20,3 +20,27 @@ Reference: `PacketTypes.PacketType.ZombieSimulationReliable` and `ZombieSimulati
 Report reliable changes to client-simulated zombies. Uses the same counted records as [46](game-046-ZombieSimulationUnreliable.md), with different delivery. The receiver resolves IDs against assigned zombies and can propagate accepted changes.
 
 **UNVERIFIED** — Which state changes require this delivery class and all optional fields.
+
+## Reference layout
+
+The simulation owner sends a zombie batch to the server. The server resolves the
+reported zombies for simulation updates.
+
+An i16 count precedes the updates. Each entry begins with i16 zombie, u8 mask, f32 X/Y
+in tiles, i32 outfit, i16 health and u8 walk type. Read mask 8 for i16 state bits, 64
+for i8 floor, 2 for i16 target, time since seeing flesh and target angle. Always read
+f32 direction in radians. Mask 4 adds i16 speed modifier, u8 prediction, f32 actual X/Y
+and i8 Z. Mask 1 adds u8 state, 32 adds i16 body ID and u8 type 4. Mask 16 adds u8 path
+goal (0 none, 1 with i16 player, 2 or 3 with f32 XYZ). Mask 128 adds i16 grappler and
+UTF grapple type. An i32 skin texture index ends each entry. Health, time and speed
+scaling remain UNVERIFIED.
+
+The reference codec limits each list to 4096 entries.
+
+Build 42.23.0 sources include `PacketTypes.PacketType.ZombieSimulationReliable` and
+`ZombieSimulationReliablePacket`, with ZombieSimulationPacket, ZombiePacket,
+ObjectIDShort, PFBData and PathFindBehavior2.Goal. Multibyte fields are big-endian.
+
+**UNVERIFIED** on the wire for the variants in the
+[synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
+The structural codec makes no gameplay decisions.

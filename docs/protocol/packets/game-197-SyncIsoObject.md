@@ -22,3 +22,11 @@ Reference: `PacketTypes.PacketType.SyncIsoObject`. Observed sizes are samples, n
 Update a square object. Three i32 tile coordinates select a square. Byte fields select the object, presence and sync state before object-specific processing. The receiver resolves an existing object first.
 
 **UNVERIFIED** — Class-dependent extensions and mismatch recovery.
+
+## Build 42.23.0 reference layout
+
+Both directions. Three i32 tile coordinates and four bytes for square object index, presence, state and class identify the update. Only the fixed form without extra class state is supported. GameServer.receiveSyncIsoObject checks the square, object and synchronization setting. The client updates the matching object. Class-specific suffixes are unsupported.
+
+Source: `PacketTypes.PacketType.SyncIsoObject` and `GameServer::receiveSyncIsoObject, GameClient::receiveSyncIsoObject`.
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

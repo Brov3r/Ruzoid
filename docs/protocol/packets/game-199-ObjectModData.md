@@ -22,3 +22,13 @@ Reference: `PacketTypes.PacketType.ObjectModData` and `ObjectModDataPacket`. Obs
 Update an object's mod data. A moving-object locator precedes a flag for a nonempty data table and conditional table serialization. An empty table is a distinct case.
 
 **UNVERIFIED** — Table keys, ownership checks and reconciliation.
+
+## Build 42.23.0 reference layout
+
+Both directions. A MovingObject reference and boolean indicate whether a nonempty Kahlua mod data table follows. The receiver resolves the object and synchronizes its mod data. See [Statistics](game-186-Statistics.md) for the primitive table format.
+
+See the [shared hit and object fields](game-152-PlayerHit.md#shared-fields).
+
+Source: `PacketTypes.PacketType.ObjectModData` and `ObjectModDataPacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

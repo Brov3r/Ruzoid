@@ -14,8 +14,24 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 
 Reference: `PacketTypes.PacketType.DebugRemoveItem` and `DebugRemoveItemPacket`. Observed sizes are samples, not protocol limits.
 
-## Interpretation
+## Build 42.23.0 reference layout
 
-Remove an item using debug controls. The packet uses the inventory removal family and requires a resolved container and item. Treat it as privileged input.
+A privileged client requests item removal. RemoveInventoryItemFromContainerPacket
+resolves the container, updates contents and sends removal notifications to relevant
+peers or a contested-items response to the caller.
 
-**UNVERIFIED** — Additional debug preconditions, item ownership and resulting inventory changes.
+ContainerID starts with a u8 type and the fields listed below. It is followed by i16 count and i32 instance IDs. Player inventory (7) uses an
+i16 local slot and carried bag (8) adds an i32 bag ID. World variants start with i32
+X and Y and i8 floor. Body (1) and object (3) add an i16 index, world item (2) adds
+an i32 instance, object container (4) adds two i16 indices, vehicle (6) adds i16
+vehicle and part, vehicle item (5) adds an i32 instance after those and floor (9)
+adds i8 count of extra i32 XY pairs.
+
+Fields follow the three-byte envelope in big-endian order. UTF has a two-byte
+length in bytes. Evidence comes from `PacketTypes.PacketType.DebugRemoveItem` and
+DebugRemoveItemPacket.
+
+**UNVERIFIED** — full wire compatibility of the [reference
+codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
+tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
+do not count as capture coverage.

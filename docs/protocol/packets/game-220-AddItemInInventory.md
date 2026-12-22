@@ -14,8 +14,56 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 
 Reference: `PacketTypes.PacketType.AddItemInInventory` and `AddItemInInventoryPacket`. Observed sizes are samples, not protocol limits.
 
-## Interpretation
+## Build 42.23.0 reference layout
 
-Deliver inventory additions. The player reference precedes a short item count and independently sized item saves. The item registry and save version are needed to reconstruct them.
+The server grants items to one player. The client inserts them and resolves queued
+action references. AddItemInInventoryPacket.write calls InventoryItem.save directly,
+so the per-item length from [ID 125](game-125-AddInventoryItemToContainer.md) must
+not be consumed here.
 
-**UNVERIFIED** — Allowed item types, nested containers, permission checks and persistence.
+i16 recipient OnlineID, i16 addition count, then unframed version-253 item records.
+Each record starts with i16 dictionary ID, byte ff, i32 instance ID and u8 save
+flags. The reference codec supports single base records without subtype payloads.
+InventoryItem.save supports flags 1 for i32 uses, 2 for custom color, 4 for one
+condition byte, 8 for ItemVisual.save, 16 for four packed color channels when
+custom color is set, 32 for f32 capacity and 64 for an i32 extension mask.
+
+Each set extension bit contributes its field in ascending zero-based bit order.
+Bits 1, 6, 14, 16 and 25 mark activation, custom naming, favorite, infection and
+initialization without data. Other supported bits are listed below. Byte data,
+embedded entities, animal tracks and unassigned bits are excluded.
+
+| Bit | Value |
+| ---: | --- |
+| 0 | Kahlua table of custom item data |
+| 2 | i16 repair count |
+| 3 | UTF custom display name |
+| 5 | i32 extra-item count and i16 dictionary IDs |
+| 7 | f32 custom weight |
+| 8 | i32 key ID |
+| 10 | i32 remote control ID and i32 range |
+| 11 | Three packed RGB bytes |
+| 12 | UTF worker |
+| 13 | f32 wet cooldown |
+| 15 | UTF stash map |
+| 17 | i32 ammunition count |
+| 18 | i32 attached slot |
+| 19 | UTF attached slot type |
+| 20 | UTF attachment model |
+| 21 | i32 maximum capacity |
+| 22 | i16 recorded media index |
+| 24 | f32 world scale |
+| 28 | UTF texture name |
+| 29 | i32 model index |
+| 30 | Three f32 world rotations X, Y, Z |
+
+Weight, cooldown, range and rotation units are UNVERIFIED.
+
+Fields follow the three-byte envelope in big-endian order. UTF has a two-byte
+length in bytes. Evidence comes from `PacketTypes.PacketType.AddItemInInventory` and
+AddItemInInventoryPacket.
+
+**UNVERIFIED** — full wire compatibility of the [reference
+codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
+tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
+do not count as capture coverage.

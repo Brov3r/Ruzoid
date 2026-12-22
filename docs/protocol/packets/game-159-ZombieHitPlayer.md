@@ -19,3 +19,13 @@ Reference: `PacketTypes.PacketType.ZombieHitPlayer` and `ZombieHitPlayerPacket`.
 Report an attack on a player by a zombie. A zombie attack header precedes the target and bite records. The recipient needs live entity identities to resolve the hit.
 
 **UNVERIFIED** — Individual bite flags, hit validation and authoritative health changes.
+
+## Build 42.23.0 reference layout
+
+Both directions. A zombie attacker record precedes a player target record and the bite result (i16 flags, f32 hit direction, UTF hit reaction, i8 body part). The server checks both actors and range before forwarding a bite.
+
+See the [shared hit and object fields](game-152-PlayerHit.md#shared-fields).
+
+Source: `PacketTypes.PacketType.ZombieHitPlayer` and `ZombieHitPlayerPacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

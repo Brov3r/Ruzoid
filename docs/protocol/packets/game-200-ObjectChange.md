@@ -20,3 +20,11 @@ Reference: `PacketTypes.PacketType.ObjectChange` and `ObjectChangePacket`. Obser
 Apply a named change to a world object. A discriminator selects a player, vehicle, dropped item, static moving object or square object locator. The selected object's change handler interprets the rest.
 
 **UNVERIFIED** — Change-specific argument layouts, target lifetimes and dependencies.
+
+## Build 42.23.0 reference layout
+
+Server to client. A byte chooses a player (1, i16 ID), vehicle (2, i16 ID), loose item (3), corpse (4) or square object (0). The latter three take f32 tile X, Y and Z and an i32 item ID, static moving index or object index respectively. The next byte is IsoObjectChange. The base IsoObject.saveChange forms supported are 4 f32 container temperature, 5 UTF name, 7 boolean external water and 9 i32 sprite ID with a UTF name when nonzero. The client resolves the target before applying the change.
+
+Source: `PacketTypes.PacketType.ObjectChange` and `ObjectChangePacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

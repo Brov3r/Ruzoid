@@ -22,3 +22,11 @@ Reference: `PacketTypes.PacketType.ZombieHitThumpable` and `ZombieHitThumpablePa
 Group hits against objects. A short count precedes pairs of short zombie IDs and thumpable references. The object locator is not a player ID.
 
 **UNVERIFIED** — Target subtypes, distance checks and object damage.
+
+## Build 42.23.0 reference layout
+
+Both directions. An i16 nonnegative count precedes that many records of i16 zombie ID, three f32 tile coordinates and i32 object index. The server validates each zombie and object before relaying thumps.
+
+Source: `PacketTypes.PacketType.ZombieHitThumpable` and `ZombieHitThumpablePacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

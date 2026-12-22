@@ -39,6 +39,21 @@ bits 4 and 5 add f32 dirt and blood respectively. A zero patch count
 and false map flag terminate these messages. N30062 carries a visual.
 N9228 carries one custom page. N9456 and N10135 have neither.
 
+## Authority and direction
+
+`SyncItemFieldsPacket.processClient` updates an existing item by instance
+ID, including uses, ammunition, condition, weight and type-specific state.
+The server handler uses its current ammunition count. It applies a subset
+of requested properties such as condition, attachment metadata, favorite
+and name. Full clothing restoration requires `Capability.EditItem`.
+The server can relay changes for a container with a source square and no
+parent. A full record must never be treated as an inventory grant. Ruzoid
+does not apply client-supplied state blocks or script tables.
+
+See also `PacketTypes` entries 34 (clothing wetness), 136 (item stats),
+143 (activation), 150 (mod data) and 151 (hand weapon fields). These
+are separate messages with their own validation requirements.
+
 **UNVERIFIED** — sharpness, custom names, fluids, maps, patch records
 and other mod-data layouts.
 

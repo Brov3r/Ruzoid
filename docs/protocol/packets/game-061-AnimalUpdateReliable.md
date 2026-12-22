@@ -22,3 +22,24 @@ Reference: `PacketTypes.PacketType.AnimalUpdateReliable` and `AnimalUpdateReliab
 Exchange reliable animal updates. AnimalUpdatePacket distinguishes removal, requests and state transfers. Counted short IDs identify the animals. Full data can include a byte length and serialized animal state. The receiving peer maintains its local animals.
 
 **UNVERIFIED** — Direction-specific list combinations, species data and full animal saves.
+
+## Reference layout
+
+Clients report removals and request animals. Servers distribute removals and animal
+state. The receiver reconciles its simulated animals.
+
+Both directions start with i32 deletion count and i16 IDs, then i32 request count. A
+client supplies i16 IDs. The reference server layout accepts zero full-save responses
+followed by i32 update count and one i16 animal ID plus
+[state](game-060-AnimalPacket.md) per entry. Full saves with species data remain
+UNVERIFIED.
+
+The reference codec limits each list to 4096 entries.
+
+Build 42.23.0 sources include `PacketTypes.PacketType.AnimalUpdateReliable` and
+`AnimalUpdateReliablePacket`, with AnimalUpdatePacket and AnimalPacket. Multibyte fields
+are big-endian.
+
+**UNVERIFIED** on the wire for the variants in the
+[synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
+The structural codec makes no gameplay decisions.

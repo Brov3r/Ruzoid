@@ -37,6 +37,7 @@ pub mod movement;
 pub mod objects;
 pub mod profile;
 pub mod raknet;
+pub mod reference;
 pub mod services;
 pub mod social;
 pub mod state;

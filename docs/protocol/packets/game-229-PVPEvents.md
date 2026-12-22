@@ -15,8 +15,20 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 
 Reference: `PacketTypes.PacketType.PVPEvents` and `PVPEventsPacket`. Observed sizes are samples, not protocol limits.
 
-## Interpretation
+## Build 42.23.0 reference layout
 
-Report PvP history. A clear flag controls handling of the log. Event data uses an i32 count and per-event UTF timestamp, attacker and target with three position floats.
+The client queries or clears the PvP history. The server reads only the flag for its
+decision, checks access and responds with its own table. The client replaces event
+slots.
 
-**UNVERIFIED** — Nonempty events, retention and access control.
+Bool clear, i32 event count and one row per event. Each row has UTF timestamp,
+attacker and target and three f32 tile coordinates X, Y, Z. The writer emits the
+table in both directions.
+
+Fields follow the three-byte envelope in big-endian order. UTF has a two-byte
+length in bytes. Evidence comes from `PacketTypes.PacketType.PVPEvents` and PVPEventsPacket.
+
+**UNVERIFIED** — full wire compatibility of the [reference
+codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
+tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
+do not count as capture coverage.

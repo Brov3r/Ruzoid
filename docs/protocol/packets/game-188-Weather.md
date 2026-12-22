@@ -20,3 +20,11 @@ Reference: `PacketTypes.PacketType.Weather` and `WeatherPacket`. Observed sizes 
 Publish weather and visibility. Dawn and dusk bytes, thunder-day flag, moon, ambient minimum and maximum and view-distance minimum and maximum floats precede the weather string and remaining weather data.
 
 **UNVERIFIED** — Weather evolution, remaining values and interactions with the climate packet.
+
+## Build 42.23.0 reference layout
+
+Server to client. Two bytes give dawn and dusk, followed by a thunder boolean, f32 moon, minimum and maximum ambient brightness and minimum and maximum viewing distance. The weather name is UTF. ErosionMain.sendState adds three i32 values (erosion ticks, ticks and epoch), two snow fraction bytes (today and yesterday) and f32 time of day in hours. The receiver updates weather and erosion clocks.
+
+Source: `PacketTypes.PacketType.Weather` and `WeatherPacket` (write and parse).
+
+**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.

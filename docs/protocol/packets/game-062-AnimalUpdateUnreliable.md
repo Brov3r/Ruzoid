@@ -20,3 +20,25 @@ Reference: `PacketTypes.PacketType.AnimalUpdateUnreliable` and `AnimalUpdateUnre
 Stream animal state to nearby clients. The server uses the AnimalUpdatePacket family with counted animal IDs and movement records. Clients update their representations without a reliable delivery guarantee.
 
 **UNVERIFIED** — Record flags, species-specific fields and lost-update handling.
+
+## Reference layout
+
+The declared client path is UNVERIFIED. Clients report removals and request animals.
+Servers distribute removals and animal state. The receiver reconciles its simulated
+animals.
+
+Both directions start with i32 deletion count and i16 IDs, then i32 request count. A
+client supplies i16 IDs. The reference server layout accepts zero full-save responses
+followed by i32 update count and one i16 animal ID plus
+[state](game-060-AnimalPacket.md) per entry. Full saves with species data remain
+UNVERIFIED.
+
+The reference codec limits each list to 4096 entries.
+
+Build 42.23.0 sources include `PacketTypes.PacketType.AnimalUpdateUnreliable` and
+`AnimalUpdateUnreliablePacket`, with AnimalUpdatePacket and AnimalPacket. Multibyte
+fields are big-endian.
+
+**UNVERIFIED** on the wire for the variants in the
+[synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
+The structural codec makes no gameplay decisions.

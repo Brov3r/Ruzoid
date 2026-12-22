@@ -20,3 +20,20 @@ Reference: `PacketTypes.PacketType.SandboxOptions`. Observed sizes are samples, 
 Exchange sandbox settings. The request carries serialized SandboxOptions. The server checks the sandbox capability before distributing settings to clients. A full options structure follows the envelope in both directions.
 
 **UNVERIFIED** — Individual option encodings and live world changes.
+
+## Source-derived layout
+
+Authorized clients submit settings. The server loads, applies, saves and broadcasts them.
+Clients load the received settings. The reference codec treats values as text and applies none.
+
+Fields after the three-byte envelope are big-endian.
+
+Four ASCII bytes SAND, i32 world version 253, i32 sandbox version 6, i32 option count, that many
+UTF option name and UTF value pairs, then UTF preset name. The local count limit is 1024.
+
+UTF uses a u16 byte count and UTF-8 data.
+
+Build 42.23.0 sources include `PacketTypes.PacketType.SandboxOptions`, `SandboxOptions.save,
+GameServer.receiveSandboxOptions, GameClient.receiveSandboxOptions`.
+The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
+Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.

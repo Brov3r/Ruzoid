@@ -15,8 +15,18 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 
 Reference: `PacketTypes.PacketType.Cheats` and `CheatsPacket`. Observed sizes are samples, not protocol limits.
 
-## Interpretation
+## Build 42.23.0 reference layout
 
-Synchronize player cheat settings. The player reference precedes the cheat-settings serialization. Receipt alone cannot grant administrative permission.
+The player requests changes. The server checks each requested flag against role
+capabilities and broadcasts the resulting settings. Clients refresh the cheat UI.
 
-**UNVERIFIED** — Individual capabilities, allowed transitions and denial path.
+i16 local slot in a request or OnlineID in an update, then i32 active count and that
+many distinct u8 CheatType ordinals (0–24). See PlayerCheats.save and CheatType.
+
+Fields follow the three-byte envelope in big-endian order. UTF has a two-byte
+length in bytes. Evidence comes from `PacketTypes.PacketType.Cheats` and CheatsPacket.
+
+**UNVERIFIED** — full wire compatibility of the [reference
+codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
+tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
+do not count as capture coverage.
