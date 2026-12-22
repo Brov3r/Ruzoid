@@ -1,0 +1,192 @@
+# Inventory identity and persistence
+
+This note covers the [SQLite worker](../crates/server/src/profiles/inventory.rs)
+and the [tick owner](../crates/server/src/udp/replication/items.rs). The
+[server guide](SERVER.md#inventory-and-items-on-the-floor) describes the
+playable subset. A storage operation alone does not establish client support.
+
+## What identifies an item
+
+The [starter dictionary](../crates/server/src/wardrobe.rs) gives each type a
+stable index. Many garments can use the same type. Each individual garment
+has a positive instance ID unique within its world reset. A worn slot refers
+to an index in the owner's ordered inventory. A floor object has an insertion
+index local to its square. Both indices can change when a different item
+leaves the list. Neither is a durable instance ID.
+
+The [version-253 save](protocol/packets/game-005-CreatePlayer.md) stores
+individual starter garments in single-instance groups. The server parses
+each against its dictionary and checks the worn references. The owner can
+change its worn state without copying the item into a second collection.
+The [group format](protocol/packets/game-125-AddInventoryItemToContainer.md)
+can also represent multiple identical items with distinct IDs. A repetition
+count does not give the client permission to increase a quantity. A remaining
+use count is a separate property of an instance.
+
+The read-only Build 42.23.0 references `InventoryItem.save`,
+`CompressIdenticalItems.save/load` and the overrides in `Clothing`,
+`HandWeapon` and `InventoryContainer` explain why the dictionary and
+instance record must travel together. Omitted values can depend on type
+defaults. The base record can carry condition, remaining uses, repairs,
+ammunition, visual data and modifiers. Clothing can add dirt, blood,
+wetness and patches. Weapon overrides include attachment records and
+chamber state. A bag can carry its own container identity, weight
+reduction and serialized contents. **UNVERIFIED** for general persistence
+and transfer in Ruzoid are damaged clothing, weapon defaults and
+attachments, repeated groups in character saves, modifiers and nested
+contents. [SyncItemFields](protocol/packets/game-149-SyncItemFields.md)
+supplies no authority to replace any of those records.
+
+## Inventory packet map
+
+The groups below follow the Build 42.23.0 `PacketTypes.PacketType`
+ordinals and the packet handlers named in that enum. Links point to
+the [packet reference](protocol/packets/README.md) where a page exists.
+This is a map of responsibilities. A handler in the reference game does
+not imply a Ruzoid implementation. Wire forms without captured evidence
+remain **UNVERIFIED**. The [registry](protocol/REGISTRY.md) tracks codec
+and server support separately.
+
+| Area | Related IDs and boundary |
+| --- | --- |
+| Private save and public presentation | [4](protocol/packets/game-004-LoadPlayerProfile.md) and [5](protocol/packets/game-005-CreatePlayer.md) restore or create a survivor. [7](protocol/packets/game-007-ConnectedPlayer.md) and [15](protocol/packets/game-015-PlayerDataRequest.md) concern introduction and refresh. [16](protocol/packets/game-016-HumanVisual.md), [17](protocol/packets/game-017-SyncClothing.md), [18](protocol/packets/game-018-SyncVisuals.md) and [19](protocol/packets/game-019-Equip.md) represent appearance, worn instances, layer conditions and hands. |
+| Other equipment changes | 25 attaches items to character locations. 33 can drop or throw held items and trigger a hand update. 34 carries clothing wetness. Each differs from an ordinary inventory transfer. |
+| Foraging and actions | 29–32 cover a found item, zone request, pool and spot. [120](protocol/packets/game-120-ItemTransaction.md) moves instances. [121](protocol/packets/game-121-GeneralAction.md) cancels actions. [122](protocol/packets/game-122-NetTimedAction.md) includes clothing, hand selection and a crafting request. 123 and 124 concern building and fishing. |
+| Container membership | [125](protocol/packets/game-125-AddInventoryItemToContainer.md) adds, [126](protocol/packets/game-126-RemoveInventoryItemFromContainer.md) removes, 127 replaces and 128 uses the same removal handler family. [134](protocol/packets/game-134-RequestItemsForContainer.md) requests contents. 135 removes contested IDs recursively. |
+| World objects | [129](protocol/packets/game-129-AddItemToMap.md) inserts a serialized object. 130 creates an object by sprite. 131 and 133 concern corpse creation and removal. [132](protocol/packets/game-132-RemoveItemFromSquare.md) targets a square index. 138 and 139 concern traps and destruction. 142 changes offsets and rotations. [215](protocol/packets/game-215-ChunkObjectStateResponse.md) and [216](protocol/packets/game-216-ChunkObjectStateRequest.md) concern chunk state. |
+| Instance properties | [136](protocol/packets/game-136-ItemStats.md) covers item statistics. 140 and 141 concern carried and world alarm clocks. 143 updates activation. 146 concerns container mod data. [149](protocol/packets/game-149-SyncItemFields.md) updates item fields. 150 concerns item mod data and 151 weapon fields such as ammunition and chamber state. |
+| Object presentation and devices | [197](protocol/packets/game-197-SyncIsoObject.md), [199](protocol/packets/game-199-ObjectModData.md), [200](protocol/packets/game-200-ObjectChange.md), [205](protocol/packets/game-205-UpdateItemSprite.md), 206 and [211](protocol/packets/game-211-UpdateOverlaySprite.md) cover object state, metadata, sprite, color and overlay. [210](protocol/packets/game-210-SyncEquippedRadioFreq.md), [295](protocol/packets/game-295-RadioDeviceDataState.md) and [297](protocol/packets/game-297-SyncRadioData.md) concern radios. |
+| Item use and simulation | [90](protocol/packets/game-090-EatFood.md) uses food. 91 affects thirst. 92 and 98 concern burning a corpse and reading an annotated map. 99 handles a fallen helmet. 58 and 65 reference items in animal interactions and tracking. 152–158 concern player hits, 174 an empty shot, 175 checks footwear on glass and 179 checks the primary hand for a looped weapon sound. [22](protocol/packets/game-022-PlayerDeath.md), [53](protocol/packets/game-053-ZombieDeath.md) and 64 concern death. |
+| Inventory services | [220](protocol/packets/game-220-AddItemInInventory.md) delivers a separate inventory addition. 221 inspects inventory and 224–226 request, remove or update another player's item under `InspectPlayerInventory`. [305](protocol/packets/game-305-DebugRemoveItem.md) requires `EditItem`. These permissions cannot be inferred from a requested ID. |
+| Trade | [261](protocol/packets/game-261-RequestTrading.md) requests a trade. 262 and 263 accept or reject. 264 and 265 change offers. [266](protocol/packets/game-266-TradingUIUpdateState.md) changes trade state. A displayed offer proves no committed ownership transfer. |
+| Lists and entity resources | 300 routes a grouped item list to a recipient or the reference game's item-list event. [301](protocol/packets/game-301-GameEntity.md) addresses entity components including inventory items. 302 synchronizes an entity resource. |
+
+### Following an instance across messages
+
+In the [T recording](protocol/packets/README.md#two-player-observations)
+the actor takes a schoolbag at T2350. Its [version-253 record](protocol/packets/game-125-AddInventoryItemToContainer.md#carried-bag)
+has two children and distinct values for the bag item ID and internal
+container ID. The [bag transfers](protocol/packets/game-120-ItemTransaction.md#carried-containers)
+address the former. A third child enters at T3768 and leaves at T3855
+with unchanged bytes. The original second child leaves at T3903 with
+the same instance ID and an added rotation block. It returns to the
+root inventory at T3968. Comparing whole records for permanent identity
+would lose this relationship.
+
+`InventoryItem.save` stores deviations from defaults using masks. A
+change to a custom weight, condition, repair count, attachment, color,
+mod table or placement can change the length of the record and enclosing
+groups. A definition supplies the default condition and item-specific
+interpretation. `CompressIdenticalItems` can encode matching state once
+while retaining each distinct ID. T2508 includes eleven instances in
+one group. The current grouped codec handles up to two. Full support
+needs bounded decoding of the total expanded count and byte size across
+all descendants, verification of each unique ID and a consistent view
+of nested ownership, weight and capacity.
+
+## Carried schoolbags
+
+Ruzoid recognizes [schoolbags](protocol/packets/game-125-AddInventoryItemToContainer.md#owned-schoolbags)
+in saved characters and on the floor. The dictionary appends this type
+without shifting any starter keys. Creation does not accept a schoolbag
+from the editor or grant a free one. Only the server constructs item bodies.
+
+The root inventory keeps references to items held in one or both hands.
+They resolve to the same owned instances after an insertion, removal or
+save. A carried bag may stay equipped as its contents change. Public hand
+updates omit the contents, and observers see only the worn appearance.
+The private version-253 projection includes the entire owned subtree.
+
+A direct move checks the immediate parent, every ancestor and the destination.
+The current safety limits are two levels of bags, 32 instances including
+descendants, 4096 bytes per item record and 15 weight units per schoolbag.
+A cycle or invalid replacement leaves the original tree untouched.
+The [server tests](../crates/server/tests/unit/udp/replication/items/bags.rs)
+exercise ownership changes and SQLite rollback. [Hand tests](../crates/server/tests/unit/udp/replication/items/hands.rs)
+check the observer projection, generation changes and release before drop.
+Other container types, generated loot and grouped identical children remain
+unsupported.
+
+## Current ownership checks
+
+* Startup reads one character at a time for the active reset before opening
+  UDP. A temporary SQLite table on the same connection reserves each
+  `(reset_id, item_id)` pair from inventories and the floor, including all descendants. The worker
+  rejects invalid records, conflicting identities and inconsistent floor
+  insertion order. It never picks a winner or renumbers persisted items.
+  Old test worlds made by copying characters may fail this check. Preserve
+  the original database and use independently created characters for tests.
+* Creation reserves all generated IDs in the transaction that inserts the
+  character. A random ID collision rolls back the whole creation. The
+  requesting session closes without a creation reply and a later attempt
+  can generate a different range. The process can continue serving others.
+  The index contains only reserved keys. A transfer preserves the set of
+  keys and needs no change to that index.
+* The tick stages an authorized operation on an isolated inventory.
+  [Policy callbacks](EVENTS.md) run at the action owner. Storage receives
+  server-generated snapshots, never a client-supplied replacement. One
+  blocking worker serializes writes. A successful response depends on a
+  committed transaction, including any associated floor mutation.
+* The worker opens an immediate transaction and compares the stored
+  character to the previous snapshot, allowing only the 12 position bytes
+  to differ. It preserves the latest checkpoint. For a floor transfer the
+  snapshots must differ in size by one complete group containing the
+  exact item record. The inventory parser and tick enforce membership,
+  equipment and capacity constraints before submission.
+* A drop inserts the record and its [cached placement](protocol/packets/game-129-AddItemToMap.md).
+  A pickup conditionally deletes the matching world, instance, square,
+  record and placement. If another claim already consumed it, the entire
+  transaction fails. Removing an earlier object shifts later indices on
+  that square. The same transaction updates their cached placements in
+  insertion order, affecting at most 15 other rows. A failed update rolls
+  back the claim and character replacement together.
+
+The durable tables and account schema version are unchanged. Only the
+running server may write game state. The connection-local index cannot
+coordinate multiple servers modifying one database. After a restart
+the committed tables rebuild the index. A client disconnected after
+commit but before receiving the result must reload its character.
+Uncommitted position checkpoints can be lost separately. See the
+[transaction tests](../crates/server/tests/unit/profiles/inventory.rs)
+and [identity tests](../crates/server/tests/unit/profiles.rs). The startup
+test reconstructs 1024 synthetic single-garment inventories and one floor
+item, then checks a conflicting instance and an incorrect square index.
+It exercises offline storage without admitting network players.
+
+## Scaling and a possible migration
+
+At present, a save is bounded to 32 KiB and 32 garments. The floor is
+limited to 16 items per square and 4096 per reset. Startup scans the
+active characters and floor once, retaining one temporary key per instance.
+This avoids scanning offline inventories on every creation or transfer.
+Each action still serializes two character snapshots and writes the new
+one. A placement duplicates the item bytes in the message cache. Movement
+updates also rewrite the character blob. Large inventories, dense chunks
+and login bursts on the shared worker can make those costs significant.
+
+Before lifting these bounds, measure queue delay, serialized bytes, page
+writes, restart time and peak resident memory with both sparse and crowded
+worlds. Keep the 128-player admission limit independent of simulation
+benchmarks. A future schema could use the following ownership model.
+
+| Record | Key and invariant | Expected write pattern |
+| --- | --- | --- |
+| Instance | Unique world and instance ID, type, bounded state, revision and one mandatory location | Compare the expected location and revision when moving. Change state only when a property changes. |
+| Location | Stable ID with one kind, such as character inventory, bag, world container or floor square | Index by owner or world chunk and square. Preserve a deterministic order within the location. |
+| Equipment | Character and slot referencing an owned instance | Validate the inventory reference and remove invalidated slots in the same transaction. |
+| Character | Non-inventory fields, position and revision | Batch position checkpoints separately and assemble the version-253 projection when required for entry. |
+
+Moving a bag should update its parent location once. Check the destination
+ancestry for cycles, depth, effective weight, capacity, access and world
+identity before writing. Load only relevant chunks with bounded queues.
+Cache encoded messages by revision and discard obsolete deliveries on
+pickup or visibility changes. Coalesce only updates whose intermediate
+states have no outstanding acknowledgments or durable outcomes.
+
+Such a migration needs a backup, a versioned transaction, validation of all
+existing records, a conflict report, and byte comparisons of reconstructed
+profiles and placements. Keep one authoritative representation after the
+switch. Test process interruption before and after commit and reconnect
+from the surviving state. **UNVERIFIED** are power-loss recovery on the
+deployment filesystem, long-running worker latency and scale beyond the
+current caps. This design does not introduce new tables on disk.

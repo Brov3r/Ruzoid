@@ -598,7 +598,7 @@ pub(super) async fn run(
     secret: Vec<u8>,
     db: rusqlite::Connection,
     world: Prepared,
-    drops: Vec<crate::profiles::FloorDrop>,
+    drops: Vec<(crate::profiles::FloorDrop, protocol::character::Clothing)>,
 ) -> anyhow::Result<()> {
     let policy = settings.auth;
     let (gate, jobs) = Gate::new(policy);

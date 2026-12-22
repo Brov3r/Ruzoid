@@ -389,7 +389,10 @@ impl Drop for Membership {
 /// The loop has one owner even if the Tokio scheduler changes worker threads.
 impl Loop {
     /// Restores the validated floor `drops` before the clock begins.
-    pub(super) fn restore(&mut self, drops: Vec<crate::profiles::FloorDrop>) {
+    pub(super) fn restore(
+        &mut self,
+        drops: Vec<(crate::profiles::FloorDrop, protocol::character::Clothing)>,
+    ) {
         self.hub.restore(drops);
     }
     /// Validates `motion` and remembers only changes approved by the simulation.
@@ -505,10 +508,16 @@ impl Loop {
                 break;
             };
             if let Err(error) = self.hub.dispatch(session, &body) {
+                self.hub.decline_transfer(session, &body);
                 tracing::trace!(
+                    client_id = session.0,
+                    packet_id = body
+                        .get(1..3)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u16::from_be_bytes),
                     ?error,
                     length = body.len(),
-                    "ignored unsupported player request"
+                    "player request rejected"
                 );
             }
         }
@@ -536,6 +545,7 @@ impl Loop {
             timer.tick().await;
             let now = Instant::now();
             if !self.step(now.saturating_duration_since(last)) {
+                self.hub.drain_items().await;
                 if !self.dirty.is_empty() {
                     jobs.send(Work::Positions {
                         reset_id,

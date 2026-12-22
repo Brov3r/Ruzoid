@@ -6,12 +6,29 @@
 
 use protocol::{
     cooperative::Medical,
-    equipment::{ActionId, ItemId},
+    equipment::{ActionId, Hand, ItemId},
     objects::Square,
     social::ChatId,
 };
 use std::time::Duration;
 use world::simulation::{PlayerId, SessionId};
+
+/// An immutable endpoint resolved from the actor's current ownership tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Location {
+    /// Actor's root inventory.
+    Inventory,
+    /// Carried container with a verified direct membership change.
+    Bag(
+        /// Parent item ID, independent of the embedded container number.
+        ItemId,
+    ),
+    /// Nearby, reserved world square.
+    Floor(
+        /// Tile where one item appears or disappears.
+        Square,
+    ),
+}
 
 /// A validated action with immutable target and correlation data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,12 +59,57 @@ pub(crate) enum Action {
         /// Current generation of the nearby participant.
         peer: SessionId,
     },
+    /// Place one item in the requested hands, removing its worn layer if needed.
+    Equip {
+        /// Owned root instance, never an item supplied by a hand report.
+        item: ItemId,
+        /// Timed action reference on this generation.
+        reference: ActionId,
+        /// Final occupancy of the instance.
+        hand: Hand,
+    },
+    /// Release all hands referencing one instance.
+    Release {
+        /// Current held instance.
+        item: ItemId,
+        /// Timed action reference on this generation.
+        reference: ActionId,
+    },
+    /// One ownership change involving a carried bag.
+    Move {
+        /// Instance moving with its complete subtree.
+        item: ItemId,
+        /// Transaction reference on this generation.
+        reference: ActionId,
+        /// True when this move also releases a worn or held root item.
+        unequip: bool,
+        /// Existing direct parent or floor square.
+        from: Location,
+        /// Authorized target independent of client-supplied contents.
+        to: Location,
+    },
     /// Remove an owned garment from its body location.
     Unequip {
         /// Item owned by this session.
         item: ItemId,
         /// Reference assigned by the requesting session.
         reference: ActionId,
+    },
+    /// Put an owned garment into its free body location.
+    Wear {
+        /// Unequipped item in the actor's current inventory.
+        item: ItemId,
+        /// Timed action reference on this generation.
+        reference: ActionId,
+    },
+    /// Move a known loose item from a reachable square to the actor.
+    Pickup {
+        /// Server-owned floor instance reserved for this transfer.
+        item: ItemId,
+        /// Transaction reference on this generation.
+        reference: ActionId,
+        /// Immutable origin validated before dispatch and at the deadline.
+        square: Square,
     },
     /// Place one unworn inventory instance on a nearby square.
     Drop {
@@ -106,6 +168,13 @@ pub(crate) enum Notice {
     Left(
         /// Live or departing generation.
         SessionId,
+    ),
+    /// A validated timed proposal has been accepted but is not yet durable.
+    Started(
+        /// Original immutable action metadata.
+        Event,
+        /// Final delay chosen by the owner after applying policies.
+        Duration,
     ),
     /// The owner applied the action, including any required durable commit.
     Applied(

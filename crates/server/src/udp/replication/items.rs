@@ -6,17 +6,23 @@
 
 use super::{Body, Hub, Presence};
 use crate::{
-    events::{Action, Edit, Event, Notice},
+    events::{Action, Edit, Event, Location, Notice},
     profiles::{self, FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS},
     udp::auth::Work,
 };
 use net::Mode;
 use protocol::{
-    character::Inventory,
+    character::{Clothing, Inventory},
     connected::{Appearance, OnlineId},
-    equipment::{ActionId, Actor, Container, ItemId, Packet, Phase, Source, Unequip},
+    equipment::{
+        ActionId, Actor, Container, Equip, Group, Hand, Hands, ItemId, Packet, Phase, Source,
+        Unequip, Wear, reject_action,
+    },
     login::Error,
-    objects::{Square, floor_item},
+    objects::{
+        BagDeposit, BagRoute, BagTransfer, DepositSource, Object, Pickup, Response, Square,
+        floor_item, reindex_floor, reject_transfer, transfer_rejection,
+    },
     raknet::Channel,
 };
 use std::{
@@ -36,33 +42,91 @@ pub(in crate::udp) struct Job {
     player: PlayerId,
     /// World reset protecting the character.
     reset: i32,
+    /// Immutable diagnostic context identifying the originating session and item.
+    event: Event,
     /// Last inventory before this action, ignoring position during comparison.
-    previous: Vec<u8>,
-    /// Proposed serialized character.
-    next: Vec<u8>,
-    /// Ground insertion committed together with the inventory replacement.
-    drop: Option<Arc<FloorDrop>>,
+    previous: Inventory,
+    /// Proposed snapshot sharing the original character and immutable garments.
+    next: Inventory,
+    /// Ground record entering or leaving this character in the same transaction.
+    transfer: Option<Transfer>,
     /// Sends success only after SQLite commits.
     reply: oneshot::Sender<bool>,
 }
 
 /// Executes only on the dedicated database thread.
 impl Job {
+    /// Serializes both snapshots off the tick and commits them on `db`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates invalid character state, conflicts or SQLite failures.
+    fn commit(&self, db: &mut rusqlite::Connection) -> anyhow::Result<()> {
+        let previous = self.previous.to_character()?;
+        let next = self.next.to_character()?;
+        let player = self.player;
+        let reset = self.reset;
+        match &self.transfer {
+            Some(Transfer::Pickup { source, .. }) => {
+                profiles::pickup_inventory(db, player, reset, &previous, &next, source)
+            }
+            Some(Transfer::Drop(drop)) => {
+                profiles::save_inventory(db, player, reset, &previous, &next, Some(drop))
+            }
+            None => profiles::save_inventory(db, player, reset, &previous, &next, None),
+        }
+    }
+
     /// Compares the stored character on `db` and reports the atomic result.
     pub(in crate::udp) fn run(self, db: &mut rusqlite::Connection) {
-        let result = profiles::save_inventory(
-            db,
-            self.player,
-            self.reset,
-            &self.previous,
-            &self.next,
-            self.drop.as_deref(),
-        );
+        let result = self.commit(db);
         if let Err(error) = &result {
-            tracing::error!(player_id=self.player.0,%error,"inventory save failed");
+            tracing::error!(
+                client_id = self.event.session.0,
+                player_id = self.player.0,
+                reset_id = self.reset,
+                action = ?self.event.action,
+                error = %error,
+                "inventory transaction failed"
+            );
+        } else {
+            tracing::debug!(
+                client_id = self.event.session.0,
+                player_id = self.player.0,
+                reset_id = self.reset,
+                action = ?self.event.action,
+                "inventory transaction committed"
+            );
         }
         if self.reply.send(result.is_ok()).is_err() {
             tracing::debug!("inventory result arrived during shutdown");
+        }
+    }
+}
+
+/// The precise record reserved on one square until the worker replies.
+#[derive(Clone)]
+enum Transfer {
+    /// Insert the instance removed from the actor.
+    Drop(
+        /// New canonical placement.
+        Arc<FloorDrop>,
+    ),
+    /// Remove exactly the instance added to the actor.
+    Pickup {
+        /// Unchanged original placement.
+        source: Arc<FloorDrop>,
+        /// Validated square removal shared by the owner and existing observers.
+        removal: Body,
+    },
+}
+
+/// Resolves the immutable identity shared by both owners.
+impl Transfer {
+    /// Returns the record whose square cannot be changed by another transaction.
+    fn record(&self) -> &FloorDrop {
+        match self {
+            Self::Drop(row) | Self::Pickup { source: row, .. } => row,
         }
     }
 }
@@ -78,25 +142,64 @@ struct Pending {
     /// Candidate inventory with the original immutable records shared.
     next: Inventory,
     /// Prevalidated public appearance for future introductions.
-    appearance: Appearance,
+    appearance: Option<Appearance>,
     /// Optional clothing update for the owner and observers.
     clothing: Option<Body>,
+    /// Layer details accompanying an updated clothing list.
+    visuals: Option<Body>,
+    /// Private hand notification followed by its public projection.
+    hands: Option<(Body, Body)>,
+    /// True for ID 120, including transfers entirely inside the character.
+    transaction: bool,
     /// Ordered notifications following a successful commit.
     replies: Vec<Body>,
-    /// Optional ground placement reserved until completion.
-    drop: Option<Arc<FloorDrop>>,
+    /// Optional ground change reserved until completion.
+    transfer: Option<Transfer>,
+    /// Replacement entries prepared for a drop or a shifted square suffix.
+    placements: Vec<Placed>,
     /// Present after the commit is no longer cancellable.
     result: Option<oneshot::Receiver<bool>>,
 }
 
 /// One committed ground item shared by every loading observer.
 struct Placed {
-    /// Persistent item identity used to suppress duplicate deliveries.
-    item: ItemId,
-    /// Tile used for per-square capacity and insertion order.
-    square: Square,
+    /// Complete original row needed for an exact conditional claim.
+    row: Arc<FloorDrop>,
+    /// Dictionary-validated instance shared with a pickup proposal.
+    garment: Clothing,
     /// Already encoded ground insertion, shared by every queued delivery.
     body: Body,
+}
+
+/// Publishes only validated records from admission or a committed operation.
+impl Placed {
+    /// Shares the encoded `row` across observers while retaining `garment` for pickup.
+    fn new(row: Arc<FloorDrop>, garment: Clothing) -> Self {
+        Self {
+            body: Body::from(row.body.as_slice()),
+            row,
+            garment,
+        }
+    }
+
+    /// Prepares a later replay at the new square `index`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent stored framing or an unrepresentable index.
+    fn shifted(&self, index: usize) -> Result<Self, Error> {
+        let mut body = self.row.body.clone();
+        reindex_floor(&mut body, i32::try_from(index).map_err(|_| Error::Index)?)?;
+        Ok(Self::new(
+            Arc::new(FloorDrop {
+                item: self.row.item,
+                square: self.row.square,
+                record: self.row.record.clone(),
+                body,
+            }),
+            self.garment.clone(),
+        ))
+    }
 }
 
 /// One active proposal per player and a chunk index for persisted floor items.
@@ -104,12 +207,14 @@ struct Placed {
 pub(super) struct Store {
     /// Hours since the simulation calendar origin.
     hours: f64,
-    /// Increasing transaction state keyed by connection generation.
+    /// One cancellable or submitted proposal per authenticated generation.
     pending: HashMap<SessionId, Pending>,
+    /// Earliest next report of sustained SQLite queue pressure across all sessions.
+    next_pressure_report: Option<Instant>,
     /// Committed instances, grouped by eight-tile chunk.
     chunks: HashMap<[i32; 2], Vec<Placed>>,
-    /// Global uniqueness check for committed dropped instances.
-    ids: HashSet<ItemId>,
+    /// Current recipients per ground instance, including queued introductions.
+    viewers: HashMap<ItemId, HashSet<SessionId>>,
     /// Per-observer paced delivery scoped to the current session.
     loading: HashMap<SessionId, VecDeque<Body>>,
 }
@@ -141,13 +246,83 @@ fn encode(packet: Packet<'_>) -> Result<Body, Error> {
 /// Describes the requested operation independently of the untrusted envelope.
 #[derive(Clone, Copy)]
 enum Operation {
-    /// Remove one worn garment.
-    Unequip,
-    /// Place one unworn garment on the specified nearby tile.
-    Drop(
-        /// Validated destination requested by the actor.
-        Square,
+    /// Remove a layer or clear hands before an optional transfer.
+    Unequip {
+        /// Whether the instance is currently held.
+        held: bool,
+        /// Short form used before dropping or placing a held item.
+        quick: bool,
+    },
+    /// Move an existing root item to one or both hands.
+    Equip(
+        /// Requested occupancy.
+        Hand,
     ),
+    /// Move between the root and a bag, or directly between two bags.
+    Bag {
+        /// The endpoint used for the private content update.
+        request: BagTransfer,
+        /// Present only on a direct transfer between carried bags.
+        deposit: Option<BagDeposit>,
+    },
+    /// Put an owned garment into its free canonical location.
+    Wear,
+    /// Transfer one loose instance from the floor.
+    Pickup {
+        /// Verified claim containing the actual instance ID.
+        request: Pickup,
+        /// Destination when the actor bypasses the root.
+        deposit: Option<BagDeposit>,
+    },
+    /// Place one unworn garment on the specified nearby tile.
+    Drop {
+        /// Validated destination requested by the actor.
+        square: Square,
+        /// Source if the actor bypasses the root.
+        bag: Option<BagTransfer>,
+    },
+}
+
+/// Locates the transfer namespace for a given action.
+impl Operation {
+    /// Returns the affected square for a transfer, otherwise no ground mutation.
+    fn square(self) -> Option<Square> {
+        match self {
+            Self::Drop { square, .. }
+            | Self::Pickup {
+                request: Pickup { square, .. },
+                ..
+            } => Some(square),
+            Self::Unequip { .. } | Self::Wear | Self::Equip(_) | Self::Bag { .. } => None,
+        }
+    }
+
+    /// Selects the reference namespace and cancellation packet.
+    fn transaction(self) -> bool {
+        matches!(
+            self,
+            Self::Bag { .. } | Self::Pickup { .. } | Self::Drop { .. }
+        )
+    }
+
+    /// Returns the server's default processing time before policy adjustment.
+    fn duration(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Equip(_) | Self::Unequip { quick: true, .. } => 20,
+            Self::Drop { bag: None, .. } => 10,
+            Self::Drop { bag: Some(_), .. } => 1200,
+            Self::Bag {
+                request:
+                    BagTransfer {
+                        route: BagRoute::Store,
+                        ..
+                    },
+                deposit: None,
+            } => 288,
+            Self::Bag { .. } => 720,
+            _ => 1000,
+        })
+    }
 }
 
 /// One request after structural and inventory checks.
@@ -158,7 +333,7 @@ struct Proposal {
     event: Event,
     /// Validated operation.
     kind: Operation,
-    /// Unique instance in the owner's inventory.
+    /// Unique inventory or floor instance affected by the action.
     item: ItemId,
     /// Identifier echoed to the requesting client.
     reference: ActionId,
@@ -174,18 +349,142 @@ impl Proposal {
     fn read(from: SessionId, actor: &Presence, body: &[u8]) -> Result<Self, Error> {
         let id = actor.id;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Field)?;
-        let (kind, reference, item, action) = if body.starts_with(&[0x86, 0, 122]) {
-            let request = Unequip::decode(body, id).map_err(|_| Error::Field)?;
-            if !inventory.worn(request.item) || inventory.worn_items().count() < 2 {
+        let (kind, reference, item, action) = if let Ok(request) = Wear::decode(body, id) {
+            if inventory.held(request.item) || !inventory.can_wear(request.item) {
                 return Err(Error::Field);
             }
             (
-                Operation::Unequip,
+                Operation::Wear,
                 request.action,
                 request.item,
-                Action::Unequip {
+                Action::Wear {
                     item: request.item,
                     reference: request.action,
+                },
+            )
+        } else if let Ok(Equip {
+            action: reference,
+            item,
+            hand,
+        }) = Equip::decode(body, id)
+        {
+            (
+                Operation::Equip(hand),
+                reference,
+                item,
+                Action::Equip {
+                    reference,
+                    item,
+                    hand,
+                },
+            )
+        } else if body.starts_with(&[0x86, 0, 122]) {
+            let (request, quick) = Unequip::decode(body, id)
+                .map(|r| (r, false))
+                .or_else(|_| Unequip::decode_transfer(body, id).map(|r| (r, true)))
+                .map_err(|_| Error::Field)?;
+            let Unequip {
+                action: reference,
+                item,
+            } = request;
+            let held = inventory.held(item);
+            let action = if held {
+                Action::Release { item, reference }
+            } else if inventory.worn(item) && !quick {
+                Action::Unequip { item, reference }
+            } else {
+                return Err(Error::Field);
+            };
+            (Operation::Unequip { held, quick }, reference, item, action)
+        } else if let Ok(request) = BagTransfer::decode(body) {
+            let BagTransfer {
+                action: reference,
+                item,
+                bag,
+                route,
+            } = request;
+            let carried = Location::Bag(bag);
+            let movement = Operation::Bag {
+                request,
+                deposit: None,
+            };
+            let (kind, from, to) = match route {
+                BagRoute::Store => (movement, Location::Inventory, carried),
+                BagRoute::Retrieve => (movement, carried, Location::Inventory),
+                BagRoute::Drop(square) => (
+                    Operation::Drop {
+                        square,
+                        bag: Some(request),
+                    },
+                    carried,
+                    Location::Floor(square),
+                ),
+            };
+            (
+                kind,
+                reference,
+                item,
+                Action::Move {
+                    item,
+                    reference,
+                    unequip: from == Location::Inventory
+                        && (inventory.worn(item) || inventory.held(item)),
+                    from,
+                    to,
+                },
+            )
+        } else if let Ok(deposit) = BagDeposit::decode(body) {
+            let request = deposit.destination();
+            let BagTransfer {
+                action: reference,
+                item,
+                bag,
+                ..
+            } = request;
+            let (kind, from) = match deposit.source() {
+                DepositSource::Bag(source) => (
+                    Operation::Bag {
+                        request,
+                        deposit: Some(deposit),
+                    },
+                    Location::Bag(source),
+                ),
+                DepositSource::Floor(square) => (
+                    Operation::Pickup {
+                        request: Pickup {
+                            action: reference,
+                            item,
+                            square,
+                        },
+                        deposit: Some(deposit),
+                    },
+                    Location::Floor(square),
+                ),
+            };
+            (
+                kind,
+                reference,
+                item,
+                Action::Move {
+                    item,
+                    reference,
+                    unequip: false,
+                    from,
+                    to: Location::Bag(bag),
+                },
+            )
+        } else if let Ok(request) = Pickup::decode(body) {
+            (
+                Operation::Pickup {
+                    request,
+                    deposit: None,
+                },
+                request.action,
+                request.item,
+                Action::Pickup {
+                    item: request.item,
+                    reference: request.action,
+                    square: request.square,
                 },
             )
         } else {
@@ -205,14 +504,11 @@ impl Proposal {
                 y,
                 z: i8::try_from(z).map_err(|_| Error::Field)?,
             };
-            if !reachable(actor.position, square)
-                || inventory.worn(item)
-                || inventory.get(item).is_none()
-            {
+            if inventory.held(item) || inventory.worn(item) || inventory.get(item).is_none() {
                 return Err(Error::Field);
             }
             (
-                Operation::Drop(square),
+                Operation::Drop { square, bag: None },
                 action,
                 item,
                 Action::Drop {
@@ -222,6 +518,24 @@ impl Proposal {
                 },
             )
         };
+        if kind
+            .square()
+            .is_some_and(|square| !reachable(actor.position, square))
+            || (matches!(kind, Operation::Pickup { .. }) && !actor.known_items.contains(&item))
+        {
+            return Err(Error::Field);
+        }
+        // Each counter cycles independently through 1..=255. Treat only
+        // the next half of the ring as forward progress on ordered channel 1.
+        let last = actor.completed[usize::from(kind.transaction())];
+        if reference.0 == 0
+            || last.is_some_and(|last| {
+                let delta = (255 + u16::from(reference.0) - u16::from(last.0)) % 255;
+                !(1..=127).contains(&delta)
+            })
+        {
+            return Err(Error::Field);
+        }
         Ok(Self {
             id,
             event: Event {
@@ -260,9 +574,71 @@ impl Proposal {
         let id = self.id;
         let action = self.reference;
         let item = self.item;
-        let (accept, clothing, drop) = match self.kind {
-            Operation::Unequip => {
-                if !next.set_worn(item, false)? {
+        let mut placements = Vec::new();
+        let mut reserved = 0;
+        if let Some(square) = self.kind.square() {
+            if store.loading.contains_key(&self.event.session) {
+                return Err(Error::Field);
+            }
+            for other in store.pending.values().filter_map(|p| p.transfer.as_ref()) {
+                if other.record().item == item || other.record().square == square {
+                    return Err(Error::Field);
+                }
+                reserved += usize::from(matches!(other, Transfer::Drop(_)));
+            }
+        }
+        let root = Container::Inventory(Actor::Online(id));
+        let root_addition = |garment: &Clothing| {
+            encode(Packet::Add {
+                target: root,
+                groups: vec![Group {
+                    item: garment.item(),
+                    second: None,
+                }],
+            })
+        };
+        let (accept, transfer) = match self.kind {
+            Operation::Bag { request, deposit } => {
+                let phases = |phase| match deposit {
+                    Some(direct) => direct.reply(id, phase),
+                    None => request.reply(id, phase),
+                };
+                if request.route == BagRoute::Store {
+                    let moving = if let Some(source) = deposit.and_then(BagDeposit::origin) {
+                        next.move_between_bags(source.bag, request.bag, item)?;
+                        replies.push(source.removal(id)?.into());
+                        inventory.in_bag(source.bag, item)
+                    } else {
+                        // Direct drags do not necessarily start an ID 122 first.
+                        // Release only in the candidate tree, before changing parent.
+                        next.set_worn(item, false)?;
+                        next.clear_hands(item)?;
+                        next.move_to_bag(request.bag, item)?;
+                        replies.push(encode(Packet::Remove { target: root, item })?);
+                        inventory.get(item)
+                    }
+                    .ok_or(Error::Index)?;
+                    replies.push(
+                        request
+                            .addition(id, moving.item())
+                            .map_err(|_| Error::Field)?
+                            .into(),
+                    );
+                } else {
+                    next.move_from_bag(request.bag, item)?;
+                    replies.push(request.removal(id)?.into());
+                    replies.push(root_addition(next.get(item).ok_or(Error::Index)?)?);
+                }
+                replies.push(phases(Phase::Done(millis))?.into());
+                (phases(Phase::Accepted(millis))?.into(), None)
+            }
+            Operation::Unequip { .. } | Operation::Wear | Operation::Equip(_) => {
+                let changed = match self.kind {
+                    Operation::Equip(hand) => next.equip(item, hand)?,
+                    Operation::Unequip { held: true, .. } => next.clear_hands(item)?,
+                    _ => next.set_worn(item, matches!(self.kind, Operation::Wear))?,
+                };
+                if !changed {
                     return Err(Error::Field);
                 }
                 let accept = encode(Packet::TimedResult {
@@ -275,26 +651,73 @@ impl Proposal {
                     player: id,
                     duration: None,
                 })?);
-                (accept, Some(Body::from(next.sync(id)?)), None)
+                (accept, None)
             }
-            Operation::Drop(square) => {
-                let mut count = 0;
-                for other in store.pending.values().filter_map(|p| p.drop.as_ref()) {
-                    if other.item == item || other.square == square {
-                        return Err(Error::Field);
-                    }
-                    count += 1;
+            Operation::Pickup { request, deposit } => {
+                let phases = |phase| match deposit {
+                    Some(direct) => direct.reply(id, phase),
+                    None => request.reply(id, phase),
+                };
+                let square = request.square;
+                let mut entries = store.square(square).enumerate();
+                let (index, placed) = entries
+                    .find(|(_, d)| d.row.item == item)
+                    .ok_or(Error::Index)?;
+                let addition = if let Some(direct) = deposit {
+                    let dest = direct.destination();
+                    next.insert_into_bag(dest.bag, placed.garment.clone())?;
+                    dest.addition(id, placed.garment.item())
+                        .map_err(|_| Error::Field)?
+                        .into()
+                } else {
+                    next.insert(placed.garment.clone())?;
+                    root_addition(&placed.garment)?
+                };
+                for (later, entry) in entries {
+                    placements.push(entry.shifted(later - 1)?);
                 }
-                if store.ids.contains(&item) || store.ids.len() + count >= MAX_WORLD_DROPS {
+                let removal: Body = Response::RemoveItem(Object {
+                    square,
+                    index: i16::try_from(index).map_err(|_| Error::Index)?,
+                })
+                .encode()?
+                .into();
+                replies.push(removal.clone());
+                replies.push(addition);
+                replies.push(phases(Phase::Done(millis))?.into());
+                (
+                    phases(Phase::Accepted(millis))?.into(),
+                    Some(Transfer::Pickup {
+                        source: placed.row.clone(),
+                        removal,
+                    }),
+                )
+            }
+            Operation::Drop { square, bag } => {
+                if store.viewers.contains_key(&item)
+                    || store.viewers.len() + reserved >= MAX_WORLD_DROPS
+                {
                     return Err(Error::Field);
                 }
-                let index = store.chunks.get(&chunk(square)).map_or(0, |entries| {
-                    entries.iter().filter(|d| d.square == square).count()
-                });
+                let mut index = 0;
+                for entry in store.square(square) {
+                    if !store
+                        .viewers
+                        .get(&entry.row.item)
+                        .is_some_and(|set| set.contains(&self.event.session))
+                    {
+                        return Err(Error::Field);
+                    }
+                    index += 1;
+                }
                 if index >= MAX_SQUARE_DROPS {
                     return Err(Error::Length);
                 }
-                let garment = next.take(item)?;
+                let garment = if let Some(request) = bag {
+                    next.take_from_bag(request.bag, item)?
+                } else {
+                    next.take(item)?
+                };
                 let body = floor_item(
                     garment.item(),
                     square,
@@ -306,6 +729,9 @@ impl Proposal {
                 let from = Container::Inventory(actor);
                 let to = Container::Floor([square.x, square.y, i32::from(square.z)]);
                 let transfer = |phase| {
+                    if let Some(request) = bag {
+                        return request.reply(id, phase).map(Body::from);
+                    }
                     encode(Packet::Transfer {
                         action,
                         phase,
@@ -316,22 +742,43 @@ impl Proposal {
                     })
                 };
                 let accept = transfer(Phase::Accepted(millis))?;
-                replies.push(encode(Packet::Remove { target: from, item })?);
-                replies.push(Body::from(body.as_slice()));
+                replies.push(match bag {
+                    Some(request) => request.removal(id)?.into(),
+                    None => encode(Packet::Remove { target: from, item })?,
+                });
+                let row = Arc::new(FloorDrop {
+                    item,
+                    square,
+                    record: garment.record().to_vec(),
+                    body,
+                });
+                let placed = Placed::new(row.clone(), garment);
+                replies.push(placed.body.clone());
                 replies.push(transfer(Phase::Done(millis))?);
-                (
-                    accept,
-                    None,
-                    Some(Arc::new(FloorDrop {
-                        item,
-                        square,
-                        record: garment.record().to_vec(),
-                        body,
-                    })),
-                )
+                placements.push(placed);
+                (accept, Some(Transfer::Drop(row)))
             }
         };
-        let appearance = next.appearance()?;
+        let clothing = if next.worn(item) != inventory.worn(item) {
+            Some(next.sync_clothing(id)?.into())
+        } else {
+            None
+        };
+        let hands = if next.hand_ids() != inventory.hand_ids()
+            || (clothing.is_some() && inventory.worn(item))
+        {
+            Some((
+                next.sync_hands(id)?.into(),
+                next.sync_public_hands(id)?.into(),
+            ))
+        } else {
+            None
+        };
+        let visuals = clothing
+            .as_ref()
+            .map(|_| next.sync_visuals(id).map(Body::from))
+            .transpose()?;
+        let appearance = clothing.as_ref().map(|_| next.appearance()).transpose()?;
         Ok((
             accept,
             Pending {
@@ -341,28 +788,132 @@ impl Proposal {
                 next,
                 appearance,
                 clothing,
+                visuals,
+                hands,
+                transaction: self.kind.transaction(),
                 replies,
-                drop,
+                transfer,
+                placements,
                 result: None,
             },
         ))
     }
 }
+/// Maintains dense insertion indices per square and ordered updates per recipient.
+impl Store {
+    /// Iterates over items on `square` in the same order used by SQLite and the client.
+    fn square(&self, square: Square) -> impl Iterator<Item = &Placed> {
+        self.chunks
+            .get(&chunk(square))
+            .into_iter()
+            .flatten()
+            .filter(move |entry| entry.row.square == square)
+    }
+
+    /// Queues a shared ground `body` for `session`, retiring `member` on overflow.
+    ///
+    /// Removal must follow every earlier insertion, even during paced chunk loading.
+    fn enqueue(
+        loading: &mut HashMap<SessionId, VecDeque<Body>>,
+        session: SessionId,
+        member: &mut Presence,
+        body: Body,
+    ) {
+        let queue = loading.entry(session).or_default();
+        if queue.len() >= MAX_WORLD_DROPS {
+            if member.changes.take().is_some() {
+                tracing::debug!(
+                    client_id = session.0,
+                    queued = queue.len(),
+                    "closing slow floor observer"
+                );
+            }
+        } else {
+            queue.push_back(body);
+        }
+    }
+
+    /// Schedules `entry` once for `member` and registers its removal subscription.
+    fn announce(
+        viewers: &mut HashMap<ItemId, HashSet<SessionId>>,
+        loading: &mut HashMap<SessionId, VecDeque<Body>>,
+        session: SessionId,
+        member: &mut Presence,
+        entry: &Placed,
+    ) {
+        if member.known_items.insert(entry.row.item) {
+            viewers.entry(entry.row.item).or_default().insert(session);
+            Self::enqueue(loading, session, member, entry.body.clone());
+        }
+    }
+}
+
 /// Durable item transfers coordinated by the tick.
 impl Hub {
     /// Indexes the validated `drops` read before the first tick.
-    pub(in crate::udp) fn restore(&mut self, drops: Vec<FloorDrop>) {
-        for drop in drops {
-            self.items.ids.insert(drop.item);
+    pub(in crate::udp) fn restore(&mut self, drops: Vec<(FloorDrop, Clothing)>) {
+        for (drop, garment) in drops {
+            self.items.viewers.entry(drop.item).or_default();
             self.items
                 .chunks
                 .entry(chunk(drop.square))
                 .or_default()
-                .push(Placed {
-                    item: drop.item,
-                    square: drop.square,
-                    body: drop.body.into(),
-                });
+                .push(Placed::new(Arc::new(drop), garment));
+        }
+    }
+
+    /// Schedules nearby persisted items at publication and on chunk changes.
+    ///
+    /// The previous position of `session` is `old`, absent at publication.
+    /// No client request is needed for the initial window. On movement only
+    /// chunks entering the window can contribute new items.
+    pub(super) fn visible_floor(&mut self, session: SessionId, old: Option<[f32; 3]>) {
+        if self.items.chunks.is_empty() {
+            return;
+        }
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        let center = |[x, y, _]: [f32; 3]| {
+            [x, y].map(|tile| {
+                // Approved coordinates are finite and in 0..65536. The integral
+                // chunk index is exactly representable in both formats.
+                (tile / 8.0).floor() as i32
+            })
+        };
+        let [cx, cy] = center(member.position);
+        let previous = old.map(center);
+        if previous == Some([cx, cy]) {
+            return;
+        }
+        let radius = i32::from((member.width / 2).min(6));
+        let before = member.known_items.len();
+        for x in cx - radius..=cx + radius {
+            for y in cy - radius..=cy + radius {
+                if previous
+                    .is_some_and(|[px, py]| (px - x).abs() <= radius && (py - y).abs() <= radius)
+                {
+                    continue;
+                }
+                if let Some(entries) = self.items.chunks.get(&[x, y]) {
+                    for entry in entries {
+                        Store::announce(
+                            &mut self.items.viewers,
+                            &mut self.items.loading,
+                            session,
+                            member,
+                            entry,
+                        );
+                    }
+                }
+            }
+        }
+        if old.is_none() && member.known_items.len() > before {
+            tracing::debug!(
+                client_id = session.0,
+                placements = member.known_items.len() - before,
+                "scheduled persisted floor items on entry"
+            );
         }
     }
 
@@ -390,13 +941,13 @@ impl Hub {
                 continue;
             }
             for entry in entries {
-                if member.known_items.insert(entry.item) {
-                    self.items
-                        .loading
-                        .entry(session)
-                        .or_default()
-                        .push_back(entry.body.clone());
-                }
+                Store::announce(
+                    &mut self.items.viewers,
+                    &mut self.items.loading,
+                    session,
+                    member,
+                    entry,
+                );
             }
         }
     }
@@ -405,16 +956,113 @@ impl Hub {
     pub(super) fn cancel_item(&mut self, from: SessionId, reference: Option<ActionId>) {
         if reference.is_none() {
             self.items.loading.remove(&from);
+            if let Some(member) = self.members.get(&from) {
+                for id in &member.known_items {
+                    if let Some(viewers) = self.items.viewers.get_mut(id) {
+                        viewers.remove(&from);
+                    }
+                }
+            }
         }
-        if self
-            .items
-            .pending
-            .get(&from)
-            .is_some_and(|p| p.result.is_none() && reference.is_none_or(|id| p.reference == id))
-            && let Some(pending) = self.items.pending.remove(&from)
+        if self.items.pending.get(&from).is_some_and(|p| {
+            p.result.is_none() && reference.is_none_or(|id| !p.transaction && p.reference == id)
+        }) && let Some(pending) = self.items.pending.remove(&from)
         {
+            tracing::debug!(
+                client_id = from.0,
+                action = ?pending.event.action,
+                reason = if reference.is_some() { "client request" } else { "departure" },
+                "pending inventory action cancelled"
+            );
             self.events.emit(Notice::Cancelled(pending.event));
         }
+    }
+
+    /// Accepts only an echo of existing hands from `from`. A divergent
+    /// `body` receives one rate-limited, private correction without a decision.
+    ///
+    /// # Errors
+    ///
+    /// Rejects expired sessions, malformed reports and failed corrections.
+    pub(super) fn hand_report(&self, from: SessionId, body: &[u8]) -> Result<(), Error> {
+        let actor = self.members.get(&from).ok_or(Error::Index)?;
+        let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
+        let Hands::Report {
+            assigned,
+            primary,
+            secondary,
+        } = Hands::decode(body, Source::Client).map_err(|_| Error::Field)?
+        else {
+            return Err(Error::Message);
+        };
+        if assigned
+            && [primary, secondary] != inventory.hand_ids()
+            && !self.items.pending.contains_key(&from)
+        {
+            tracing::debug!(client_id = from.0, "correcting divergent hand report");
+            if !actor
+                .mailbox
+                .inventory(inventory.sync_hands(actor.id)?.into(), 0)
+            {
+                return Err(Error::Length);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a failed primary-slot ID 120 request for `from` after dispatch.
+    ///
+    /// The request header of `body` suffices to correlate a refusal. Never
+    /// reflect a cancel, a malformed header or an active or completed ID.
+    /// No client-provided endpoint is interpreted or used to change state.
+    pub(in crate::udp) fn decline_transfer(&mut self, from: SessionId, body: &[u8]) {
+        let [
+            0x86,
+            0,
+            120,
+            reference @ 1..=255,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1..=32,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            ..,
+        ] = body
+        else {
+            return;
+        };
+        let id = ActionId(*reference);
+        let Some(actor) = self.members.get_mut(&from) else {
+            return;
+        };
+        if actor.inventory.is_none()
+            || actor.completed[1] == Some(id)
+            || self
+                .items
+                .pending
+                .get(&from)
+                .is_some_and(|p| p.transaction && p.reference == id)
+            || !actor.mailbox.admit_refusal()
+        {
+            return;
+        }
+        let delivered = Self::refuse(actor, id, true).is_ok();
+        tracing::debug!(
+            client_id = from.0,
+            transaction = id.0,
+            length = body.len(),
+            delivered,
+            "declined invalid or unsupported item transfer"
+        );
     }
 
     /// Checks `body` and reserves a single operation for `from`.
@@ -424,6 +1072,19 @@ impl Hub {
     /// Rejects invalid requests, conflicting operations, invalid policy edits
     /// and exhausted response queues before the change can be applied.
     pub(super) fn item_action(&mut self, from: SessionId, body: &[u8]) -> Result<(), Error> {
+        if let Ok(reference) = transfer_rejection(body) {
+            if self
+                .items
+                .pending
+                .get(&from)
+                .is_some_and(|p| p.transaction && p.reference == reference && p.result.is_none())
+                && let Some(pending) = self.items.pending.remove(&from)
+            {
+                tracing::debug!(client_id = from.0, action = ?pending.event.action, "client cancelled transfer");
+                self.events.emit(Notice::Cancelled(pending.event));
+            }
+            return Ok(());
+        }
         if body.starts_with(&[0x86, 0, 121]) {
             let Packet::Cancel(reference) =
                 Packet::decode(body, Source::Client).map_err(|_| Error::Field)?
@@ -439,25 +1100,52 @@ impl Hub {
         }
         let request = Proposal::read(from, actor, body)?;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
-        let mut duration = match request.kind {
-            Operation::Unequip => Duration::from_secs(1),
-            Operation::Drop(_) => Duration::from_millis(10),
-        };
+        let mut duration = request.kind.duration();
+        // Validate resources and prepare the proposed change before any policy sees it.
+        let original = duration;
+        let staged = request.stage(inventory, &self.items, duration, self.items.hours)?;
         if !self
             .events
             .permits(request.event, Edit::Duration(&mut duration))
         {
-            return Ok(());
+            tracing::debug!(
+                client_id = from.0,
+                action = ?request.event.action,
+                "inventory action denied by policy"
+            );
+            return Self::refuse(actor, request.reference, request.kind.transaction());
         }
-        let (accept, pending) = request
-            .stage(inventory, &self.items, duration, self.items.hours)
-            .inspect_err(|_| self.events.emit(Notice::Rejected(request.event)))?;
+        let (accept, pending) = if duration == original {
+            staged
+        } else {
+            request
+                .stage(inventory, &self.items, duration, self.items.hours)
+                .inspect_err(|_| self.events.emit(Notice::Rejected(request.event)))?
+        };
         if !actor.mailbox.inventory(accept, 1) {
             self.events.emit(Notice::Rejected(request.event));
             return Err(Error::Length);
         }
         self.items.pending.insert(from, pending);
+        self.events.emit(Notice::Started(request.event, duration));
         Ok(())
+    }
+
+    /// Waits for submitted jobs during shutdown after all departures have run.
+    ///
+    /// Each worker response produces one durable outcome even after the
+    /// session has left. Unsubmitted actions have no effects to publish.
+    pub(in crate::udp) async fn drain_items(&mut self) {
+        while let Some(session) = self.items.pending.keys().next().copied() {
+            if let Some(mut pending) = self.items.pending.remove(&session) {
+                if let Some(result) = pending.result.take() {
+                    let committed = result.await.ok();
+                    self.finish_item(session, pending, committed);
+                } else {
+                    self.events.emit(Notice::Cancelled(pending.event));
+                }
+            }
+        }
     }
 
     /// Advances staged operations using `jobs` for `reset` at active `elapsed` time.
@@ -471,12 +1159,14 @@ impl Hub {
         self.items.hours = 9.0 + elapsed.as_secs_f64() * 16.0 / 3600.0;
         let now = Instant::now();
         let mut finished = Vec::new();
+        let mut delayed = 0usize;
+        let mut oldest = Duration::ZERO;
         for (&session, pending) in &mut self.items.pending {
             if let Some(result) = &mut pending.result {
                 match result.try_recv() {
-                    Ok(ok) => finished.push((session, ok)),
+                    Ok(ok) => finished.push((session, Some(ok))),
                     Err(oneshot::error::TryRecvError::Empty) => {}
-                    Err(oneshot::error::TryRecvError::Closed) => finished.push((session, false)),
+                    Err(oneshot::error::TryRecvError::Closed) => finished.push((session, None)),
                 }
                 continue;
             }
@@ -484,44 +1174,55 @@ impl Hub {
                 continue;
             }
             let Some(actor) = self.members.get(&session) else {
-                finished.push((session, false));
+                finished.push((session, Some(false)));
                 continue;
             };
             let Some((player, current)) = &actor.inventory else {
-                finished.push((session, false));
+                finished.push((session, Some(false)));
                 continue;
             };
             if pending
-                .drop
+                .transfer
                 .as_ref()
-                .is_some_and(|d| !reachable(actor.position, d.square))
+                .is_some_and(|d| !reachable(actor.position, d.record().square))
             {
-                finished.push((session, false));
+                finished.push((session, Some(false)));
                 continue;
             }
             let permit = match jobs.try_reserve() {
                 Ok(permit) => permit,
-                Err(mpsc::error::TrySendError::Full(_)) => continue,
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    finished.push((session, false));
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    delayed += 1;
+                    oldest = oldest.max(now.saturating_duration_since(pending.deadline));
                     continue;
                 }
-            };
-            let (Ok(previous), Ok(next)) = (current.to_character(), pending.next.to_character())
-            else {
-                finished.push((session, false));
-                continue;
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    finished.push((session, Some(false)));
+                    continue;
+                }
             };
             let (reply, result) = oneshot::channel();
             permit.send(Work::Inventory(Job {
                 player: *player,
                 reset,
-                previous,
-                next,
-                drop: pending.drop.clone(),
+                event: pending.event,
+                previous: current.clone(),
+                next: pending.next.clone(),
+                transfer: pending.transfer.clone(),
                 reply,
             }));
             pending.result = Some(result);
+        }
+        if oldest >= Duration::from_secs(1)
+            && self.items.next_pressure_report.is_none_or(|at| now >= at)
+        {
+            tracing::warn!(
+                delayed,
+                oldest_ms = oldest.as_millis(),
+                queue_capacity = jobs.max_capacity(),
+                "database queue delaying inventory commits"
+            );
+            self.items.next_pressure_report = Some(now + Duration::from_secs(30));
         }
         for (session, ok) in finished {
             if let Some(pending) = self.items.pending.remove(&session) {
@@ -543,72 +1244,168 @@ impl Hub {
         });
     }
 
-    /// Publishes `pending` for `session` only if the worker returned `ok`.
-    fn finish_item(&mut self, session: SessionId, pending: Pending, ok: bool) {
-        if !ok {
+    /// Announces the committed `drop` and any missing earlier slots to local viewers.
+    ///
+    /// The actor `session` receives its own placement in its ordered transfer sequence.
+    fn publish_drop(&mut self, session: SessionId, drop: &FloorDrop) {
+        let Store {
+            chunks,
+            viewers,
+            loading,
+            ..
+        } = &mut self.items;
+        let viewers_for_item = viewers.entry(drop.item).or_default();
+        if let Some(owner) = self.members.get_mut(&session) {
+            owner.known_items.insert(drop.item);
+            viewers_for_item.insert(session);
+        }
+        let mut observers: Vec<_> = self.index.observers(session).collect();
+        if !self.members.contains_key(&session) {
+            // A submitted transaction can outlive the departing actor's spatial entry.
+            observers.extend(self.members.keys().copied());
+        }
+        for observer in observers {
+            if let Some(member) = self.members.get_mut(&observer)
+                && (f64::from(member.position[0]) - f64::from(drop.square.x)).abs()
+                    < f64::from(member.width) * 4.0
+                && (f64::from(member.position[1]) - f64::from(drop.square.y)).abs()
+                    < f64::from(member.width) * 4.0
+                && let Some(entries) = chunks.get(&chunk(drop.square))
+            {
+                for entry in entries
+                    .iter()
+                    .filter(|entry| entry.row.square == drop.square)
+                {
+                    Store::announce(viewers, loading, observer, member, entry);
+                }
+            }
+        }
+    }
+
+    /// Retires `source` and installs the prevalidated `shifted` suffix after commit.
+    ///
+    /// Only prior recipients can interpret the indexed `removal`. The actor
+    /// `session` receives its own copy immediately before the inventory addition.
+    fn publish_pickup(
+        &mut self,
+        session: SessionId,
+        source: &FloorDrop,
+        shifted: Vec<Placed>,
+        removal: Body,
+    ) {
+        let key = chunk(source.square);
+        if let Some(entries) = self.items.chunks.get_mut(&key) {
+            let mut suffix = false;
+            entries.retain(|entry| {
+                if entry.row.square != source.square {
+                    return true;
+                }
+                suffix |= entry.row.item == source.item;
+                !suffix
+            });
+            entries.extend(shifted);
+            if entries.is_empty() {
+                self.items.chunks.remove(&key);
+            }
+        }
+        if let Some(viewers) = self.items.viewers.remove(&source.item) {
+            for observer in viewers {
+                if let Some(member) = self.members.get_mut(&observer) {
+                    member.known_items.remove(&source.item);
+                    if observer != session {
+                        Store::enqueue(&mut self.items.loading, observer, member, removal.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends the private refusal for `reference` using `actor`'s own identity.
+    /// The `transaction` flag selects the independent ID 120 namespace.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid identifiers or an exhausted delivery queue.
+    fn refuse(actor: &Presence, reference: ActionId, transaction: bool) -> Result<(), Error> {
+        let body = if transaction {
+            Body::from(reject_transfer(reference)?.as_slice())
+        } else {
+            Body::from(reject_action(reference, actor.id).map_err(|_| Error::Field)?)
+        };
+        actor
+            .mailbox
+            .inventory(body, 1)
+            .then_some(())
+            .ok_or(Error::Length)
+    }
+
+    /// Publishes `pending` for `session` on confirmed success. A missing
+    /// `result` means the worker disappeared with an unknown commit state.
+    fn finish_item(&mut self, session: SessionId, pending: Pending, result: Option<bool>) {
+        if result != Some(true) {
             self.events.emit(Notice::Rejected(pending.event));
             if let Some(actor) = self.members.get_mut(&session) {
-                // No rejection shape has been verified for these timed actions.
-                // Reload the durable inventory instead of acknowledging a failed save.
+                if result.is_some()
+                    && Self::refuse(actor, pending.reference, pending.transaction).is_ok()
+                {
+                    return;
+                }
+                tracing::debug!(
+                    client_id = session.0,
+                    action = ?pending.event.action,
+                    "closing session to reload inventory after failed action"
+                );
                 actor.changes = None;
             }
             return;
         }
-        if let Some(drop) = pending.drop {
-            self.items.ids.insert(drop.item);
-            let body = Body::from(drop.body.as_slice());
-            self.items
-                .chunks
-                .entry(chunk(drop.square))
-                .or_default()
-                .push(Placed {
-                    item: drop.item,
-                    square: drop.square,
-                    body: body.clone(),
-                });
-            let mut observers: Vec<_> = self.index.observers(session).collect();
-            if !self.members.contains_key(&session) {
-                // The worker can commit after departure. Use a single bounded
-                // area check in this case, since the subject has left the index.
-                observers.extend(self.members.keys().copied());
+        let counter = usize::from(pending.transaction);
+        match pending.transfer {
+            Some(Transfer::Drop(drop)) => {
+                self.items
+                    .chunks
+                    .entry(chunk(drop.square))
+                    .or_default()
+                    .extend(pending.placements);
+                self.publish_drop(session, &drop);
             }
-            for observer in observers {
-                if let Some(member) = self.members.get_mut(&observer)
-                    && (f64::from(member.position[0]) - f64::from(drop.square.x)).abs()
-                        < f64::from(member.width) * 4.0
-                    && (f64::from(member.position[1]) - f64::from(drop.square.y)).abs()
-                        < f64::from(member.width) * 4.0
-                    && member.known_items.insert(drop.item)
-                {
-                    self.items
-                        .loading
-                        .entry(observer)
-                        .or_default()
-                        .push_back(body.clone());
-                }
+            Some(Transfer::Pickup { source, removal }) => {
+                self.publish_pickup(session, &source, pending.placements, removal);
             }
-            if let Some(owner) = self.members.get_mut(&session) {
-                owner.known_items.insert(drop.item);
-            }
+            None => {}
         }
         if let Some(actor) = self.members.get_mut(&session)
             && let Some((_, inventory)) = &mut actor.inventory
         {
+            actor.completed[counter] = Some(pending.reference);
             *inventory = pending.next;
-            actor.appearance = pending.appearance;
-            actor.intro = None;
+            if let Some(appearance) = pending.appearance {
+                actor.appearance = appearance;
+                actor.intro = None;
+            }
             let id = actor.id;
             let mut delivered = true;
             if let Some(clothing) = &pending.clothing {
                 delivered &= actor.mailbox.inventory(clothing.clone(), 0);
             }
+            if let Some(visuals) = &pending.visuals {
+                delivered &= actor.mailbox.inventory(visuals.clone(), 0);
+            }
+            if let Some((private, public)) = pending.hands {
+                delivered &= actor.mailbox.inventory(private, 0);
+                actor.hands.send_replace(Some(public));
+            }
             for body in pending.replies {
                 delivered &= actor.mailbox.inventory(body, 1);
             }
             if !delivered {
+                tracing::debug!(
+                    client_id = session.0, action = ?pending.event.action,
+                    "inventory committed but delivery failed, closing session"
+                );
                 actor.changes = None;
             }
-            if let Some(body) = pending.clothing {
+            for body in [pending.clothing, pending.visuals].into_iter().flatten() {
                 self.nearby(session, id, body.to_vec(), Mode::Ordered(Channel(0)));
             }
         }

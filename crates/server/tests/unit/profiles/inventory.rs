@@ -1,6 +1,192 @@
 //! Inventory compare-and-swap, rollback and bounded world reload.
 use super::*;
-use crate::profiles::{initialize, save_position};
+use crate::profiles::{Job, NewPlayer, initialize, save_position};
+
+/// Returns a disposable character database, dictionary and a two-level bag
+/// containing a single belt with a known identity.
+///
+/// # Errors
+///
+/// Propagates setup, record validation and inventory editing failures.
+///
+/// # Panics
+///
+/// Fails if the fixture no longer supplies a first garment.
+fn packed_inventory() -> anyhow::Result<(Connection, Definitions, Inventory)> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE players(id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+         INSERT INTO players VALUES(1,'First'),(2,'Second');",
+    )?;
+    initialize(&db)?;
+    let (_, definitions) = crate::wardrobe::starter()?;
+    let mut request = protocol::create::CreatePlayer::decode(include_bytes!(
+        "../../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    request.worn.truncate(1);
+    let save = protocol::character::initial(&request, [100.5, 200.5, 1.0], &definitions)?;
+    let mut inventory = Inventory::from_character(&save, &definitions)?;
+    let belt = inventory.take(inventory.items()[0].id())?;
+    let mut record = belt.record().to_vec();
+    record[3..7].copy_from_slice(&3_i32.to_be_bytes());
+    inventory.insert(Clothing::from_record(&record, &definitions)?)?;
+    for id in [1, 2] {
+        inventory.insert(Clothing::schoolbag(ItemId(id), &definitions)?)?;
+    }
+    inventory.move_to_bag(ItemId(2), ItemId(3))?;
+    inventory.move_to_bag(ItemId(1), ItemId(2))?;
+    Ok((db, definitions, inventory))
+}
+
+/// Returns a creation job for the synthetic `inventory` of `player`.
+///
+/// # Errors
+///
+/// Propagates a rejected save.
+fn creation(player: PlayerId, inventory: &Inventory) -> anyhow::Result<Job> {
+    Ok(Job {
+        player,
+        reset_id: 17,
+        create: Some(NewPlayer::new(
+            [100.5, 200.5, 1.0],
+            inventory.to_character()?,
+            inventory,
+        )),
+        result: tokio::sync::oneshot::channel().0,
+    })
+}
+
+/// Returns one first-on-square placement preserving the entire `item` tree.
+///
+/// # Errors
+///
+/// Propagates incompatible placement or item encoding errors.
+fn placement(item: &Clothing) -> anyhow::Result<FloorDrop> {
+    let square = Square {
+        x: 100,
+        y: 200,
+        z: 1,
+    };
+    Ok(FloorDrop {
+        square,
+        item: item.id(),
+        record: item.record().to_vec(),
+        body: floor_item(item.item(), square, 0, [0.5, 0.5, 0.0], 1.0)?,
+    })
+}
+
+/// Rejects duplicate descendants at creation and after restoration.
+///
+/// # Errors
+///
+/// Propagates setup, legitimate reservations and SQLite failures.
+///
+/// # Panics
+///
+/// Fails on a partially reserved kit, committed duplicate or missed collision.
+#[test]
+fn schoolbag_descendants_are_reserved_with_the_owner() -> anyhow::Result<()> {
+    let (db, definitions, inventory) = packed_inventory()?;
+    let job = creation(PlayerId(1), &inventory)?;
+    reserve(&db, 17, ItemId(3))?;
+    assert!(job.execute(&db).is_err());
+    assert!(load_character(&db, PlayerId(1), 17)?.is_none());
+    reserve(&db, 17, ItemId(1))?;
+    reserve(&db, 17, ItemId(2))?;
+    restore_inventory(&db, 17, &definitions)?;
+    job.execute(&db)?;
+    for id in 1..=3 {
+        assert!(reserve(&db, 17, ItemId(id)).is_err());
+    }
+    restore_inventory(&db, 17, &definitions)?;
+    let mut other = inventory.clone();
+    other.move_from_bag(ItemId(2), ItemId(3))?;
+    other.take(ItemId(1))?;
+    assert!(creation(PlayerId(2), &other)?.execute(&db).is_err());
+    db.execute(
+        "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
+         VALUES(2,17,0,253,100.5,200.5,1,?1)",
+        [other.to_character()?],
+    )?;
+    assert!(restore_inventory(&db, 17, &definitions).is_err());
+    assert!(reserve(&db, 17, ItemId(3)).is_err());
+    Ok(())
+}
+
+/// Transfers an individual nested item, an inner bag or an entire tree atomically.
+///
+/// # Errors
+///
+/// Propagates setup, authorized transactions and restoration failures.
+///
+/// # Panics
+///
+/// Fails if a descendant is lost, duplicated, reordered or omitted at startup.
+#[test]
+fn schoolbag_transfers_survive_reload() -> anyhow::Result<()> {
+    for id in 1..=3 {
+        let (mut db, definitions, mut inventory) = packed_inventory()?;
+        let owner = PlayerId(1);
+        creation(owner, &inventory)?.execute(&db)?;
+        let before = inventory.to_character()?;
+        let item = if id == 1 {
+            inventory.take(ItemId(id))?
+        } else {
+            inventory.take_from_bag(ItemId(id - 1), ItemId(id))?
+        };
+        let after = inventory.to_character()?;
+        let drop = placement(&item)?;
+        save_inventory(&mut db, owner, 17, &before, &after, Some(&drop))?;
+        let mut drops = restore_inventory(&db, 17, &definitions)?;
+        assert_eq!(drops.len(), 1);
+        let (stored, restored) = drops.pop().unwrap();
+        assert_eq!(restored.record(), item.record());
+        assert_eq!(
+            restored.ids().collect::<Vec<_>>(),
+            (id..=3).map(ItemId).collect::<Vec<_>>()
+        );
+        for item in 1..=3 {
+            assert!(reserve(&db, 17, ItemId(item)).is_err());
+        }
+        if id == 1 {
+            inventory.insert(restored)?;
+        } else {
+            inventory.insert_into_bag(ItemId(id - 1), restored)?;
+        }
+        assert_eq!(inventory.to_character()?, before);
+        pickup_inventory(&mut db, owner, 17, &after, &before, &stored)?;
+        assert!(restore_inventory(&db, 17, &definitions)?.is_empty());
+        assert_eq!(load_character(&db, owner, 17)?.unwrap().bytes, before);
+    }
+    Ok(())
+}
+
+/// Detects a duplicate between a floor bag's deepest child and a second backpack.
+///
+/// # Errors
+///
+/// Propagates setup, insertion and restoration failures outside the conflict.
+///
+/// # Panics
+///
+/// Fails if startup accepts the duplicate or mutates durable data while rejecting it.
+#[test]
+fn schoolbag_on_floor_conflicts_with_a_character_child() -> anyhow::Result<()> {
+    let (db, definitions, mut inventory) = packed_inventory()?;
+    populate(&db, placement(&inventory.items()[0])?)?;
+    inventory.move_from_bag(ItemId(2), ItemId(3))?;
+    inventory.take(ItemId(1))?;
+    inventory.insert(Clothing::schoolbag(ItemId(4), &definitions)?)?;
+    inventory.move_to_bag(ItemId(4), ItemId(3))?;
+    creation(PlayerId(1), &inventory)?.execute(&db)?;
+    assert!(restore_inventory(&db, 17, &definitions).is_err());
+    assert_eq!(floor_drops(&db, 17)?.len(), 1);
+    assert_eq!(
+        load_character(&db, PlayerId(1), 17)?.unwrap().bytes,
+        inventory.to_character()?
+    );
+    Ok(())
+}
 
 /// Builds one synthetic instance with identity `id` at tile column `x`.
 ///
@@ -134,6 +320,167 @@ fn populate(db: &Connection, drop: FloorDrop) -> anyhow::Result<()> {
         "INSERT INTO floor_drops(reset_id,item_id,x,y,z,record,body) VALUES(17,?1,?2,200,1,?3,?4)",
     )?
     .execute(params![drop.item.0, drop.square.x, drop.record, drop.body])?;
+    Ok(())
+}
+
+/// Seeds two empty inventories and three ordered placements on one square.
+///
+/// Returns the database, empty save, save after claiming the middle item
+/// and the exact middle placement. A fourth item occupies another square.
+///
+/// # Errors
+///
+/// Propagates incorrect fixture data, encoding errors and failed SQLite writes.
+fn pickup_store() -> anyhow::Result<(Connection, Vec<u8>, Vec<u8>, FloorDrop)> {
+    let (db, full, empty, mut target) = store()?;
+    db.execute(
+        "UPDATE characters SET character=?1 WHERE reset_id=17",
+        [&empty],
+    )?;
+    for (id, x, index) in [(702, 100, 0), (700, 100, 1), (703, 101, 0), (701, 100, 2)] {
+        let mut drop = entry(id, x)?;
+        reindex_floor(&mut drop.body, index)?;
+        populate(&db, drop)?;
+    }
+    reindex_floor(&mut target.body, 1)?;
+    Ok((db, empty, full, target))
+}
+
+/// Checks a contested pickup, position preservation and square-local renumbering.
+///
+/// # Errors
+///
+/// Propagates setup, successful pickup and retrieval failures.
+///
+/// # Panics
+///
+/// Fails if two claims succeed, another location changes or reload order is wrong.
+#[test]
+fn pickup_claims_one_placement() -> anyhow::Result<()> {
+    let (mut db, empty, full, target) = pickup_store()?;
+    let winner = PlayerId(1);
+    let contender = PlayerId(2);
+    let position = [100.25, 201.0, 1.0];
+    save_position(&db, winner, 17, position)?;
+    pickup_inventory(&mut db, winner, 17, &empty, &full, &target)?;
+    assert!(pickup_inventory(&mut db, contender, 17, &empty, &full, &target).is_err());
+    assert_eq!(load_character(&db, contender, 17)?.unwrap().bytes, empty);
+    let mut expected = full.clone();
+    expected[10..22].copy_from_slice(position.map(f32::to_be_bytes).as_flattened());
+    assert_eq!(load_character(&db, winner, 17)?.unwrap().bytes, expected);
+    assert_eq!(load_character(&db, winner, 18)?.unwrap().bytes, full);
+    let remaining = floor_drops(&db, 17)?;
+    let order = remaining
+        .iter()
+        .map(|drop| Ok((drop.item.0, drop.index()?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    assert_eq!(order, [(702, 0), (703, 0), (701, 1)]);
+    Ok(())
+}
+
+/// Requires stale placements and a failed reindex to leave both sides untouched.
+///
+/// # Errors
+///
+/// Propagates setup and retrieval failures.
+///
+/// # Panics
+///
+/// Fails if a stale claim commits or a failed update loses a floor item.
+#[test]
+fn pickup_rolls_back_after_delete() -> anyhow::Result<()> {
+    let (mut db, empty, full, target) = pickup_store()?;
+    let player = PlayerId(1);
+    let stale = entry(700, 100)?;
+    assert!(pickup_inventory(&mut db, player, 17, &empty, &full, &stale).is_err());
+    assert!(pickup_inventory(&mut db, player, 17, &empty, &empty, &target).is_err());
+    let mut forged = full.clone();
+    forged.extend_from_slice(&target.record);
+    assert!(pickup_inventory(&mut db, player, 17, &empty, &forged, &target).is_err());
+    db.execute_batch(
+        "CREATE TEMP TRIGGER reject_reindex BEFORE UPDATE OF body ON floor_drops
+         BEGIN SELECT RAISE(ABORT, 'reindex failed'); END;",
+    )?;
+    let error = pickup_inventory(&mut db, player, 17, &empty, &full, &target).unwrap_err();
+    assert!(error.to_string().contains("reindex failed"));
+    assert_eq!(load_character(&db, player, 17)?.unwrap().bytes, empty);
+    let unchanged = floor_drops(&db, 17)?;
+    assert_eq!(unchanged.len(), 4);
+    assert_eq!(unchanged[1].body, target.body);
+    assert_eq!(unchanged[3].index()?, 2);
+    Ok(())
+}
+
+/// Rebuilds the startup index for 1024 offline inventories and checks floor conflicts.
+///
+/// # Errors
+///
+/// Propagates synthetic inventory construction and database failures.
+///
+/// # Panics
+///
+/// Fails if a reservation is missing, two locations share an identity or a
+/// cached placement has a stale index after successful restoration.
+#[test]
+fn restore_checks_offline_ownership_and_floor_order() -> anyhow::Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE players(id INTEGER PRIMARY KEY, username TEXT NOT NULL)")?;
+    initialize(&db)?;
+    let (_, definitions) = crate::wardrobe::starter()?;
+    let request = protocol::create::CreatePlayer::decode(include_bytes!(
+        "../../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    let bytes = protocol::character::initial(&request, [100.5, 200.5, 1.0], &definitions)?;
+    let original = Inventory::from_character(&bytes, &definitions)?;
+    let mut empty = original.clone();
+    for garment in original.items() {
+        empty.take(garment.id())?;
+    }
+    let mut record = original.items()[0].record().to_vec();
+    let tx = db.transaction()?;
+    for id in 1_i32..=1024 {
+        record[3..7].copy_from_slice(&id.to_be_bytes());
+        let mut inventory = empty.clone();
+        inventory.insert(Clothing::from_record(&record, &definitions)?)?;
+        inventory.set_worn(ItemId(id), true)?;
+        tx.execute("INSERT INTO players VALUES(?1,'Test')", [id])?;
+        tx.execute(
+            "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
+             VALUES(?1,17,0,253,100.5,200.5,1,?2)",
+            params![id, inventory.to_character()?],
+        )?;
+    }
+    tx.commit()?;
+    let square = Square {
+        x: 100,
+        y: 200,
+        z: 1,
+    };
+    let placement = |mut record: Vec<u8>, id: i32, index| -> anyhow::Result<FloorDrop> {
+        record[3..7].copy_from_slice(&id.to_be_bytes());
+        let garment = Clothing::from_record(&record, &definitions)?;
+        Ok(FloorDrop {
+            square,
+            item: garment.id(),
+            body: floor_item(garment.item(), square, index, [0.5, 0.5, 0.0], 1.0)?,
+            record,
+        })
+    };
+    populate(&db, placement(record.clone(), 1025, 0)?)?;
+    assert_eq!(restore_inventory(&db, 17, &definitions)?.len(), 1);
+    let count: i32 = db.query_row("SELECT count(*) FROM temp.inventory_ids", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(count, 1025);
+    populate(&db, placement(record.clone(), 1024, 1)?)?;
+    assert!(restore_inventory(&db, 17, &definitions).is_err());
+    let stale = placement(record, 1026, 2)?;
+    db.execute(
+        "UPDATE floor_drops SET item_id=1026,record=?1,body=?2 WHERE item_id=1024",
+        params![stale.record, stale.body],
+    )?;
+    assert!(restore_inventory(&db, 17, &definitions).is_err());
+    assert!(reserve(&db, 17, ItemId(1024)).is_err());
     Ok(())
 }
 

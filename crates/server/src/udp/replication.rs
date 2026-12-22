@@ -41,6 +41,8 @@ type Body = Arc<[u8]>;
 pub(super) struct Presence {
     /// Ownership and server-issued inventory, available after publication.
     pub(super) inventory: Option<(world::simulation::PlayerId, protocol::character::Inventory)>,
+    /// Last completed timed and transfer references, in independent namespaces.
+    completed: [Option<protocol::equipment::ActionId>; 2],
     /// Durable floor instances already announced to this generation.
     known_items: std::collections::HashSet<protocol::equipment::ItemId>,
     /// Player services scoped to the current membership generation.
@@ -57,6 +59,8 @@ pub(super) struct Presence {
     position: [f32; 3],
     /// Introduction shared by observers until the next position change.
     intro: Option<Body>,
+    /// Latest public hand state shared by active and returning observers.
+    hands: watch::Sender<Option<Body>>,
     /// Latest accepted animation, including stationary reports.
     motion: watch::Sender<Option<Body>>,
     /// Directed visibility changes, closed on observer overload.
@@ -84,6 +88,7 @@ impl Presence {
         let (mailbox, delivery) = Mailbox::pair();
         let presence = Self {
             inventory: None,
+            completed: [None; 2],
             known_items: Default::default(),
             mailbox,
             id,
@@ -92,6 +97,7 @@ impl Presence {
             appearance,
             position: [0.0; 3],
             intro: None,
+            hands: watch::Sender::new(None),
             motion: watch::Sender::new(None),
             changes: Some(changes),
         };
@@ -124,11 +130,21 @@ impl Presence {
             .encode()?;
             self.intro = Some(body.into());
         }
+        if self.hands.borrow().is_none()
+            && let Some((_, inventory)) = &self.inventory
+            && inventory.hand_ids() != [None; 2]
+        {
+            self.hands
+                .send_replace(Some(inventory.sync_public_hands(self.id)?.into()));
+        }
+        let mut hands = self.hands.subscribe();
+        hands.mark_changed();
         let mut motion = self.motion.subscribe();
         motion.mark_changed();
         Ok(Feed {
             session,
             intro: self.intro.clone(),
+            hands,
             motion,
             hidden: None,
             requested: false,
@@ -158,6 +174,7 @@ impl Hub {
         let width = presence.width;
         presence.position = position;
         self.members.insert(session, presence);
+        self.visible_floor(session, None);
         let changes = self.index.upsert(session, position, width);
         self.notify(changes);
         self.events.emit(crate::events::Notice::Joined(session));
@@ -179,9 +196,10 @@ impl Hub {
         };
         member.motion.send_replace(Some(Body::from(body)));
         if member.position != position {
-            member.position = position;
+            let previous = std::mem::replace(&mut member.position, position);
             member.intro = None;
             let changes = self.index.upsert(session, position, member.width);
+            self.visible_floor(session, Some(previous));
             self.notify(changes);
         }
     }
@@ -263,6 +281,8 @@ struct Feed {
     session: SessionId,
     /// Introduction to send before the first movement.
     intro: Option<Body>,
+    /// Latest public hand projection, consumed after introduction delivery.
+    hands: watch::Receiver<Option<Body>>,
     /// Independent cursor on the shared latest motion.
     motion: watch::Receiver<Option<Body>>,
     /// Last possible client expiry after the survivor leaves range.
@@ -320,6 +340,11 @@ impl Track {
         if let Some(intro) = feed.intro.take() {
             self.shown = Some(feed.session);
             return Ok(Some((intro, Mode::Ordered(Channel(0)))));
+        }
+        if matches!(feed.hands.has_changed(), Ok(true))
+            && let Some(body) = feed.hands.borrow_and_update().clone()
+        {
+            return Ok(Some((body, Mode::Ordered(Channel(0)))));
         }
         if matches!(feed.motion.has_changed(), Ok(true)) {
             let body = feed.motion.borrow_and_update().clone();

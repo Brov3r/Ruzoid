@@ -1,4 +1,9 @@
 //! Timed equipment actions from client messages through SQLite and ordered delivery.
+#[path = "items/bags.rs"]
+mod bags;
+#[path = "items/hands.rs"]
+mod hands;
+
 use super::super::Viewer;
 use super::*;
 use net::Session;
@@ -320,7 +325,10 @@ fn timed_action_policy() -> anyhow::Result<()> {
         .unwrap()
         .before(-10, |_, _| Decision::Cancel);
     scene.hub.dispatch(OWNER, &request)?;
-    assert!(drain(&mut scene.viewer, &mut session)?.is_empty());
+    assert_eq!(
+        drain(&mut scene.viewer, &mut session)?,
+        [(1, reject_action(ActionId(8), OnlineId(4))?.to_vec())]
+    );
     assert!(scene.hub.items.pending.is_empty());
     assert!(scene.live().worn(scene.item) && scene.saved()?.worn(scene.item));
     Ok(())
@@ -360,11 +368,13 @@ fn unequip_drop_and_restore() -> anyhow::Result<()> {
     assert_eq!(saved.worn_items().count(), 4);
     assert!(!saved.worn(item));
     let notices = drain(&mut scene.viewer, &mut session)?;
-    assert_eq!(notices.len(), 2);
+    assert_eq!(notices.len(), 4);
     assert_eq!(notices[0], (0, saved.sync(OnlineId(4))?));
-    assert_eq!(notices[1].0, 1);
+    assert_eq!(notices[1], (0, saved.sync_visuals(OnlineId(4))?));
+    assert_eq!(notices[2], (0, saved.sync_hands(OnlineId(4))?));
+    assert_eq!(notices[3].0, 1);
     assert!(matches!(
-        Packet::decode(&notices[1].1, Source::Server)?,
+        Packet::decode(&notices[3].1, Source::Server)?,
         Packet::TimedResult {
             action: ActionId(8),
             player: OnlineId(4),
@@ -407,7 +417,11 @@ fn unequip_drop_and_restore() -> anyhow::Result<()> {
     assert!(drain(&mut scene.viewer, &mut session)?.is_empty());
 
     let mut restarted = Hub::default();
-    restarted.restore(drops);
+    restarted.restore(profiles::restore_inventory(
+        &scene.db,
+        17,
+        &scene.definitions,
+    )?);
     let (member, mut viewer) = Presence::pair(OnlineId(8), "Nearby", 13, saved.appearance()?, 16);
     restarted.enter(SessionId(20), POSITION, member);
     let (member, mut far) = Presence::pair(OnlineId(12), "Far", 13, saved.appearance()?, 16);
@@ -480,5 +494,447 @@ fn cancellation_and_ownership() -> anyhow::Result<()> {
     assert!(scene.hub.items.pending.is_empty());
     assert!(scene.saved()?.get(scene.item).is_some());
     assert!(profiles::floor_drops(&scene.db, 17)?.is_empty());
+    Ok(())
+}
+
+/// A stale timed cancellation cannot stop the independent transaction counter.
+///
+/// # Errors
+///
+/// Propagates fixture setup, dispatch or worker failures.
+///
+/// # Panics
+///
+/// Fails if a transfer with the same byte reference loses its reservation.
+#[test]
+fn cancellation_is_scoped_to_timed_actions() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.commit()?;
+    scene
+        .hub
+        .dispatch(OWNER, &Scene::transfer(scene.item, [1200, 3400, 0])?)?;
+    scene
+        .hub
+        .dispatch(OWNER, &Packet::Cancel(ActionId(7)).encode()?)?;
+    assert!(scene.hub.items.pending.contains_key(&OWNER));
+    scene.commit()?;
+    assert!(scene.saved()?.get(scene.item).is_none());
+    Ok(())
+}
+
+/// Creates a new independent profile for the second player in `scene`.
+///
+/// Returns the viewer for generation `peer` with online ID eight.
+///
+/// # Errors
+///
+/// Propagates creation, database and appearance validation failures.
+///
+/// # Panics
+///
+/// Requires the original character fixture to include at least two garments.
+fn second(scene: &mut Scene, peer: SessionId) -> anyhow::Result<Viewer> {
+    let request = CreatePlayer::decode(fixture!("create-player"))?;
+    let bytes = character::initial(&request, POSITION, &scene.definitions)?;
+    let mut inventory = Inventory::from_character(&bytes, &scene.definitions)?;
+    let first = inventory.worn_items().next().unwrap().id();
+    inventory.set_worn(first, false)?;
+    scene
+        .db
+        .execute("INSERT INTO players VALUES(2,'Peer')", [])?;
+    scene.db.execute(
+        "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
+           VALUES(2,17,0,253,1200.5,3400.25,0,?1)",
+        [inventory.to_character()?],
+    )?;
+    let (mut presence, viewer) =
+        Presence::pair(OnlineId(8), "Peer", 13, inventory.appearance()?, 16);
+    presence.inventory = Some((PlayerId(2), inventory));
+    scene.hub.enter(peer, POSITION, presence);
+    Ok(viewer)
+}
+
+/// Rebinds the captured floor pickup to `item` on the test square.
+///
+/// # Panics
+///
+/// Requires the 33-byte reference request.
+fn pickup(item: ItemId) -> Vec<u8> {
+    let mut body = fixture!("equipment/pickup").to_vec();
+    body[25..29].copy_from_slice(&item.0.to_be_bytes());
+    body
+}
+
+/// Rebinds the captured wear action to `item` and authenticated `player`.
+///
+/// # Panics
+///
+/// Requires the 60-byte reference request.
+fn wear(player: OnlineId, item: ItemId) -> Vec<u8> {
+    let mut body = fixture!("equipment/wear").to_vec();
+    body[42..44].copy_from_slice(&player.0.to_be_bytes());
+    body[56..60].copy_from_slice(&item.0.to_be_bytes());
+    body
+}
+
+/// Submits the proposal for `actor` to an isolated worker and applies its result.
+///
+/// # Errors
+///
+/// Propagates missing jobs or invalid fixture state.
+///
+/// # Panics
+///
+/// Requires one active proposal and no other work due in `scene`.
+fn complete(scene: &mut Scene, actor: SessionId) -> anyhow::Result<()> {
+    let (jobs, mut rx) = mpsc::channel(1);
+    scene.hub.items.pending.get_mut(&actor).unwrap().deadline = Instant::now();
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    let Work::Inventory(job) = rx.try_recv()? else {
+        panic!("expected inventory job")
+    };
+    job.run(&mut scene.db);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    assert!(!scene.hub.items.pending.contains_key(&actor));
+    Ok(())
+}
+
+thread_local! {
+    /// Started and terminal notifications for the current inventory scenario.
+    static TIMELINE: std::cell::RefCell<Vec<Notice>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Exercises the same reference on two generations, racing for one garment.
+///
+/// # Errors
+///
+/// Propagates fixture, transaction and delivery failures.
+///
+/// # Panics
+///
+/// Fails on duplicate policy dispatch, premature movement, stale indices,
+/// inventory disclosure or divergent ownership after a fresh startup scan.
+#[test]
+fn contested_pickup_wear_and_reopen() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    let peer = SessionId(31);
+    let mut viewer = second(&mut scene, peer)?;
+    let item = scene.item;
+    let original = scene.live().get(item).unwrap().record().to_vec();
+    for (receiver, id) in [(&mut scene.viewer, OnlineId(8)), (&mut viewer, OnlineId(4))] {
+        let now = Instant::now();
+        receiver.refresh(now)?;
+        let intro = receiver
+            .tracks
+            .get_mut(&id)
+            .unwrap()
+            .next(id, now)?
+            .unwrap();
+        assert_eq!(intro.0[2], 7);
+    }
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.commit()?;
+    scene
+        .hub
+        .dispatch(OWNER, &Scene::transfer(item, [1200, 3400, 0])?)?;
+    scene.commit()?;
+    let mut owner_wire = transport()?;
+    let mut peer_wire = transport()?;
+    drain(&mut scene.viewer, &mut owner_wire)?;
+    let delivered = drain(&mut viewer, &mut peer_wire)?;
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|(channel, body)| (*channel, body[2]))
+            .collect::<Vec<_>>(),
+        [(0, 17), (0, 18), (1, 129)]
+    );
+    assert_eq!(delivered[0].1, scene.live().sync(OnlineId(4))?);
+    let request = pickup(item);
+    TIMELINE.with_borrow_mut(Vec::clear);
+    let events = Arc::get_mut(&mut scene.hub.events).unwrap();
+    events.observe(|n| TIMELINE.with_borrow_mut(|v| v.push(n)));
+    events.before(5, |event, edit| {
+        if let (Action::Pickup { .. }, Edit::Duration(duration)) = (event.action, edit) {
+            **duration = Duration::from_millis(300);
+        }
+        crate::events::Decision::Allow
+    });
+    let mut wrong = request.clone();
+    wrong[23] ^= 1;
+    assert!(scene.hub.dispatch(peer, &wrong).is_err());
+    scene.hub.members.get_mut(&peer).unwrap().position[0] += 3.0;
+    assert!(scene.hub.dispatch(peer, &request).is_err());
+    scene.hub.members.get_mut(&peer).unwrap().position = POSITION;
+    scene.hub.dispatch(peer, &request)?;
+    assert!(scene.hub.dispatch(OWNER, &request).is_err());
+    assert!(scene.hub.dispatch(peer, &request).is_err());
+    assert_eq!(profiles::floor_drops(&scene.db, 17)?.len(), 1);
+    complete(&mut scene, peer)?;
+    assert!(scene.hub.dispatch(OWNER, &request).is_err());
+    assert!(scene.hub.dispatch(peer, &request).is_err());
+    let replies = drain(&mut viewer, &mut peer_wire)?;
+    assert_eq!(
+        replies
+            .iter()
+            .map(|(channel, body)| (*channel, body[2]))
+            .collect::<Vec<_>>(),
+        [(1, 120), (1, 132), (1, 125), (1, 120)]
+    );
+    assert_eq!(
+        replies[0].1,
+        Pickup::decode(&request)?.reply(OnlineId(8), Phase::Accepted(300))?
+    );
+    assert_eq!(
+        replies[3].1,
+        Pickup::decode(&request)?.reply(OnlineId(8), Phase::Done(300))?
+    );
+    assert_eq!(
+        drain(&mut scene.viewer, &mut owner_wire)?,
+        [replies[1].clone()]
+    );
+    TIMELINE.with_borrow(|v| {
+        assert!(
+            matches!(v.as_slice(), [Notice::Started(e,d), Notice::Applied(a)]
+            if e == a && e.session==peer && *d==Duration::from_millis(300))
+        );
+    });
+    let dress = wear(OnlineId(8), item);
+    assert!(scene.hub.dispatch(OWNER, &dress).is_err());
+    scene.hub.dispatch(peer, &dress)?;
+    complete(&mut scene, peer)?;
+    let replies = drain(&mut viewer, &mut peer_wire)?;
+    assert_eq!(
+        replies
+            .iter()
+            .map(|(channel, body)| (*channel, body[2]))
+            .collect::<Vec<_>>(),
+        [(1, 122), (0, 17), (0, 18), (1, 122)]
+    );
+    TIMELINE.with_borrow(|v| {
+        assert!(matches!(&v[2..], [Notice::Started(e,_), Notice::Applied(a)]
+            if e == a && matches!(a.action, Action::Wear { item: i, .. } if i == item)));
+    });
+    assert!(scene.hub.items.chunks.is_empty());
+    assert!(scene.hub.items.viewers.is_empty());
+    assert!(profiles::restore_inventory(&scene.db, 17, &scene.definitions)?.is_empty());
+    assert!(scene.saved()?.get(item).is_none());
+    let held: Vec<u8> = scene.db.query_row(
+        "SELECT character FROM characters WHERE player_id=2",
+        [],
+        |row| row.get(0),
+    )?;
+    let inventory = Inventory::from_character(&held, &scene.definitions)?;
+    assert!(inventory.worn(item));
+    assert_eq!(inventory.get(item).unwrap().record(), original);
+    assert_eq!(replies[1].1, inventory.sync(OnlineId(8))?);
+    assert_eq!(replies[2].1, inventory.sync_visuals(OnlineId(8))?);
+    assert_eq!(
+        drain(&mut scene.viewer, &mut owner_wire)?,
+        [replies[1].clone(), replies[2].clone()]
+    );
+    Ok(())
+}
+
+/// Verifies initial floor visibility even if all chunk requests preceded publication.
+///
+/// # Errors
+///
+/// Propagates fixture, database, delivery or transport errors.
+///
+/// # Panics
+///
+/// Fails on an absent placement or duplicate replay after a later request.
+#[test]
+fn restored_floor_without_a_post_join_request() -> anyhow::Result<()> {
+    let mut scene = dropped()?;
+    let drop = profiles::floor_drops(&scene.db, 17)?.remove(0);
+    let peer = SessionId(99);
+    let mut viewer = second(&mut scene, peer)?;
+    let (jobs, _rx) = mpsc::channel(1);
+    let mut wire = transport()?;
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    assert_eq!(drain(&mut viewer, &mut wire)?, [(1, drop.body)]);
+    scene.hub.floor_for(peer, &[[150, 425]]);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    assert!(drain(&mut viewer, &mut wire)?.is_empty());
+    Ok(())
+}
+
+/// Returns a scene whose first garment has reached the floor after two commits.
+///
+/// # Errors
+///
+/// Propagates fixture, write, transport and dispatch errors.
+///
+/// # Panics
+///
+/// Requires the reference character and ordered responses to be consistent.
+fn dropped() -> anyhow::Result<Scene> {
+    let mut scene = Scene::new()?;
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.commit()?;
+    scene
+        .hub
+        .dispatch(OWNER, &Scene::transfer(scene.item, [1200, 3400, 0])?)?;
+    scene.commit()?;
+    drain(&mut scene.viewer, &mut transport()?)?;
+    Ok(scene)
+}
+
+/// Veto, invalid duration and departure leave the same object available.
+///
+/// # Errors
+///
+/// Propagates storage, transport or dispatch failures.
+///
+/// # Panics
+///
+/// Fails on any premature change, stale request or additional observation.
+#[test]
+fn pickup_policy_and_departure() -> anyhow::Result<()> {
+    use crate::events::Decision;
+    let mut scene = dropped()?;
+    let request = pickup(scene.item);
+    TIMELINE.with_borrow_mut(Vec::clear);
+    let events = Arc::get_mut(&mut scene.hub.events).unwrap();
+    events.observe(|n| TIMELINE.with_borrow_mut(|v| v.push(n)));
+    events.before(0, |event, edit| {
+        let Action::Pickup { reference, .. } = event.action else {
+            panic!("unexpected policy")
+        };
+        if reference == ActionId(8) {
+            return Decision::Cancel;
+        }
+        if reference == ActionId(9)
+            && let Edit::Duration(duration) = edit
+        {
+            **duration = Duration::from_secs(31);
+        }
+        Decision::Allow
+    });
+    scene.hub.dispatch(OWNER, &request)?;
+    let mut retry = request.clone();
+    retry[3] = 9;
+    assert!(scene.hub.dispatch(OWNER, &retry).is_err());
+    assert!(scene.hub.items.pending.is_empty());
+    assert_eq!(
+        drain(&mut scene.viewer, &mut transport()?)?,
+        [(1, reject_transfer(ActionId(8))?.to_vec())]
+    );
+    retry[3] = 10;
+    scene.hub.dispatch(OWNER, &retry)?;
+    scene.hub.leave(OWNER);
+    assert!(scene.hub.dispatch(OWNER, &retry).is_err());
+    assert!(scene.hub.items.pending.is_empty());
+    assert!(scene.hub.items.viewers[&scene.item].is_empty());
+    assert!(scene.saved()?.get(scene.item).is_none());
+    assert_eq!(profiles::floor_drops(&scene.db, 17)?.len(), 1);
+    TIMELINE.with_borrow(|v| {
+        assert!(matches!(v.as_slice(), [
+        Notice::Cancelled(_), Notice::Rejected(_), Notice::Started(start,_),
+        Notice::Cancelled(end), Notice::Left(OWNER)
+    ] if start == end))
+    });
+    Ok(())
+}
+
+/// A submitted claim can commit after departure and still has one final outcome.
+///
+/// # Errors
+///
+/// Propagates setup, worker and inventory decoding failures.
+///
+/// # Panics
+///
+/// Fails on a missing transaction, a second copy, or an unobserved commit.
+#[tokio::test]
+async fn submitted_pickup_survives_shutdown() -> anyhow::Result<()> {
+    let mut scene = dropped()?;
+    TIMELINE.with_borrow_mut(Vec::clear);
+    Arc::get_mut(&mut scene.hub.events)
+        .unwrap()
+        .observe(|n| TIMELINE.with_borrow_mut(|v| v.push(n)));
+    scene.hub.dispatch(OWNER, &pickup(scene.item))?;
+    let (jobs, mut rx) = mpsc::channel(1);
+    scene.expire(&jobs);
+    scene.hub.leave(OWNER);
+    let Work::Inventory(job) = rx.try_recv()? else {
+        panic!("missing claim")
+    };
+    job.run(&mut scene.db);
+    scene.hub.drain_items().await;
+    assert!(scene.hub.items.viewers.is_empty() && scene.hub.items.chunks.is_empty());
+    assert!(profiles::floor_drops(&scene.db, 17)?.is_empty());
+    assert!(scene.saved()?.get(scene.item).is_some());
+    TIMELINE.with_borrow(|v| {
+        assert!(matches!(v.as_slice(), [
+        Notice::Started(start,_), Notice::Left(OWNER), Notice::Applied(end)
+    ] if start == end))
+    });
+    Ok(())
+}
+
+/// A removed object must not reappear after a new drop reuses its square.
+///
+/// # Errors
+///
+/// Propagates unexpected dispatch or storage errors.
+///
+/// # Panics
+///
+/// Fails if an earlier transfer can reclaim the item or replace its reservation.
+#[test]
+fn replay_after_redrop_and_reference_wrap() -> anyhow::Result<()> {
+    let mut scene = dropped()?;
+    let item = scene.item;
+    let old = pickup(item);
+    scene.hub.dispatch(OWNER, &old)?;
+    scene.commit()?;
+    let mut drop = Scene::transfer(item, [1200, 3400, 0])?;
+    drop[3] = 9;
+    scene.hub.dispatch(OWNER, &drop)?;
+    scene.commit()?;
+    assert!(scene.hub.dispatch(OWNER, &old).is_err());
+    assert!(scene.hub.items.pending.is_empty());
+    let mut next = old.clone();
+    scene.hub.members.get_mut(&OWNER).unwrap().completed[1] = Some(ActionId(255));
+    next[3] = 0;
+    assert!(scene.hub.dispatch(OWNER, &next).is_err());
+    next[3] = 1;
+    scene.hub.dispatch(OWNER, &next)?;
+    scene.commit()?;
+    assert!(scene.saved()?.get(item).is_some());
+    Ok(())
+}
+
+/// A failed wear write rejects the accepted request without publishing clothing.
+///
+/// # Errors
+///
+/// Propagates setup, transport or snapshot errors.
+///
+/// # Panics
+///
+/// Fails on a false success, forced reload, or a mutated live or durable slot.
+#[test]
+fn wear_rollback_rejects_without_clothing() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.commit()?;
+    let mut wire = transport()?;
+    drain(&mut scene.viewer, &mut wire)?;
+    scene.db.execute_batch(
+        "CREATE TRIGGER reject_wear BEFORE UPDATE ON characters
+                            BEGIN SELECT RAISE(ABORT,'write failure'); END;",
+    )?;
+    scene.hub.dispatch(OWNER, &wear(OnlineId(4), scene.item))?;
+    complete(&mut scene, OWNER)?;
+    let replies = drain(&mut scene.viewer, &mut wire)?;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1], (1, fixture!("equipment/rejected").to_vec()));
+    assert!(!scene.live().worn(scene.item) && !scene.saved()?.worn(scene.item));
+    assert!(scene.hub.members[&OWNER].changes.is_some());
     Ok(())
 }

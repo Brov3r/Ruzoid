@@ -87,9 +87,11 @@ fn generated_variants() -> anyhow::Result<()> {
         (29, "Hat_BaseballCapTINT", "base:hat"),
         (41, "Dress_Straps", "base:longdress"),
         (42, "Necklace_Crucifix", "base:necklace"),
+        (43, "Bag_Schoolbag", "base:back"),
     ] {
         assert_eq!(items[id], kind);
         assert_eq!(definitions.clothing[kind].2, location);
     }
+    assert_eq!(definitions.clothing["Bag_Schoolbag"].1, "Bag_SchoolBag");
     Ok(())
 }

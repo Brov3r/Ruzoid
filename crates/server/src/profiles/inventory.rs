@@ -3,8 +3,9 @@
 use super::{PlayerId, load_character};
 use anyhow::{Context, ensure};
 use protocol::{
+    character::{Clothing, Definitions, Inventory},
     equipment::{Item, ItemId},
-    objects::{Square, floor_item},
+    objects::{Square, floor_item, reindex_floor},
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
@@ -45,10 +46,112 @@ pub(super) fn initialize(db: &Connection) -> anyhow::Result<()> {
             body BLOB NOT NULL CHECK(length(body)=length(record)+56),
             UNIQUE(reset_id, item_id)
         ) STRICT;
-        CREATE INDEX IF NOT EXISTS floor_by_square ON floor_drops(reset_id,x,y,z);",
+        CREATE INDEX IF NOT EXISTS floor_by_square ON floor_drops(reset_id,x,y,z);
+        CREATE TEMP TABLE IF NOT EXISTS inventory_ids (
+            reset_id INTEGER NOT NULL,
+            item_id INTEGER NOT NULL CHECK(item_id BETWEEN 1 AND 2147483647),
+            PRIMARY KEY(reset_id,item_id)
+        ) STRICT, WITHOUT ROWID;",
     )?;
     db.prepare("SELECT id,reset_id,item_id,x,y,z,record,body FROM floor_drops LIMIT 0")?;
     Ok(())
+}
+
+/// Reserves an existing or newly minted `item` once for world `reset_id` on `db`.
+///
+/// The connection-local index follows the single SQLite worker. A transfer
+/// never changes the set of allocated IDs, even when the owner changes.
+///
+/// # Errors
+///
+/// Rejects duplicates, invalid IDs and SQLite failures in the caller's transaction.
+pub(super) fn reserve(db: &Connection, reset_id: i32, item: ItemId) -> anyhow::Result<()> {
+    let inserted = db
+        .prepare_cached(
+            "INSERT INTO temp.inventory_ids(reset_id,item_id) VALUES(?1,?2)
+             ON CONFLICT(reset_id,item_id) DO NOTHING",
+        )?
+        .execute(params![reset_id, item.0])?;
+    ensure!(
+        inserted == 1,
+        "duplicate inventory instance {} in world {reset_id}",
+        item.0
+    );
+    Ok(())
+}
+
+/// Rebuilds the worker's instance index before admitting players to `reset_id`.
+///
+/// Reads one character at a time from `db` and checks every instance, including
+/// nested items, against `definitions`. Returns each placement and its parsed item in
+/// insertion order, or an empty list for a world without floor items.
+///
+/// # Errors
+///
+/// Rejects corrupt saves, duplicate identities across any locations, inconsistent
+/// placement order and storage failures. Leaves persistent records unchanged.
+pub(crate) fn restore_inventory(
+    db: &Connection,
+    reset_id: i32,
+    definitions: &Definitions,
+) -> anyhow::Result<Vec<(FloorDrop, Clothing)>> {
+    let started = std::time::Instant::now();
+    let mut characters = 0usize;
+    let mut items = 0usize;
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM temp.inventory_ids WHERE reset_id=?1",
+        [reset_id],
+    )?;
+    {
+        let mut query = tx.prepare(
+            "SELECT player_id, CASE WHEN slot=0 AND version=253
+             AND length(character) BETWEEN 1 AND 32768 THEN character END
+             FROM characters WHERE reset_id=?1",
+        )?;
+        let mut rows = query.query([reset_id])?;
+        while let Some(row) = rows.next()? {
+            let owner: i64 = row.get(0)?;
+            let inventory = Inventory::from_character(row.get_ref(1)?.as_blob()?, definitions)
+                .with_context(|| format!("invalid inventory for player {owner}"))?;
+            characters += 1;
+            for item in inventory.ids() {
+                reserve(&tx, reset_id, item)
+                    .with_context(|| format!("cannot reserve inventory for player {owner}"))?;
+                items += 1;
+            }
+        }
+    }
+    let mut placed = Vec::new();
+    let mut floor_items = 0usize;
+    let mut indices = HashMap::new();
+    for drop in floor_drops(&tx, reset_id)? {
+        let clothing = Clothing::from_record(&drop.record, definitions)?;
+        ensure!(clothing.id() == drop.item, "saved floor identity mismatch");
+        let square = drop.square;
+        let index = indices.entry((square.x, square.y, square.z)).or_insert(0);
+        ensure!(
+            drop.index()? == *index,
+            "inconsistent floor insertion order"
+        );
+        *index += 1;
+        for item in clothing.ids() {
+            reserve(&tx, reset_id, item)?;
+            floor_items += 1;
+        }
+        placed.push((drop, clothing));
+    }
+    tx.commit()?;
+    tracing::info!(
+        reset_id,
+        characters,
+        inventory_items = items,
+        floor_items,
+        floor_placements = placed.len(),
+        elapsed_ms = started.elapsed().as_millis(),
+        "world inventories verified"
+    );
+    Ok(placed)
 }
 
 /// Returns exactly `N` bytes of `body` starting at `offset`.
@@ -65,6 +168,18 @@ fn field<const N: usize>(body: &[u8], offset: usize) -> anyhow::Result<[u8; N]> 
 
 /// Validates the cached envelope against the canonical item and location.
 impl FloorDrop {
+    /// Returns the saved insertion index in the square's object list.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an incomplete cached placement.
+    fn index(&self) -> anyhow::Result<i32> {
+        Ok(i32::from_be_bytes(field(
+            &self.body,
+            50 + self.record.len(),
+        )?))
+    }
+
     /// Rebuilds the message with the protocol encoder before storage or publication.
     ///
     /// The caller separately validates definitions against the world's dictionary.
@@ -96,7 +211,7 @@ impl FloorDrop {
             f32::from_be_bytes(field(&self.body, 13)?),
         ];
         let age = f64::from_be_bytes(field(&self.body, 29 + n)?);
-        let index = i32::from_be_bytes(field(&self.body, 50 + n)?);
+        let index = self.index()?;
         ensure!(
             floor_item(item, self.square, index, offset, age)? == self.body,
             "inconsistent floor envelope"
@@ -130,6 +245,78 @@ impl FloorDrop {
                 i64::try_from(MAX_SQUARE_DROPS)?
             ])?;
         ensure!(changed == 1, "floor storage full");
+        Ok(())
+    }
+
+    /// Claims this exact placement in the caller's transaction on `db` for `reset_id`.
+    ///
+    /// The remaining world items keep their order. Only later entries on the
+    /// same square need a new cached insertion index.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on a stale placement, inconsistent order, oversized
+    /// square or failed write. The caller must roll back on error.
+    fn claim(&self, db: &Connection, reset_id: i32) -> anyhow::Result<()> {
+        let Square { x, y, z } = self.square;
+        let removed: i64 = db
+            .prepare_cached(
+                "DELETE FROM floor_drops WHERE reset_id=?1 AND item_id=?2
+                 AND x=?3 AND y=?4 AND z=?5 AND record=?6 AND body=?7 RETURNING id",
+            )?
+            .query_row(
+                params![reset_id, self.item.0, x, y, z, self.record, self.body],
+                |row| row.get(0),
+            )
+            .context("floor placement no longer matches")?;
+        let index = self.index()?;
+        let mut updates = Vec::new();
+        {
+            let mut query = db.prepare_cached(
+                "SELECT id,item_id,
+                    CASE WHEN length(record) BETWEEN 8 AND 4096 THEN record END,
+                    CASE WHEN length(body) BETWEEN 64 AND 4152 THEN body END
+                 FROM floor_drops WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4
+                 ORDER BY id LIMIT ?5",
+            )?;
+            let mut rows =
+                query.query(params![reset_id, x, y, z, i64::try_from(MAX_SQUARE_DROPS)?])?;
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                ensure!(
+                    count + 1 < i32::try_from(MAX_SQUARE_DROPS)?,
+                    "square drop limit exceeded"
+                );
+                ensure!(
+                    (id < removed) == (count < index),
+                    "stale floor insertion index"
+                );
+                if id > removed {
+                    let mut later = FloorDrop {
+                        item: ItemId(row.get(1)?),
+                        square: self.square,
+                        record: row.get(2)?,
+                        body: row.get(3)?,
+                    };
+                    later.validate()?;
+                    ensure!(
+                        later.index()? == count + 1,
+                        "inconsistent floor insertion order"
+                    );
+                    reindex_floor(&mut later.body, count)?;
+                    updates.push((id, later.body));
+                }
+                count += 1;
+            }
+            ensure!(index <= count, "missing earlier floor placement");
+        }
+        for (id, body) in updates {
+            let changed = db
+                .prepare_cached("UPDATE floor_drops SET body=?1 WHERE id=?2 AND reset_id=?3")?
+                .execute(params![body, id, reset_id])?;
+            ensure!(changed == 1, "floor reindex conflict");
+        }
         Ok(())
     }
 }
@@ -199,22 +386,100 @@ pub(crate) fn save_inventory(
     next: &[u8],
     drop: Option<&FloorDrop>,
 ) -> anyhow::Result<()> {
+    replace(
+        db,
+        player,
+        reset_id,
+        previous,
+        next,
+        drop.map(Transfer::Drop),
+    )
+}
+
+/// Moves `source` into `player`'s inventory in world `reset_id` on `db`.
+///
+/// The server-generated `next` save adds one unworn item to `previous`.
+/// The latest movement checkpoint survives the transaction.
+///
+/// # Errors
+///
+/// Rejects stale snapshots, an absent or altered placement, incompatible
+/// saves and failed writes. All inventory and floor changes roll back together.
+pub(crate) fn pickup_inventory(
+    db: &mut Connection,
+    player: PlayerId,
+    reset_id: i32,
+    previous: &[u8],
+    next: &[u8],
+    source: &FloorDrop,
+) -> anyhow::Result<()> {
+    replace(
+        db,
+        player,
+        reset_id,
+        previous,
+        next,
+        Some(Transfer::Pickup(source)),
+    )
+}
+
+/// A borrowed placement on one side of the inventory transaction.
+#[derive(Clone, Copy)]
+enum Transfer<'a> {
+    /// A new floor placement taken from the player's inventory.
+    Drop(
+        /// Exact destination to insert.
+        &'a FloorDrop,
+    ),
+    /// An existing floor placement transferred to the player.
+    Pickup(
+        /// Exact source to claim.
+        &'a FloorDrop,
+    ),
+}
+
+/// Replaces `previous` with `next` for `player` on `db` in world `reset_id`.
+///
+/// The optional `transfer` always commits with the character snapshot.
+///
+/// # Errors
+///
+/// Rejects incompatible, stale or inconsistent saves and transfers, missing
+/// owners and failed writes without committing any change.
+fn replace(
+    db: &mut Connection,
+    player: PlayerId,
+    reset_id: i32,
+    previous: &[u8],
+    next: &[u8],
+    transfer: Option<Transfer<'_>>,
+) -> anyhow::Result<()> {
     for bytes in [previous, next] {
         ensure!(
             (28..=32768).contains(&bytes.len()) && bytes.starts_with(&[1, 1]),
             "incompatible inventory save"
         );
     }
-    if let Some(entry) = drop {
+    if let Some(change) = transfer {
+        let (entry, with, without) = match change {
+            Transfer::Drop(entry) => (entry, previous, next),
+            Transfer::Pickup(entry) => (entry, next, previous),
+        };
         entry.validate()?;
-        // Each supported starter instance has its own one-item group.
+        // A bag and each child use the same one-item group framing. Moving
+        // a child changes only fixed-width counts and lengths in its ancestors.
         let mut group = 1_i32.to_be_bytes().to_vec();
         group.extend(i32::try_from(entry.record.len())?.to_be_bytes());
         group.extend_from_slice(&entry.record);
         ensure!(
-            previous.windows(group.len()).any(|row| row == group)
-                && !next.windows(group.len()).any(|row| row == group),
-            "drop does not remove its inventory record"
+            with.len() == without.len() + group.len()
+                && with
+                    .windows(group.len())
+                    .filter(|row| *row == group)
+                    .count()
+                    == 1
+                && !without.windows(group.len()).any(|row| row == group),
+            "transfer must move exactly one inventory record"
         );
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -247,8 +512,10 @@ pub(crate) fn save_inventory(
         ],
     )?;
     ensure!(changed == 1, "inventory update conflict");
-    if let Some(entry) = drop {
-        entry.insert(&tx, reset_id)?;
+    match transfer {
+        Some(Transfer::Drop(entry)) => entry.insert(&tx, reset_id)?,
+        Some(Transfer::Pickup(entry)) => entry.claim(&tx, reset_id)?,
+        None => {}
     }
     tx.commit()?;
     Ok(())

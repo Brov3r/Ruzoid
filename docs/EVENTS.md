@@ -37,18 +37,38 @@ keeps the login policy distinct from the announcement of a visible player.
 | Medical, 35 or 36 | Tick after distance, generation and invitation checks | None | Neither create nor consume consent. |
 | Animation, 87 | Tick after owner and visual-state validation | None | Suppress the visual relay. |
 | Sound, 177 or 184 | Tick after owner and cue validation | None | Suppress the sound relay. |
+| Equip, 122 | Tick after resolving a root item and staging the requested hand(s), including any worn layer removal | Duration | Preserve both hands and clothing. |
+| Release, 122 | Tick after resolving a held item, including a short release before placement | Duration | Retain every reference to that item. |
+| Move, 120 | Tick after checking the exact carried parent, subtree, capacity and any ground claim | Duration | Preserve source, destination and subtree together. |
 | Unequip, 122 | Tick before accepting a worn garment removal | Duration | Leave clothing and inventory untouched. |
+| Wear, 122 | Tick after validating the owned garment, free slot and save bounds | Duration | Preserve worn references and appearance. |
 | Drop, 120 | Tick before accepting an owned inventory item for a nearby tile | Duration | Leave inventory and floor untouched. |
+| Pickup, 120 | Tick after checking the known instance, range, capacity and competing claims on the square | Duration | Preserve the floor item and inventory. |
 
 The author, session, action reference, item, partner and destination are
 immutable. No handler receives credentials, raw packets, a socket, a database
 handle or a mutable world. Chat replacements are checked for length, controls,
 blank content and markup. Timed edits must be whole milliseconds in the range
 10 to 30,000 inclusive. The same value determines the acceptance message and
-the earliest execution time. A matching 121 or a departure cancels a pending
-action before submission. After submission the database result determines
-the outcome even when the actor leaves. The stock timed rejection form is
-**UNVERIFIED**. A veto emits no success and the client may wait for a timeout.
+the earliest execution time. Successful reservation and queuing of Accept
+produce one read-only `Started` notice. A matching 121 cancels only a pending
+122 in that session. A [120 rejection](protocol/packets/game-120-ItemTransaction.md#direct-deposits-and-rejection)
+from the actor cancels only the matching pending transaction. Departure cancels either action family before submission.
+Once submitted, the worker result determines the final `Applied` or `Rejected`
+notice even during departure or shutdown. An explicit veto or cancellation
+produces `Cancelled`. An invalid replacement produces `Rejected`.
+
+A veto or known failure sends the [timed rejection](protocol/packets/game-122-NetTimedAction.md#server-rejection)
+or the source-derived 120 refusal. A lost worker result or failed delivery
+after submission closes the session for reload. Each bag operation, including
+a direct floor transfer, has one Move decision with immutable parent IDs or
+square. Its immutable `unequip` flag identifies a direct deposit that also
+releases a worn or held item. A veto or rollback preserves both equipment
+and membership. Removing a worn layer during Equip, indexed floor changes and private
+inventory messages follow the same decision. ID 19 reports only confirm or
+request correction of existing hand state. They cannot authorize changes.
+Opening the local inventory UI has no verified server request. No open or
+close event is inferred from a move or a contents query.
 
 ## Registering a policy
 

@@ -58,12 +58,8 @@ fn main() -> anyhow::Result<()> {
     let secret = config.secret()?;
     profiles::initialize(&db)?;
     let world = bootstrap::prepare(&config, &db)?;
-    let drops = profiles::floor_drops(&db, world.content.reset_id)?;
-    for drop in &drops {
-        let clothing =
-            protocol::character::Clothing::from_record(&drop.record, &world.content.definitions)?;
-        anyhow::ensure!(clothing.id() == drop.item, "saved floor identity mismatch");
-    }
+    let drops =
+        profiles::restore_inventory(&db, world.content.reset_id, &world.content.definitions)?;
     // Let socket I/O and the single-owner simulation advance independently.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

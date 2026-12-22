@@ -1,6 +1,9 @@
 //! Ruzoid's append-only starter item identifiers for Build 42.23.0.
 use protocol::character::{Benefits, Definitions};
 
+/// Container type reserved for inventories and unavailable as an editor garment.
+const SCHOOLBAG: &str = "Bag_Schoolbag";
+
 /// Emits starter types in permanent ID order by expanding garment families.
 ///
 /// Each group supplies a body slot, the fixed part of the type and the
@@ -66,6 +69,7 @@ fn variants() -> impl Iterator<Item = (String, &'static str)> {
             &["Long", "long_Straps", "Normal", "Straps"],
         ),
         ("necklace", "Necklace_", &["Crucifix"]),
+        ("back", "", &[SCHOOLBAG]),
     ];
     groups.iter().flat_map(|&(slot, prefix, variants)| {
         variants
@@ -89,6 +93,7 @@ pub(crate) fn starter() -> anyhow::Result<(Vec<String>, Definitions)> {
     for (name, slot) in variants() {
         let asset = match name.as_str() {
             "Belt2" => "Belt",
+            SCHOOLBAG => "Bag_SchoolBag",
             "BoobTube" => "Shirt_BoobTube",
             other => other,
         };

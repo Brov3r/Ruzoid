@@ -200,42 +200,66 @@ configuration private when backing them up.
 
 ### Inventory and items on the floor
 
-The current actions cover removal of a worn garment (122) and placement
-of an unworn garment from the player's inventory on a nearby floor (120).
-The player must own the instance and stay within one tile per horizontal
-axis on the same floor. The request to remove the last garment is refused
-until an empty clothing update is verified. The server allows one pending
-operation per session, up to 16 new requests and 16 chunk lookups per second.
-Matching cancellations (121) bypass these two limits.
+Ruzoid owns the [starter garments](INVENTORY.md#what-identifies-an-item).
+A worn slot points to an instance in the character's inventory. The server
+accepts one action per session at a time, with up to 16 new requests and
+16 chunk lookups per second. A matching timed cancellation (121) bypasses
+those limits. [Policies](EVENTS.md) may change the duration before acceptance.
 
-The server chooses one second for removal and ten milliseconds for the
-single transfer form. A policy can [edit these times](EVENTS.md). The exact
-stock removal duration is **UNVERIFIED**. A successful removal updates
-appearance (17) and finishes the timed action. A committed transfer removes
-the instance (126), adds the floor object (129) and finishes the transfer.
-Failure after acceptance requires reloading the saved state. There is no
-verified rejection packet for that phase.
+| Action | Default duration | Updates after commit |
+| --- | ---: | --- |
+| Remove or wear (122) | 1000 ms | Clothing (17) and clean layers (18), refresh hands (19) on removal, private Done |
+| Equip in one or both hands (122) | 20 ms | Remove worn layer if necessary, send hands (19), private Done |
+| Release held item (122) | 1000 ms, 20 ms before placement | Send hands (19), private Done |
+| Root → bag (120) | 288 ms | Private root removal (126), bag addition (125), Done |
+| Bag → root or another bag (120) | 720 ms | Private bag removal (126), addition (125), Done |
+| Bag → floor (120) | 1200 ms | Private bag removal (126), placement (129), Done |
+| Drop (120) | 10 ms | Private removal (126), placement (129), Done |
+| Pick up (120) | 1000 ms | Square removal (132), private addition (125), Done |
 
-The SQLite worker compares the previous character snapshot with the
-stored version before replacing its inventory. It excludes only the
-12 position bytes at offsets 10 through 21 and copies those bytes from
-the latest saved movement checkpoint. The coordinate columns stay intact.
+Wear requires an unheld root item and a free canonical location. Each hand
+references an existing root item. Releasing a shared item clears both hands.
+Observers receive the current public hands after their introduction, including
+when returning to range. Private bag contents stay out of these updates.
+The server checks at most four hand reports per second per session and
+corrects a mismatch privately. Reports cannot assign items.
 
-Dropping an item commits the character replacement and the world item
-in a single transaction. If a second player tries to drop an instance
-with the same ID in that world, the operation fails and the second
-player keeps the item. Different world reset IDs have separate namespaces.
-The current storage limits are 16 drops per square and 4096 per world.
-Reaching either limit leaves both the inventory and the floor unchanged.
+[Carried schoolbags](INVENTORY.md#carried-schoolbags) can receive a direct
+pickup. A direct deposit of a worn or held item releases the equipment
+references and moves the instance in the same commit. A failed transfer
+request with a recognizable header receives a bounded refusal, at most
+four per second per session. A pending attempt with the same reference
+cannot reject the active operation. Direct bag-to-bag moves, the release
+during deposit, the final clothing layer and cross-slot conflicts remain
+**UNVERIFIED** with a stock client.
+The server does not generate loot or issue bags at creation.
 
-Startup loads the active world's floor entries in insertion order. Each
-record occupies 8 through 4096 bytes. The cached world message adds 56
-bytes and must match the record, identity and square. A malformed entry
-or an excessive count fails loading without silently discarding items.
-Nearby observers share the encoded payload. Chunk requests (216) can
-queue four deliveries per tick per observer, deduplicated within the
-generation. Redisplay after unloading and revisiting a chunk in the same
-session is **UNVERIFIED**.
+A drop requires an unworn, unheld item. Pickup requires the exact instance on a
+square already announced to this session. The actor must stay within one
+tile per horizontal axis on the same floor at acceptance and submission.
+The tick reserves the instance and square to prevent competing moves.
+Timed and transfer counters advance independently. A completed reference
+cannot immediately run again. A new connection has a fresh generation.
+
+The SQLite worker serializes and compares the previous character snapshot
+before replacement. It preserves the latest position at offsets 10 through
+21 and the coordinate columns. A placement or conditional removal and
+reindexing of later items share the character transaction. Startup checks
+offline inventories and floor entries for duplicate instance IDs within
+the current reset. Conflicting copies prevent startup without rewriting
+the saves. See [storage and migration costs](INVENTORY.md#scaling-and-a-possible-migration).
+Limits remain 16 items per square and 4096 per reset.
+
+Nearby players receive shared placements. An indexed removal goes only
+to sessions that were sent the placement. Initial publication and accepted
+chunk crossings schedule persisted placements in the nearby window. Chunk
+requests (216) share the same per-generation deduplication set. Each ordered
+observer queue drains up to
+four entries per tick and closes the slow session on overflow at 4096.
+Redisplay after unloading and revisiting a chunk in the same session is
+**UNVERIFIED**. A known failure uses a 120 or 122 refusal. A lost
+worker result requires a reload. Cancellation must match the session,
+reference and action family before worker submission.
 
 ### Private support requests
 
@@ -431,7 +455,7 @@ require work proportional to the number of interested neighbors per update.
 The stock game limit remains 128 admitted primary players. Transport tests
 and simulated IDs measure separate parts of the server.
 
-Pickup, putting clothes back on, general container transfers, combat and
+General container transfers, combat and
 vehicles are outside this stage. No special administrator visibility rules apply.
 Unimplemented gameplay messages are ignored after loading and identified
 by their numeric ID at trace level.

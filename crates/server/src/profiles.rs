@@ -1,14 +1,18 @@
 //! Durable primary characters owned by authenticated accounts, scoped to a world.
 use crate::accounts::PlayerId;
 use anyhow::{Context, ensure};
-use protocol::{character, login::PlayerSlot, profile::Reply};
+use protocol::{character, equipment::ItemId, login::PlayerSlot, profile::Reply};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 
 mod inventory;
+/// Direct floor inspection for transaction tests without startup admission.
+#[cfg(test)]
+pub(crate) use inventory::floor_drops;
 /// Atomic inventory snapshots and bounded world item storage on the SQLite worker.
 pub(crate) use inventory::{
-    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, floor_drops, save_inventory,
+    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, pickup_inventory, restore_inventory,
+    save_inventory,
 };
 
 /// Creates the character store on the migrated `db` before network startup.
@@ -42,9 +46,29 @@ pub(crate) fn initialize(db: &Connection) -> anyhow::Result<()> {
 /// A new primary player, already validated and serialized by the server.
 pub(crate) struct NewPlayer {
     /// Server-selected tile center and floor.
-    pub(crate) position: [f32; 3],
+    position: [f32; 3],
     /// Version-253 record generated from the editor submission.
-    pub(crate) bytes: Vec<u8>,
+    bytes: Vec<u8>,
+    /// Generated identities, including bag contents, reserved before publishing creation.
+    items: Vec<ItemId>,
+}
+
+/// Keeps the generated character and its identity reservations in a single job.
+impl NewPlayer {
+    /// Takes the generated `bytes` at `position` and the `inventory` parsed from them.
+    ///
+    /// Only instance IDs cross the queue separately. The live inventory stays with the join.
+    pub(crate) fn new(
+        position: [f32; 3],
+        bytes: Vec<u8>,
+        inventory: &character::Inventory,
+    ) -> Self {
+        Self {
+            position,
+            bytes,
+            items: inventory.ids().collect(),
+        }
+    }
 }
 
 /// A bounded primary save with matching SQLite and serialized coordinates.
@@ -257,18 +281,23 @@ impl Job {
     ///
     /// # Errors
     ///
-    /// Rejects inconsistent records, duplicate creation and failed statements.
-    /// A failed insert leaves the original profile untouched.
+    /// Rejects inconsistent records, duplicate creation, item ID collisions
+    /// and failed statements. A failed insert rolls back all new reservations.
     fn execute(&self, db: &Connection) -> anyhow::Result<Answer> {
         let id = self.player.0;
         if let Some(new) = &self.create {
             let [x, y, z] = new.position;
             let response = character::created(&new.bytes)?;
-            db.execute(
+            let tx = db.unchecked_transaction()?;
+            for &item in &new.items {
+                inventory::reserve(&tx, self.reset_id, item)?;
+            }
+            tx.execute(
                 "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
                 VALUES(?1,?2,0,253,?3,?4,?5,?6)",
                 params![id, self.reset_id, x, y, z, new.bytes],
             )?;
+            tx.commit()?;
             tracing::info!(player_id = id, slot = 0, "character saved");
             return Ok(Answer::Created(response));
         }

@@ -11,6 +11,54 @@ fn job(player: i64, world: i32, new: Option<NewPlayer>) -> Job {
     }
 }
 
+/// Checks that two accounts cannot receive the same generated item identities.
+///
+/// # Errors
+///
+/// Propagates setup, creation and retrieval failures outside the conflict.
+///
+/// # Panics
+///
+/// Fails if a collision replaces a character or blocks another world's creation.
+#[test]
+fn creation_rejects_duplicate_instances_in_one_world() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE players(id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+         INSERT INTO players VALUES(1,'First'),(2,'Second');",
+    )?;
+    initialize(&db)?;
+    let (_, definitions) = crate::wardrobe::starter()?;
+    let request = protocol::create::CreatePlayer::decode(include_bytes!(
+        "../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    let position = [100.5, 200.5, 1.0];
+    let bytes = character::initial(&request, position, &definitions)?;
+    let inventory = character::Inventory::from_character(&bytes, &definitions)?;
+    let create = |id, reset| {
+        job(
+            id,
+            reset,
+            Some(NewPlayer::new(position, bytes.clone(), &inventory)),
+        )
+        .execute(&db)
+    };
+    create(1, 17)?;
+    assert!(restore_inventory(&db, 17, &definitions)?.is_empty());
+    assert!(create(2, 17).is_err());
+    assert!(load_character(&db, PlayerId(2), 17)?.is_none());
+    assert_eq!(load_character(&db, PlayerId(1), 17)?.unwrap().bytes, bytes);
+    create(2, 18)?;
+    db.execute(
+        "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
+         SELECT 2,reset_id,slot,version,x,y,z,character FROM characters WHERE reset_id=17",
+        [],
+    )?;
+    assert!(restore_inventory(&db, 17, &definitions).is_err());
+    assert_eq!(load_character(&db, PlayerId(2), 17)?.unwrap().bytes, bytes);
+    Ok(())
+}
+
 /// Persists the generated save verbatim, resists duplicate creates and scopes reads.
 ///
 /// # Errors
@@ -41,6 +89,7 @@ fn scoped_character() -> anyhow::Result<()> {
         Some(NewPlayer {
             position,
             bytes: bytes.clone(),
+            items: Vec::new(),
         }),
     );
     let Answer::Created(created) = insert.execute(&db)? else {
@@ -54,7 +103,8 @@ fn scoped_character() -> anyhow::Result<()> {
             17,
             Some(NewPlayer {
                 position,
-                bytes: vec![4; 64]
+                bytes: vec![4; 64],
+                items: Vec::new(),
             })
         )
         .execute(&db)
@@ -123,6 +173,7 @@ fn position_store() -> anyhow::Result<(Connection, Vec<u8>)> {
             Some(NewPlayer {
                 position: [100.5, 200.5, 1.0],
                 bytes: bytes.clone(),
+                items: Vec::new(),
             }),
         )
         .execute(&db)?;

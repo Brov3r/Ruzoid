@@ -119,7 +119,7 @@ impl Join {
                 [
                     0x86,
                     0,
-                    35 | 36 | 87 | 120 | 121 | 122 | 177 | 184 | 187 | 208 | 216,
+                    19 | 35 | 36 | 87 | 120 | 121 | 122 | 177 | 184 | 187 | 208 | 216,
                     ..
                 ] | [0x86, 1, 16 | 18 | 41, ..]
             )
@@ -284,8 +284,10 @@ impl Join {
                 Stage::Terrain
                     if !self.returning && self.terrain && body.starts_with(&[0x86, 0, 5]) =>
                 {
-                    let new = create(&body, content)?;
-                    self.prepare(new.position, &new.bytes, content)?;
+                    let (position, bytes) = create(&body, content)?;
+                    self.prepare(position, &bytes, content)?;
+                    let inventory = self.inventory.as_ref().ok_or(SessionError::Mismatch)?;
+                    let new = NewPlayer::new(position, bytes, inventory);
                     self.submit(gate, player, content, Some(new))?;
                     break;
                 }
@@ -423,12 +425,12 @@ impl Join {
     }
 }
 
-/// Generates a primary player from editor `body` and server-owned `content`.
+/// Returns the spawn position and save for editor `body` using server-owned `content`.
 ///
 /// # Errors
 ///
 /// Rejects malformed requests, unavailable regions and invalid definitions.
-fn create(body: &[u8], content: &Content) -> Result<NewPlayer, SessionError> {
+fn create(body: &[u8], content: &Content) -> Result<([f32; 3], Vec<u8>), SessionError> {
     use std::hash::{BuildHasher, RandomState};
     let request = CreatePlayer::decode(body).map_err(|error| {
         tracing::debug!(%error,"invalid character submission");
@@ -466,5 +468,9 @@ fn create(body: &[u8], content: &Content) -> Result<NewPlayer, SessionError> {
         );
         SessionError::Unexpected
     })?;
-    Ok(NewPlayer { position, bytes })
+    Ok((position, bytes))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/udp/join.rs"]
+mod tests;
