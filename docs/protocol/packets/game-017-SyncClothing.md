@@ -54,7 +54,46 @@ of ID 122. Before changing the list, check the owning player's instance
 IDs, canonical types, locations, duplicates and incompatible slots.
 Use authoritative item fields for the resulting broadcast.
 
-**UNVERIFIED** — a changed client list following a successful wear or
-unequip action, nonempty tailoring patches and modded locations.
+On the client, `SyncClothingPacket.processClient` refreshes worn items,
+requests a model rebuild on the next frame and raises `OnClothingUpdated`.
+For a remote survivor the packet also rebuilds the list of item visuals.
+Ruzoid can produce this same snapshot for a newly worn layer and for
+removal. Before a wear decision it checks that the saved instance exists,
+is currently unworn, has a free canonical slot and fits the version-253
+save. The saved worn table references the item's existing group index.
+The actor's current state supplies every field in the outgoing list.
+An incoming snapshot alone cannot complete a timed operation.
+
+`WornItems.setItem` also consults group-specific exclusivity, ordering
+and multi-item rules. Ruzoid currently enforces one item per canonical
+location in saved inventory order. **UNVERIFIED** — interactions between
+different exclusive locations after a transfer.
+
+T629 and T849 supply four worn layers after removing a garment. T745
+and T944 restore the five-layer list after [wear](game-122-NetTimedAction.md).
+The official server sends the changed list before the layer details.
+There was no client ID 17 to initiate either of these changes.
+
+## Public projection
+
+`SyncClothingPacket.ItemDescription` reads attributes from a worn
+inventory instance, including an equipped container. Its patch writer
+uses count zero for non-clothing items. The schoolbag entry at T2372
+therefore has the ordinary public fields and no nested records.
+For a remote player the client resolves an absent item from its type,
+sets its instance ID, applies the visual fields and rebuilds the model.
+
+Ruzoid orders public layers by the supported `BodyLocations` positions
+so [SyncVisuals](game-018-SyncVisuals.md) refers to the same sequence
+for the owner and observers after a transfer. The root inventory and
+its saved indices retain their independent order. With no layers, the
+writer emits the actor and a zero count only. The client reconciles
+the list against zero entries, removing prior layers.
+
+**UNVERIFIED** — live empty-list delivery and appearance after a reordered
+transfer. [Synthetic checks](../../../crates/protocol/tests/hand_state.rs)
+exercise the empty and schoolbag forms.
+
+**UNVERIFIED** — nonempty tailoring patches and modded locations.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

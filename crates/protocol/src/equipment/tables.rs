@@ -118,6 +118,7 @@ fn arguments(r: &mut Reader<'_>) -> Result<(), Error> {
 /// malformed request fields and arguments.
 pub(super) fn timed<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error> {
     let action = ActionId(byte(r)?);
+    check(action.0 != 0)?;
     let state = byte(r)?;
     match (source, state, actor(r, source)?) {
         (Source::Client, 1, Actor::Primary) => {

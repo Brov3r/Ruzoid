@@ -23,7 +23,7 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-/// Owned items and mutable wear state from a verified player save. See [Inventory].
+/// Owned items and mutable equipment from a verified player save. See [Inventory].
 pub use crate::connected::appearance::{Clothing, Inventory};
 
 /// Maximum record fitting 64 reliable fragments with the profile wrapper.
@@ -439,9 +439,11 @@ fn grants<'a>(
 /// Verified parts of a character body separated by the adjustable equipment table.
 #[derive(Clone)]
 pub(super) struct Body {
-    /// Health, XP, history, survival time and kills, ending before the worn count.
+    /// Health and XP up to the two i32 hand indices.
     pub(super) before: Vec<u8>,
-    /// Starting at the hand indices and ending at the final crafting count.
+    /// History, survival time and kills between the i32 hands and worn count.
+    pub(super) history: Vec<u8>,
+    /// Player settings after the two i16 hand indices through the crafting count.
     pub(super) after: Vec<u8>,
     /// Ordered indices into the independently validated inventory.
     pub(super) worn: Vec<usize>,
@@ -449,22 +451,25 @@ pub(super) struct Body {
     pub(super) experience: Vec<u8>,
 }
 
-/// Verifies a Ruzoid save `tail` starting at health and isolates its worn list.
+/// Verifies a Ruzoid save `tail` starting at health and isolates its equipment.
 ///
 /// The `descriptor` and inventory `locations` must agree with the tail and
 /// the trusted `definitions`. Matching the generated records keeps the exact
 /// layout in one place and excludes private stats and equipment indices.
+/// Returns the validated body and its primary and secondary root inventory
+/// indices. Empty hands are absent and both hands can reference one item.
 ///
 /// # Errors
 ///
 /// Rejects unsupported health state, malformed or repeated traits, mismatched
-/// boosts, stale definitions, invalid wear indices and incomplete or trailing data.
+/// boosts, stale definitions, invalid wear indices, inconsistent hand references
+/// and incomplete or trailing data.
 pub(super) fn verified_xp(
     tail: &[u8],
     descriptor: &Descriptor<'_>,
     locations: &[&str],
     definitions: &Definitions,
-) -> Result<Body, Error> {
+) -> Result<(Body, [Option<usize>; 2]), Error> {
     let mut save = Save::default();
     save.health();
     let progress = tail.strip_prefix(save.0.as_slice()).ok_or(Error::Field)?;
@@ -497,9 +502,25 @@ pub(super) fn verified_xp(
     let before_count = save.0.len() + 12;
     save.player(&[], weight(&traits), descriptor.voice_type)?;
     let (leading, rest) = save.0.split_at_checked(before_count).ok_or(Error::Length)?;
-    let trailing = rest.strip_prefix(&[0]).ok_or(Error::Field)?;
-    let mut list = Reader(progress.strip_prefix(leading).ok_or(Error::Field)?);
+    let (experience, equipment) = leading.split_at_checked(end).ok_or(Error::Length)?;
+    let history = equipment.get(8..).ok_or(Error::Length)?;
+    let after = rest.get(5..).ok_or(Error::Length)?;
+    let mut list = Reader(progress.strip_prefix(experience).ok_or(Error::Field)?);
     let before = list.consumed(tail)?.to_vec();
+    let mut hands = [None; 2];
+    for hand in &mut hands {
+        let index = list.int()?;
+        if index != -1 {
+            let index = usize::try_from(index).map_err(|_| Error::Index)?;
+            if index >= locations.len() {
+                return Err(Error::Index);
+            }
+            *hand = Some(index);
+        }
+    }
+    if list.bytes(history.len())? != history {
+        return Err(Error::Field);
+    }
     let [count] = crate::login::take(&mut list.0)?;
     let count = usize::from(count);
     if count > locations.len() {
@@ -511,6 +532,7 @@ pub(super) fn verified_xp(
         let location = list.text()?;
         let index = usize::from(u16::from_be_bytes(crate::login::take(&mut list.0)?));
         if locations.get(index) != Some(&location)
+            || hands.contains(&Some(index))
             || worn.last().is_some_and(|last| *last >= index)
             || !occupied.insert(location)
         {
@@ -518,15 +540,27 @@ pub(super) fn verified_xp(
         }
         worn.push(index);
     }
-    if list.0 != trailing {
+    // Ruzoid writes exactly one item per group in root inventory order.
+    // The later indices must therefore agree with the first pair.
+    for hand in hands {
+        let saved = i16::from_be_bytes(crate::login::take(&mut list.0)?);
+        if saved < -1 || usize::try_from(saved).ok() != hand {
+            return Err(Error::Index);
+        }
+    }
+    if list.0 != after {
         return Err(Error::Field);
     }
-    Ok(Body {
-        before,
-        after: trailing.to_vec(),
-        worn,
-        experience: progress.get(..end).ok_or(Error::Length)?.to_vec(),
-    })
+    Ok((
+        Body {
+            before,
+            history: history.to_vec(),
+            after: after.to_vec(),
+            worn,
+            experience: experience.to_vec(),
+        },
+        hands,
+    ))
 }
 
 /// Builds the primary player's save from a decoded `request` and trusted `definitions`.
@@ -539,7 +573,8 @@ pub(super) fn verified_xp(
 /// # Errors
 ///
 /// Rejects unknown definitions, unsupported slots, invalid coordinates,
-/// unrepresentable fields, conflicting equipment or a save larger than 32 KiB.
+/// unrepresentable fields, conflicting equipment, a schoolbag requested as
+/// starter clothing or a save larger than 32 KiB.
 pub fn initial(
     request: &CreatePlayer<'_>,
     position: [f32; 3],
@@ -547,6 +582,9 @@ pub fn initial(
 ) -> Result<Vec<u8>, Error> {
     if request.slot != PlayerSlot(0) {
         return Err(Error::Index);
+    }
+    if request.worn.iter().any(|item| item.kind == "Bag_Schoolbag") {
+        return Err(Error::Field);
     }
     let [x, y, z] = position;
     if !(0.0..65536.0).contains(&x) || !(0.0..65536.0).contains(&y) || !(-32.0..=31.0).contains(&z)

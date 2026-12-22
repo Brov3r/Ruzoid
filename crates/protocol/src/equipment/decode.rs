@@ -152,37 +152,84 @@ fn item<'a>(r: &mut Reader<'a>) -> Result<Item<'a>, Error> {
     })
 }
 
-/// Decodes hand selection or a server notification from `r` for `source`.
-///
-/// # Errors
-///
-/// Rejects an invalid actor, unsupported hand combinations and malformed items.
-fn equip<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error> {
-    let id = short(r)?;
-    match source {
-        Source::Client => {
-            let requested = r.int()?;
-            check(r.int()? == -1 && (id == 0 || (id == -1 && requested == -1)))?;
-            Ok(Packet::EquipRequest {
-                assigned: id == 0,
-                primary: (requested != -1).then_some(ItemId(requested)),
-            })
+/// Locates optional hand visuals within a framed version-253 item.
+impl<'a> Item<'a> {
+    /// Borrows the saved visual repeated by ID 19, or returns absence for a plain item.
+    ///
+    /// The common item header precedes any subtype data. Only the use count
+    /// and condition fields can consume bytes before the visual.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing flags, truncated fields and invalid visual data.
+    pub(super) fn hand_visual(&self) -> Result<Option<&'a [u8]>, Error> {
+        let mut reader = Reader(self.fields);
+        let flags = byte(&mut reader)?;
+        if flags & 8 == 0 {
+            return Ok(None);
         }
-        Source::Server => {
-            check((0..1024).contains(&id))?;
-            let primary = if flag(r)? {
-                let item = item(r)?;
-                check(!flag(r)?)?;
-                Some(item)
-            } else {
-                None
-            };
-            check(byte(r)? == 0)?;
-            Ok(Packet::Equip {
-                player: OnlineId(id),
-                primary,
-            })
+        if flags & 1 != 0 {
+            reader.int()?;
         }
+        if flags & 4 != 0 {
+            byte(&mut reader)?;
+        }
+        let start = reader.0;
+        reader.body_item()?;
+        Ok(Some(reader.consumed(start)?))
+    }
+}
+
+/// Decodes both reported identities and server representations of the hand slots.
+impl<'a> Hands<'a> {
+    /// Decodes a complete ID 19 `body` from `source`. See [Hands].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid actors, truncated or oversized bodies, invalid status
+    /// combinations, duplicate item records, mismatched visuals and trailing data.
+    pub fn decode(body: &'a [u8], source: Source) -> Result<Self, Error> {
+        let mut r = Reader(body.strip_prefix(&[0x86, 0, 19]).ok_or(Error::Message)?);
+        let id = short(&mut r)?;
+        let result = match source {
+            Source::Client => {
+                let slot = |n| (n != -1).then_some(ItemId(n));
+                let primary = slot(r.int()?);
+                let secondary = slot(r.int()?);
+                check(id == 0 || (id == -1 && primary.is_none() && secondary.is_none()))?;
+                Self::Report {
+                    assigned: id == 0,
+                    primary,
+                    secondary,
+                }
+            }
+            Source::Server => {
+                check((0..1024).contains(&id))?;
+                let mut read_slot = |primary: Option<Item<'a>>| match byte(&mut r)? {
+                    0 => Ok(None),
+                    1 => {
+                        let held = item(&mut r)?;
+                        check(primary.is_none_or(|p| p.id != held.id))?;
+                        let visual = held.hand_visual()?;
+                        check(flag(&mut r)? == visual.is_some())?;
+                        if let Some(expected) = visual {
+                            check(r.bytes(expected.len())? == expected)?;
+                        }
+                        Ok(Some(held))
+                    }
+                    2 if primary.is_some() => Ok(primary),
+                    _ => Err(Error::Field),
+                };
+                let primary = read_slot(None)?;
+                Self::State {
+                    player: OnlineId(id),
+                    primary,
+                    secondary: read_slot(primary)?,
+                }
+            }
+        };
+        check(r.0.is_empty())?;
+        Ok(result)
     }
 }
 
@@ -273,6 +320,7 @@ fn visuals<'a>(r: &mut Reader<'a>, owner: Actor) -> Result<Packet<'a>, Error> {
 /// Rejects other states, counts or flags and mismatched inventory owners.
 fn transfer<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error> {
     let action = ActionId(byte(r)?);
+    check(action.0 != 0)?;
     let state = byte(r)?;
     let owner = actor(r, source)?;
     check(r.int()? == 1)?;
@@ -341,6 +389,37 @@ fn additions<'a>(r: &mut Reader<'a>) -> Result<Packet<'a>, Error> {
 
 /// Checks the verified ordered argument list for one timed action.
 impl Unequip {
+    /// Decodes the short unequip preceding a drop or placement by `player`.
+    ///
+    /// A valid client `body` only requests removal from equipment. Require
+    /// current ownership and a held instance before scheduling the action.
+    /// No item transfer or destination is authorized by the reason string.
+    ///
+    /// # Errors
+    ///
+    /// Rejects mismatched actors, invalid references, unsupported initial
+    /// times or reasons, malformed fields, truncation and extra bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::{Error, Unequip}};
+    /// fn release_before_transfer(body: &[u8], actor: OnlineId) -> Result<Unequip, Error> {
+    ///     Unequip::decode_transfer(body, actor)
+    /// }
+    /// ```
+    pub fn decode_transfer(body: &[u8], player: OnlineId) -> Result<Self, Error> {
+        if !matches!(body.len(), 100 | 101) {
+            return Err(Error::Length);
+        }
+        let (action, item, mut r) = item_action(body, player, "ISUnequipAction", 4)?;
+        argument(&mut r, "maxTimeInit", 2)?;
+        check(take(&mut r.0)? == 1.0_f64.to_be_bytes())?;
+        argument(&mut r, "reason", 1)?;
+        check(matches!(r.text()?, "drop" | "place") && r.0.is_empty())?;
+        Ok(Self { action, item })
+    }
+
     /// Decodes a complete client `body` for the authenticated `player`.
     ///
     /// The envelope and inventory both identify local slot zero. The nested
@@ -368,26 +447,115 @@ impl Unequip {
         if body.len() != 94 {
             return Err(Error::Length);
         }
-        let [0x86, 0, 122, id, 1, 0, 0, args @ ..] = body else {
-            return Err(Error::Message);
-        };
-        check(*id != 0 && (0..1024).contains(&player.0))?;
-        let mut r = Reader(args);
-        check(r.text()? == "ISUnequipAction" && r.text()?.is_empty() && r.int()? == 4)?;
-        argument(&mut r, "character", 8)?;
-        check(short(&mut r)? == player.0 && byte(&mut r)? == 0)?;
-        argument(&mut r, "item", 6)?;
-        check(container(&mut r, Source::Client)? == Container::Inventory(Actor::Primary))?;
-        let item = item_id(&mut r)?;
+        let (action, item, mut r) = item_action(body, player, "ISUnequipAction", 4)?;
         argument(&mut r, "maxTimeInit", 2)?;
         check(take(&mut r.0)? == 50.0_f64.to_be_bytes())?;
         argument(&mut r, "reason", 27)?;
         check(r.0.is_empty())?;
-        Ok(Self {
-            action: ActionId(*id),
-            item,
-        })
+        Ok(Self { action, item })
     }
+}
+
+/// Validates the captured wear request without interpreting a script.
+impl Wear {
+    /// Decodes a complete ID 122 `body` for the authenticated `player`.
+    ///
+    /// The caller must still check [crate::character::Inventory::can_wear].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid framing, unnamed or extra arguments, the wrong sender,
+    /// an unsupported action or container, and an empty item reference.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::{ActionId, ItemId, Wear}};
+    /// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+    ///     "/tests/fixtures/equipment/wear.bin"));
+    /// let request = Wear::decode(body, OnlineId(4))?;
+    /// assert_eq!(request.action, ActionId(9));
+    /// assert_eq!(request.item, ItemId(700));
+    /// # Ok::<(), protocol::equipment::Error>(())
+    /// ```
+    pub fn decode(body: &[u8], player: OnlineId) -> Result<Self, Error> {
+        if body.len() != 60 {
+            return Err(Error::Length);
+        }
+        let (action, item, r) = item_action(body, player, "ISWearClothing", 2)?;
+        check(r.0.is_empty())?;
+        Ok(Self { action, item })
+    }
+}
+
+/// Resolves only the observed hand argument combinations.
+impl Equip {
+    /// Decodes a complete ID 122 `body` for the authenticated `player`.
+    ///
+    /// Check the item's ownership and eligibility before starting any action.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid framing, actor, references, keys, tags, hand flags
+    /// or values outside the captured initial time and null activation option.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::{Equip, Hand}};
+    /// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+    ///     "/tests/fixtures/equipment/hand-both.bin"));
+    /// let request = Equip::decode(body, OnlineId(4))?;
+    /// assert_eq!(request.hand, Hand::Both);
+    /// # Ok::<(), protocol::equipment::Error>(())
+    /// ```
+    pub fn decode(body: &[u8], player: OnlineId) -> Result<Self, Error> {
+        if body.len() != 129 {
+            return Err(Error::Length);
+        }
+        let (action, item, mut r) = item_action(body, player, "ISEquipWeaponAction", 6)?;
+        argument(&mut r, "maxTimeInit", 2)?;
+        check(take(&mut r.0)? == 50.0_f64.to_be_bytes())?;
+        argument(&mut r, "primary", 5)?;
+        let primary = flag(&mut r)?;
+        argument(&mut r, "twoHands", 5)?;
+        let hand = match (primary, flag(&mut r)?) {
+            (true, false) => Hand::Primary,
+            (false, false) => Hand::Secondary,
+            (false, true) => Hand::Both,
+            (true, true) => return Err(Error::Unsupported),
+        };
+        argument(&mut r, "alwaysTurnOn", 27)?;
+        check(r.0.is_empty())?;
+        Ok(Self { action, item, hand })
+    }
+}
+
+/// Reads the shared character and item arguments of an equipment request.
+///
+/// Validates `body` against `player`, action `kind` and total argument `count`.
+/// Returns the reference, item ID and a reader over the remaining arguments.
+///
+/// # Errors
+///
+/// Rejects invalid framing, identity, primary slot or argument layout.
+fn item_action<'a>(
+    body: &'a [u8],
+    player: OnlineId,
+    kind: &str,
+    count: i32,
+) -> Result<(ActionId, ItemId, Reader<'a>), Error> {
+    let [0x86, 0, 122, id, 1, 0, 0, args @ ..] = body else {
+        return Err(Error::Message);
+    };
+    check(*id != 0 && (0..1024).contains(&player.0))?;
+    let mut r = Reader(args);
+    check(r.text()? == kind && r.text()?.is_empty() && r.int()? == count)?;
+    argument(&mut r, "character", 8)?;
+    check(short(&mut r)? == player.0 && byte(&mut r)? == 0)?;
+    argument(&mut r, "item", 6)?;
+    check(container(&mut r, Source::Client)? == Container::Inventory(Actor::Primary))?;
+    Ok((ActionId(*id), item_id(&mut r)?, r))
 }
 
 /// Consumes one expected string `key` and value `tag` from the action reader `r`.
@@ -432,11 +600,25 @@ impl<'a> Packet<'a> {
                 let owner = actor(&mut r, source)?;
                 visuals(&mut r, owner)?
             }
-            (19, _) => equip(&mut r, source)?,
+            (19, _) => {
+                return match Hands::decode(body, source)? {
+                    Hands::Report {
+                        assigned,
+                        primary,
+                        secondary: None,
+                    } => Ok(Self::EquipRequest { assigned, primary }),
+                    Hands::State {
+                        player,
+                        primary,
+                        secondary: None,
+                    } => Ok(Self::Equip { player, primary }),
+                    _ => Err(Error::Unsupported),
+                };
+            }
             (120, _) => transfer(&mut r, source)?,
             (121, Source::Client) => {
                 let action = ActionId(byte(&mut r)?);
-                check(byte(&mut r)? == 0 && short(&mut r)? == 0)?;
+                check(action.0 != 0 && byte(&mut r)? == 0 && short(&mut r)? == 0)?;
                 Self::Cancel(action)
             }
             (122, _) => tables::timed(&mut r, source)?,

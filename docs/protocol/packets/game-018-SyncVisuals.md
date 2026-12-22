@@ -34,6 +34,53 @@ i32 instance ID and f32 blood level. Five layers without the weapon take
 seven and eight layers. Ruzoid bounds this list at 32 layers and requires
 the entire declared region sequence before reading a weapon.
 
-**UNVERIFIED** — extra patch records and non-clothing layers.
+`SyncVisualsPacket.parse` applies layers **by position**, with no garment
+instance ID per layer. Its final condition belongs to the corresponding
+clothing, while the optional weapon has a separate identity. The stock
+server relays the update to other players and the receiving client
+refreshes its model on the next frame. The ordered channel shared with
+[SyncClothing](game-017-SyncClothing.md) matters when the clothing list
+changes. A valid layer count does not prove ownership or authorize a
+client-supplied repair. Ruzoid does not import those fields into a save.
+
+T630 and T850 supply four layers (927 bytes) after removal. T747 and
+T946 restore five layers (1157 bytes) after wearing a garment. Each
+follows ID 17 and precedes [Done](game-122-NetTimedAction.md).
+The client rejects a count different from its current list.
+
+In T2372 a sixth item is a schoolbag. T2374 has 1375 bytes. The last
+layer retains the region data and empty patch count but has a false
+clothing flag and omits the final 12 bytes for levels and condition.
+This 218-byte form is outside the fixed clothing-layer codec.
+
+## Server generation for pristine inventory
+
+`IsoPlayer.getItemVisuals` uses the ordered worn list for the local
+player. A remote player uses the sequence previously supplied through
+[SyncClothing](game-017-SyncClothing.md). `WornItems.setItem` inserts
+each item by the human body location order in `BodyLocations`.
+Ruzoid follows the same order for public layers in both messages,
+independently of the current inventory indices.
+
+`SyncVisualsPacket.write` emits zeroes for all 216 bytes of clean
+regions and for the patch count. The following clothing marker is
+one for a garment and zero for the schoolbag. A garment adds two
+zero f32 levels and a big-endian i32 condition. `Item` initializes
+condition to the definition's maximum, which defaults to 10.
+Of the 43 supported starter definitions in Build 42.23.0's generated
+item scripts, only `Shoes_TrainerTINT`, `Shoes_Strapped` and
+`Shoes_Random` override that maximum, all to 24.
+The schoolbag is an InventoryContainer and omits the condition block.
+
+No supported hand item is a HandWeapon. The final flag is zero even
+when holding a garment or schoolbag. With an empty worn list the entire
+server message is seven bytes including the game header, OnlineID,
+zero layer count and zero weapon marker. No client condition data
+is applied. **UNVERIFIED** — empty-list delivery and generated layer
+order after transfers on stock clients.
+
+[Synthetic generation checks](../../../crates/protocol/tests/hand_state.rs)
+
+**UNVERIFIED** — extra patch records and other non-clothing layer types.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

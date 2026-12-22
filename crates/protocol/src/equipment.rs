@@ -24,6 +24,10 @@ use crate::{connected::OnlineId, create::Reader, login};
 
 mod decode;
 mod encode;
+/// Shared item framing for server additions to carried bags.
+pub(crate) use encode::sized_item;
+/// Source-derived server projections for empty slots and pristine layers.
+pub(crate) use encode::{empty_clothing, pristine_visuals};
 
 /// Maximum size of a reassembled equipment message accepted by this codec.
 const LIMIT: usize = 16 * 1024;
@@ -104,6 +108,80 @@ pub struct Unequip {
     pub action: ActionId,
     /// Instance in the requesting character's primary inventory.
     pub item: ItemId,
+}
+
+/// One verified primary-player `ISWearClothing` request. See [Self::decode].
+///
+/// The server resolves the item and its body location before deciding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Wear {
+    /// Nonzero reference for cancellation and both timed replies.
+    pub action: ActionId,
+    /// Instance in the requesting character's primary inventory.
+    pub item: ItemId,
+}
+
+/// Requested hand occupancy in a timed action. See [Equip::decode].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hand {
+    /// Equip the primary slot.
+    Primary,
+    /// Equip the secondary slot.
+    Secondary,
+    /// Use a single item in both slots.
+    Both,
+}
+
+/// One verified `ISEquipWeaponAction` request. See [Self::decode].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Equip {
+    /// Nonzero reference for cancellation and both timed replies.
+    pub action: ActionId,
+    /// Instance in the requesting character's primary inventory.
+    pub item: ItemId,
+    /// Intended occupancy, subject to server-side item restrictions.
+    pub hand: Hand,
+}
+
+/// Both directions of ID 19 including repeated hand-item visuals.
+///
+/// Identical primary and secondary values represent one shared item.
+/// An item with a saved visual carries a matching second copy on the wire.
+/// A report alone never grants ownership of either item.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::equipment::{Hands, ItemId, Source};
+/// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+///     "/tests/fixtures/equipment/hands-shared-report.bin"));
+/// let report = Hands::decode(body, Source::Client)?;
+/// assert!(matches!(report, Hands::Report {
+///     primary: Some(ItemId(700)), secondary: Some(ItemId(700)), ..
+/// }));
+/// assert_eq!(report.encode()?, body);
+/// # Ok::<(), protocol::equipment::Error>(())
+/// ```
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hands<'a> {
+    /// Client acknowledgment with inventory instance IDs.
+    Report {
+        /// True for local slot zero. An unassigned clear cannot authorize a change.
+        assigned: bool,
+        /// Primary instance, or absent for an empty slot.
+        primary: Option<ItemId>,
+        /// Secondary instance, or absent for an empty slot.
+        secondary: Option<ItemId>,
+    },
+    /// Authoritative hand state with borrowed item data.
+    State {
+        /// Character whose hand state has changed.
+        player: OnlineId,
+        /// Primary item, or absent for an empty slot.
+        primary: Option<Item<'a>>,
+        /// Secondary item, or absent for an empty slot.
+        secondary: Option<Item<'a>>,
+    },
 }
 
 /// Dictionary-backed version-253 item. See the [module example](crate::equipment).
@@ -223,14 +301,14 @@ pub enum Packet<'a> {
         /// Held weapon identity and blood level, if present.
         weapon: Option<(ItemId, f32)>,
     },
-    /// Local hand selection, ID 19.
+    /// Local hand selection, ID 19. Use [Hands] for both slots.
     EquipRequest {
         /// True for slot zero. An unassigned clear must not affect a player.
         assigned: bool,
         /// Requested primary item, or empty hands. Secondary is always empty.
         primary: Option<ItemId>,
     },
-    /// Server hand notification, ID 19.
+    /// Server hand notification, ID 19. Use [Hands] for both slots.
     Equip {
         /// Character whose hands have changed.
         player: OnlineId,
@@ -300,6 +378,32 @@ pub enum Packet<'a> {
         /// Checked field block after the item ID, including mod data.
         fields: &'a [u8],
     },
+}
+
+/// Builds the server rejection of a timed `action` for `player`.
+///
+/// Send this complete ID 122 only to the actor on reliable ordered channel
+/// one. The reference belongs to a timed action, never an item transfer.
+///
+/// # Errors
+///
+/// Rejects a zero reference or an OnlineID outside 0 through 1023.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{connected::OnlineId, equipment::{ActionId, reject_action}};
+/// let rejected = reject_action(ActionId(9), OnlineId(4))?;
+/// assert_eq!(&rejected, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+///     "/tests/fixtures/equipment/rejected.bin")));
+/// # Ok::<(), protocol::equipment::Error>(())
+/// ```
+pub fn reject_action(action: ActionId, player: OnlineId) -> Result<[u8; 7], Error> {
+    if action.0 == 0 || !(0..1024).contains(&player.0) {
+        return Err(Error::Field);
+    }
+    let [hi, lo] = player.0.to_be_bytes();
+    Ok([0x86, 0, 122, action.0, 0, hi, lo])
 }
 
 /// Builds an observer notification that both hands of `id` are empty.

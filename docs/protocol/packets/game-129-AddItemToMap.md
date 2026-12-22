@@ -12,6 +12,8 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | M | Server | 10 | 86–233 | 9 | RO-1 | 2339 | 10683 |
 | N | Server | 4 | 91–125 | 2 | RO-1 | 39874 | 40012 |
+| T | Server | 113 | 84–509 | 39 | RO-1 | 640 | 6802 |
+| U | Server | 13 | 84–169 | 10 | RO-1 | 2735 | 3980 |
 
 Reference: `PacketTypes.PacketType.AddItemToMap` and `AddItemToMapPacket`. Observed sizes are samples, not protocol limits.
 
@@ -74,11 +76,27 @@ outside the current insertion range causes an append. The index is separate
 from the inventory instance ID. Ruzoid emits nonnegative indices, placement
 offsets from 0 to 1 and bounded item records of 8 through 4096 bytes.
 
+`AddItemToMapPacket.parse` enables insertion into the full object list.
+Index zero inserts before any existing terrain and furniture. The world
+item list independently receives an append. If a server reserves the first
+slots for loose items, every recipient must see those insertions in
+order. A [removal](game-132-RemoveItemFromSquare.md) shifts later indices.
+For a fresh replay, rewrite the four-byte index at offset 50 + N (here N
+is the item **byte length**) to the current position. This does not change
+the instance ID, drop age or placement. The packet carries no revision or
+duplicate suppression token.
+
 N39874–39875 and N40010–40012 carry other classes (18 and 0).
 The nine N transactions instead use an object container. These frames
 cannot establish another inventory-to-floor variant.
 
+T640 is a 156-byte class 6 insertion with a 100-byte item at index 1.
+The [pickup](game-120-ItemTransaction.md#floor-to-inventory) at T678–699
+targets that instance and removes the same index.
+T3903 also inserts a loose world object after a [bag removal](game-126-RemoveInventoryItemFromContainer.md).
+The 423-byte envelope carries a 367-byte [child record](game-125-AddInventoryItemToContainer.md#carried-bag).
+
 **UNVERIFIED** — entity-bearing items, extended placement, the two other
-object classes, pickup and persistent world-object reconciliation.
+object classes and persistent world-object reconciliation.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/floor_item.rs)

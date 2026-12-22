@@ -3,10 +3,11 @@
 [Build 42.23.0](../VERSION.md) · [Capture guide](../CAPTURE.md) · [Fixture sources](../../../crates/protocol/tests/fixtures/README.md)
 
 Each page covers one ID across its observed directions and variants.
-The [observation index](#two-player-observations) also lists IDs without fixtures.
+The [observation index](#two-player-observations) preserves the historical runs.
+The [additional layouts](#additional-source-layouts) cover the rest of the registry.
 A passing variant alone does not establish a playable session.
 
-[Game packets](#game-packets) · [RakNet messages](#raknet-messages) · [Framing](#framing) · [Evidence](#evidence-and-units)
+[Game packets](#game-packets) · [Additional source layouts](#additional-source-layouts) · [RakNet messages](#raknet-messages) · [Framing](#framing) · [Evidence](#evidence-and-units)
 
 ## Game packets
 
@@ -66,6 +67,18 @@ Frame numbers refer to the last fragment needed to read the message.
 S used two stock clients against Ruzoid during service verification. It
 adds two trading messages to the initial 115 observations.
 
+T is a separate inventory check on 2026-12-22 using a stock 42.23.0
+client and official dedicated server in no-Steam mode on loopback.
+T607–747 covers [removing a garment](game-122-NetTimedAction.md),
+[dropping and retrieving it](game-120-ItemTransaction.md#floor-to-inventory)
+and putting it back on. The observation counts in M and N remain separate.
+T3759–3903 adds [bag transfers](game-120-ItemTransaction.md#carried-containers).
+U is the follow-up official capture starting on 2026-12-23. U1043 and
+U1078 show [timed rejections](game-122-NetTimedAction.md#server-rejection).
+T and U overlap in time. Their counts cannot be summed as unique traffic.
+See the [inventory packet map](../../INVENTORY.md#inventory-packet-map)
+for the related registry entries and ownership boundaries.
+
 ### Service run on Ruzoid
 
 Both clients acknowledged local entry and received each other's introductions.
@@ -83,12 +96,13 @@ columns. The database integrity check returned `ok`.
 The [timed unequip](game-122-NetTimedAction.md) and
 [floor transfer](game-120-ItemTransaction.md) changes followed S. The
 [server tests](../../../crates/server/tests/unit/udp/replication/items.rs)
-exercise storage, replies, cancellation and reload. Stock client rendering
+exercise storage, replies, cancellation, competing claims and reload.
+Two simulated UDP peers also completed a belt transfer and restart. Stock client rendering
 of these new item changes is **UNVERIFIED**.
 
 ### Implementation boundaries
 
-The 117 rows below are observations. The [coverage catalog](../coverage.toml)
+The 117 rows in the observation table are historical records. The [coverage catalog](../coverage.toml)
 tracks tested IDs. An ID may cover just one direction or one shape of a
 larger exchange. Passing an encoder test alone does not establish that the
 world simulates the corresponding mechanic.
@@ -100,7 +114,7 @@ world simulates the corresponding mechanic.
 | Radio | 292, 293, 295, 297 | Empty and verified proximity routes. Device ownership, broadcasting and audio transport remain separate |
 | Cooperative play and safety | 8, 9, 23, 35, 36, 45, 51, 55, 57 | Consent exchange only. Slot replacement, PvP rules and zombie ownership need simulation |
 | Environment | 39, 118, 180, 183, 192, 216, 223 | Dry ground, validation of object-state requests. No disclosure of map markers or acceptance of client teleport commands |
-| Inventory and actions | 16–19, 120–122, 125, 126, 129, 149, 261, 266 | Server-owned garments, timed removal and inventory-to-floor placement. Trading has request and close codecs only |
+| Inventory and actions | 16–19, 120–122, 125, 126, 129, 132, 134, 149, 261, 266 | Server-owned clothing, hand selection, layered appearance, drop, pickup and carried schoolbag moves. Corpse requests and trading have codecs only |
 | Vitals | 27, 28, 167–172 | Server snapshots. A client cannot grant itself experience, health or traits |
 | Objects, vehicles and events | 21, 24, 68, 75, 76, 89, 94, 109, 110, 113, 132, 137, 195, 201, 205, 211, 214, 287 | Selected wire forms. No arbitrary commands, object creation, combat damage or remote medical data |
 
@@ -113,10 +127,10 @@ and [server policies](../../SERVER.md#player-services).
 | 0 | [Checksum](game-000-Checksum.md) | Both directions | M, N |
 | 8 | [ConnectCoop](game-008-ConnectCoop.md) | Client → server | M |
 | 9 | [ConnectedCoop](game-009-ConnectedCoop.md) | Server → client | M |
-| 16 | [HumanVisual](game-016-HumanVisual.md) | Both directions | M, N |
-| 17 | [SyncClothing](game-017-SyncClothing.md) | Both directions | M, N |
-| 18 | [SyncVisuals](game-018-SyncVisuals.md) | Both directions | M, N |
-| 19 | [Equip](game-019-Equip.md) | Both directions | M, N |
+| 16 | [HumanVisual](game-016-HumanVisual.md) | Both directions | M, N, U |
+| 17 | [SyncClothing](game-017-SyncClothing.md) | Both directions | M, N, T, U |
+| 18 | [SyncVisuals](game-018-SyncVisuals.md) | Both directions | M, N, T, U |
+| 19 | [Equip](game-019-Equip.md) | Both directions | M, N, T, U |
 | 21 | [HaloText](game-021-HaloText.md) | Server → client | N |
 | 22 | [PlayerDeath](game-022-PlayerDeath.md) | Server → client | M |
 | 23 | [ChangeSafety](game-023-ChangeSafety.md) | Both directions | N |
@@ -158,13 +172,13 @@ and [server policies](../../SERVER.md#player-services).
 | 113 | [ReceiveCommand](game-113-ReceiveCommand.md) | Client → server | N |
 | 114 | [ReloadOptions](game-114-ReloadOptions.md) | Server → client | N |
 | 118 | [WorldMapPlayerPosition](game-118-WorldMapPlayerPosition.md) | Both directions | N |
-| 120 | [ItemTransaction](game-120-ItemTransaction.md) | Both directions | M, N |
-| 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R |
-| 122 | [NetTimedAction](game-122-NetTimedAction.md) | Both directions | L, M, N, R |
-| 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) | Server → client | M, N |
-| 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) | Server → client | M, N |
-| 129 | [AddItemToMap](game-129-AddItemToMap.md) | Server → client | M, N |
-| 132 | [RemoveItemFromSquare](game-132-RemoveItemFromSquare.md) | Server → client | N |
+| 120 | [ItemTransaction](game-120-ItemTransaction.md) | Both directions | M, N, T, U |
+| 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R, S, T, U |
+| 122 | [NetTimedAction](game-122-NetTimedAction.md) | Both directions | L, M, N, R, S, T, U |
+| 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) | Server → client | M, N, T, U |
+| 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) | Server → client | M, N, T, U |
+| 129 | [AddItemToMap](game-129-AddItemToMap.md) | Server → client | M, N, T, U |
+| 132 | [RemoveItemFromSquare](game-132-RemoveItemFromSquare.md) | Server → client | N, T |
 | 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) | Client → server | N |
 | 136 | [ItemStats](game-136-ItemStats.md) | Server → client | M, N |
 | 137 | [AddBrokenGlass](game-137-AddBrokenGlass.md) | Both directions | M, N |
@@ -201,7 +215,7 @@ and [server policies](../../SERVER.md#player-services).
 | 211 | [UpdateOverlaySprite](game-211-UpdateOverlaySprite.md) | Server → client | M |
 | 214 | [SyncCustomLightSettings](game-214-SyncCustomLightSettings.md) | Server → client | N |
 | 215 | [ChunkObjectStateResponse](game-215-ChunkObjectStateResponse.md) | Server → client | M, N |
-| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R |
+| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U |
 | 220 | [AddItemInInventory](game-220-AddItemInInventory.md) | Server → client | N |
 | 222 | [Cheats](game-222-Cheats.md) | Both directions | N |
 | 223 | [Teleport](game-223-Teleport.md) | Server → client | N |
@@ -227,6 +241,181 @@ and [server policies](../../SERVER.md#player-services).
 | 301 | [GameEntity](game-301-GameEntity.md) | Server → client | M |
 | 304 | [PlayerRole](game-304-PlayerRole.md) | Server → client | M, N |
 | 305 | [DebugRemoveItem](game-305-DebugRemoveItem.md) | Client → server | N |
+
+## Additional source layouts
+
+The following IDs are outside the earlier capture tables. Directions come
+from the Build 42.23.0 dispatchers, including loading and direct handlers.
+See the [registry](../REGISTRY.md) for all 306 entries and evidence tiers.
+The [reference reader](../../../crates/protocol/src/reference.rs) is for
+offline work. Each linked page gives the accepted form and its limits.
+A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
+
+| ID | Name | Direction or parent |
+| ---: | --- | --- |
+| 10 | [GoogleAuthKey](game-010-GoogleAuthKey.md) | Both |
+| 11 | [GoogleAuth](game-011-GoogleAuth.md) | Client to server |
+| 12 | [GoogleAuthRequest](game-012-GoogleAuthRequest.md) | Server to loading client |
+| 14 | [PlayerUpdateUnreliable](game-014-PlayerUpdateUnreliable.md) | Both |
+| 20 | [AddXPMultiplier](game-020-AddXPMultiplier.md) | Server to client |
+| 25 | [GameCharacterAttachedItem](game-025-GameCharacterAttachedItem.md) | Both |
+| 26 | [VariableSync](game-026-VariableSync.md) | Both |
+| 29 | [ForageItemFound](game-029-ForageItemFound.md) | Client to server |
+| 30 | [ForageRequestZone](game-030-ForageRequestZone.md) | Client to server |
+| 31 | [ForagePool](game-031-ForagePool.md) | Server to client |
+| 32 | [ForageSpot](game-032-ForageSpot.md) | Client to server |
+| 33 | [PlayerDropHeldItems](game-033-PlayerDropHeldItems.md) | Client to server |
+| 34 | [ClothingWetness](game-034-ClothingWetness.md) | Server to client |
+| 37 | [RejectMedicalCheck](game-037-RejectMedicalCheck.md) | Client to server |
+| 38 | [HiddenAuthors](game-038-HiddenAuthors.md) | Both |
+| 44 | [ChunkNotReady](game-044-ChunkNotReady.md) | Server to client |
+| 50 | [ZombieDeleteOnClient](game-050-ZombieDeleteOnClient.md) | Server to client |
+| 54 | [SlowFactor](game-054-SlowFactor.md) | Server to client |
+| 58 | [AnimalCommand](game-058-AnimalCommand.md) | Both |
+| 59 | [AnimalOwnership](game-059-AnimalOwnership.md) | Server to client |
+| 60 | [AnimalPacket](game-060-AnimalPacket.md) | Both |
+| 63 | [AnimalEvent](game-063-AnimalEvent.md) | Both |
+| 64 | [AnimalDeath](game-064-AnimalDeath.md) | Server to client |
+| 65 | [AnimalTracks](game-065-AnimalTracks.md) | Both |
+| 66 | [AddTrack](game-066-AddTrack.md) | Server to client |
+| 71 | [VehiclePhysicsReliable](game-071-VehiclePhysicsReliable.md) | Both |
+| 72 | [VehiclePhysicsUnreliable](game-072-VehiclePhysicsUnreliable.md) | Both |
+| 73 | [VehicleTowingAttach](game-073-VehicleTowingAttach.md) | Server to client |
+| 74 | [VehicleTowingDetach](game-074-VehicleTowingDetach.md) | Server to client |
+| 77 | [VehicleCollide](game-077-VehicleCollide.md) | Client to server |
+| 78 | [VehiclePassengerPosition](game-078-VehiclePassengerPosition.md) | Both |
+| 79 | [VehiclePassengerRequest](game-079-VehiclePassengerRequest.md) | Client to server |
+| 80 | [VehiclePassengerResponse](game-080-VehiclePassengerResponse.md) | Server to client |
+| 81 | [VehicleEnter](game-081-VehicleEnter.md) | Both |
+| 82 | [VehicleExit](game-082-VehicleExit.md) | Both |
+| 83 | [VehicleSwitchSeat](game-083-VehicleSwitchSeat.md) | Both |
+| 84 | [VehicleSoundAddVehicle](game-084-VehicleSoundAddVehicle.md) | Server to client |
+| 85 | [VehicleSoundRemoveVehicle](game-085-VehicleSoundRemoveVehicle.md) | Server to client |
+| 86 | [VehicleSoundUpdateVehicle](game-086-VehicleSoundUpdateVehicle.md) | Server to client |
+| 88 | [Helicopter](game-088-Helicopter.md) | Server to client |
+| 91 | [Drink](game-091-Drink.md) | Client to server |
+| 92 | [BurnCorpse](game-092-BurnCorpse.md) | Client to server |
+| 93 | [SneezeCough](game-093-SneezeCough.md) | Server to client |
+| 95 | [RemoveBlood](game-095-RemoveBlood.md) | Both |
+| 96 | [WakeUpPlayer](game-096-WakeUpPlayer.md) | Both |
+| 98 | [ReadAnnotedMap](game-098-ReadAnnotedMap.md) | Client to server |
+| 99 | [ZombieHelmetFalling](game-099-ZombieHelmetFalling.md) | Server to client |
+| 101 | [SetMultiplier](game-101-SetMultiplier.md) | Server to client |
+| 103 | [StartPause](game-103-StartPause.md) | Server to client |
+| 104 | [StopPause](game-104-StopPause.md) | Server to client |
+| 108 | [ServerQuit](game-108-ServerQuit.md) | Server to client |
+| 111 | [MetaGrid](game-111-MetaGrid.md) | Server to client |
+| 112 | [WorldMessage](game-112-WorldMessage.md) | Client to server |
+| 115 | [Kicked](game-115-Kicked.md) | Server to client |
+| 116 | [Ping](game-116-Ping.md) | Both |
+| 119 | [WorldMap](game-119-WorldMap.md) | Both |
+| 123 | [BuildAction](game-123-BuildAction.md) | Both |
+| 124 | [FishingAction](game-124-FishingAction.md) | Both |
+| 127 | [ReplaceInventoryItemInContainer](game-127-ReplaceInventoryItemInContainer.md) | Server to client |
+| 128 | [SyncItemDelete](game-128-SyncItemDelete.md) | Server to client |
+| 130 | [AddObjectToMap](game-130-AddObjectToMap.md) | Both |
+| 131 | [AddCorpseToMap](game-131-AddCorpseToMap.md) | Server to client |
+| 133 | [RemoveCorpseFromMap](game-133-RemoveCorpseFromMap.md) | Both |
+| 135 | [RemoveContestedItemsFromInventory](game-135-RemoveContestedItemsFromInventory.md) | Server to client |
+| 138 | [AddExplosiveTrap](game-138-AddExplosiveTrap.md) | Server to client |
+| 139 | [SledgehammerDestroy](game-139-SledgehammerDestroy.md) | Both |
+| 140 | [SyncPlayerAlarmClock](game-140-SyncPlayerAlarmClock.md) | Both |
+| 141 | [SyncWorldAlarmClock](game-141-SyncWorldAlarmClock.md) | Both |
+| 142 | [SyncExtendedPlacement](game-142-SyncExtendedPlacement.md) | Both |
+| 143 | [SyncItemActivated](game-143-SyncItemActivated.md) | Both |
+| 145 | [ReceiveModData](game-145-ReceiveModData.md) | Both |
+| 146 | [ReceiveContainerModData](game-146-ReceiveContainerModData.md) | Both |
+| 147 | [GlobalModData](game-147-GlobalModData.md) | Both |
+| 148 | [GlobalModDataRequest](game-148-GlobalModDataRequest.md) | Client to server |
+| 150 | [SyncItemModData](game-150-SyncItemModData.md) | Server to client |
+| 151 | [SyncHandWeaponFields](game-151-SyncHandWeaponFields.md) | Server to client |
+| 153 | [PlayerHitSquare](game-153-PlayerHitSquare.md) | Nested in 152 |
+| 154 | [PlayerHitObject](game-154-PlayerHitObject.md) | Nested in 152 |
+| 155 | [PlayerHitVehicle](game-155-PlayerHitVehicle.md) | Nested in 152 |
+| 156 | [PlayerHitZombie](game-156-PlayerHitZombie.md) | Nested in 152 |
+| 157 | [PlayerHitPlayer](game-157-PlayerHitPlayer.md) | Nested in 152 |
+| 158 | [PlayerHitAnimal](game-158-PlayerHitAnimal.md) | Nested in 152 |
+| 160 | [AnimalHitPlayer](game-160-AnimalHitPlayer.md) | Server to client |
+| 161 | [AnimalHitAnimal](game-161-AnimalHitAnimal.md) | Server to client |
+| 162 | [AnimalHitThumpable](game-162-AnimalHitThumpable.md) | Server to client |
+| 164 | [VehicleHitZombie](game-164-VehicleHitZombie.md) | Both |
+| 165 | [VehicleHitPlayer](game-165-VehicleHitPlayer.md) | Both |
+| 166 | [VehicleHitAnimal](game-166-VehicleHitAnimal.md) | Client to server |
+| 174 | [PlayerEmptyShot](game-174-PlayerEmptyShot.md) | Both |
+| 175 | [PlayerSteppedOnGlass](game-175-PlayerSteppedOnGlass.md) | Client to server |
+| 176 | [HitStatistic](game-176-HitStatistic.md) | Server to client |
+| 178 | [RangedWeaponSound](game-178-RangedWeaponSound.md) | Both |
+| 179 | [LoopedRangedWeaponSound](game-179-LoopedRangedWeaponSound.md) | Both |
+| 181 | [AddAmbient](game-181-AddAmbient.md) | Server to client |
+| 182 | [ZombieSound](game-182-ZombieSound.md) | Server to client |
+| 185 | [PlaySoundEveryPlayer](game-185-PlaySoundEveryPlayer.md) | Server to client |
+| 189 | [StartRain](game-189-StartRain.md) | Server to client |
+| 190 | [StopRain](game-190-StopRain.md) | Server to client |
+| 196 | [SyncThumpable](game-196-SyncThumpable.md) | Both |
+| 203 | [StartFire](game-203-StartFire.md) | Server to client |
+| 204 | [StopFire](game-204-StopFire.md) | Both |
+| 206 | [SendCustomColor](game-206-SendCustomColor.md) | Server to client |
+| 207 | [SyncCompost](game-207-SyncCompost.md) | Both |
+| 212 | [AddAlarm](game-212-AddAlarm.md) | Server to client |
+| 213 | [ChangeTextColor](game-213-ChangeTextColor.md) | Both |
+| 217 | [StartFishSplash](game-217-StartFishSplash.md) | Both |
+| 219 | [ToxicBuilding](game-219-ToxicBuilding.md) | Server to client |
+| 221 | [PlayerInventory](game-221-PlayerInventory.md) | Both |
+| 224 | [InventoryRequestItem](game-224-InventoryRequestItem.md) | Client to server |
+| 225 | [InventoryRemoveItem](game-225-InventoryRemoveItem.md) | Client to server |
+| 226 | [InventoryUpdateItem](game-226-InventoryUpdateItem.md) | Client to server |
+| 227 | [ChangePlayerStats](game-227-ChangePlayerStats.md) | Both |
+| 228 | [NetworkUsers](game-228-NetworkUsers.md) | Server to client |
+| 230 | [RequestNetworkUsers](game-230-RequestNetworkUsers.md) | Client to server |
+| 231 | [NetworkUserAction](game-231-NetworkUserAction.md) | Client to server |
+| 232 | [BanUnbanUserAction](game-232-BanUnbanUserAction.md) | Client to server |
+| 233 | [TeleportUserAction](game-233-TeleportUserAction.md) | Client to server |
+| 234 | [TeleportToHimUserAction](game-234-TeleportToHimUserAction.md) | Client to server |
+| 235 | [Roles](game-235-Roles.md) | Server to client |
+| 236 | [RequestRoles](game-236-RequestRoles.md) | Client to server |
+| 237 | [RolesEdit](game-237-RolesEdit.md) | Client to server |
+| 238 | [RequestUserLog](game-238-RequestUserLog.md) | Both |
+| 239 | [AddUserlog](game-239-AddUserlog.md) | Client to server |
+| 240 | [RemoveUserlog](game-240-RemoveUserlog.md) | Client to server |
+| 241 | [AddWarningPoint](game-241-AddWarningPoint.md) | Client to server |
+| 242 | [ConstructedZone](game-242-ConstructedZone.md) | Both |
+| 243 | [RegisterZone](game-243-RegisterZone.md) | Both |
+| 244 | [SyncZone](game-244-SyncZone.md) | Both |
+| 247 | [FactionRemoveMember](game-247-FactionRemoveMember.md) | Client to server |
+| 248 | [FactionChangeOwner](game-248-FactionChangeOwner.md) | Client to server |
+| 250 | [FactionChangeTitle](game-250-FactionChangeTitle.md) | Both |
+| 251 | [FactionDisband](game-251-FactionDisband.md) | Both |
+| 254 | [FactionStats](game-254-FactionStats.md) | Both |
+| 256 | [ViewedTicket](game-256-ViewedTicket.md) | Client to server |
+| 258 | [RemoveTicket](game-258-RemoveTicket.md) | Client to server |
+| 259 | [ViewBannedIPs](game-259-ViewBannedIPs.md) | Both |
+| 260 | [ViewBannedSteamIDs](game-260-ViewBannedSteamIDs.md) | Both |
+| 262 | [AcceptTrading](game-262-AcceptTrading.md) | Both |
+| 263 | [RejectTrading](game-263-RejectTrading.md) | Both |
+| 264 | [TradingUIAddItem](game-264-TradingUIAddItem.md) | Both |
+| 265 | [TradingUIRemoveItem](game-265-TradingUIRemoveItem.md) | Both |
+| 267 | [WarStateSync](game-267-WarStateSync.md) | Client to server |
+| 268 | [WarSync](game-268-WarSync.md) | Server to client |
+| 271 | [PlayerLeaveChat](game-271-PlayerLeaveChat.md) | Server to client |
+| 276 | [RemoveChatTab](game-276-RemoveChatTab.md) | Server to client |
+| 278 | [PlayerNotFound](game-278-PlayerNotFound.md) | Server to client |
+| 279 | [SafehouseInvite](game-279-SafehouseInvite.md) | Both |
+| 280 | [SafehouseAccept](game-280-SafehouseAccept.md) | Both |
+| 281 | [SafehouseChangeMember](game-281-SafehouseChangeMember.md) | Client to server |
+| 282 | [SafehouseChangeOwner](game-282-SafehouseChangeOwner.md) | Client to server |
+| 283 | [SafehouseChangeRespawn](game-283-SafehouseChangeRespawn.md) | Client to server |
+| 284 | [SafehouseChangeTitle](game-284-SafehouseChangeTitle.md) | Client to server |
+| 285 | [SafehouseRelease](game-285-SafehouseRelease.md) | Both |
+| 286 | [SafehouseClaim](game-286-SafehouseClaim.md) | Client to server |
+| 288 | [SafehouseSync](game-288-SafehouseSync.md) | Server to client |
+| 289 | [PopmanDebugCommand](game-289-PopmanDebugCommand.md) | Both |
+| 290 | [ServerDebugInfo](game-290-ServerDebugInfo.md) | Both |
+| 291 | [ServerLOS](game-291-ServerLOS.md) | Both |
+| 296 | [RadioPostSilenceEvent](game-296-RadioPostSilenceEvent.md) | Server to client |
+| 299 | [DebugStory](game-299-DebugStory.md) | Client to server |
+| 300 | [SendItemListNet](game-300-SendItemListNet.md) | Both |
+| 302 | [SyncEntityResource](game-302-SyncEntityResource.md) | Server to client |
+| 303 | [ExtraInfo](game-303-ExtraInfo.md) | Server to client |
 
 ## RakNet messages
 
@@ -257,6 +446,9 @@ The offline marker `M` is exactly `00 ff ff 00 fe fe fe fe fd fd fd fd 12 34 56 
 | `0x18` | [Invalid password](raknet-18-InvalidPassword.md) | Server → client | Reject an incorrect transport password before game login. |
 | `0x19` | [Incompatible protocol](raknet-19-IncompatibleProtocol.md) | Server → client | Reject a probe using an incompatible RakNet protocol version. |
 | `0x1c` | [Unconnected pong](raknet-1c-UnconnectedPong.md) | Server → client | Correlate an offline probe with the responding server. |
+| `0x1f` | [Remote disconnection](raknet-1f-RemoteDisconnection.md) | Native to Java | Read the remote peer index from a local notification. |
+| `0x20` | [Remote connection lost](raknet-20-RemoteConnectionLost.md) | Native to Java | Read the remote peer index from a local notification. |
+| `0x21` | [Remote incoming connection](raknet-21-RemoteNewIncomingConnection.md) | Native to Java | Read the remote peer index from a local notification. |
 | `0x2c` | [Voice request](raknet-2c-VoiceRequest.md) | Client → server | Request a voice channel during connection setup. |
 | `0x2d` | [Voice reply](raknet-2d-VoiceReply.md) | Server → client | Return the server’s voice channel settings to the requesting peer. |
 | `0x2e` | [Voice channel close](raknet-2e-VoiceChannelClose.md) | Client → server | Close the voice channel while keeping the transport connected. |
@@ -277,8 +469,9 @@ experiment](#multi-peer-transport-and-voice) adds `2e`. All 21 have codecs.
 
 **UNVERIFIED** — The Build 42.23.0 Java binding in `RakNetPeerInterface`
 also names `1f 20 21` for remote disconnection, remote connection loss and
-a new remote connection. No wire layout for those three is established
-by these runs. The chart marks them in amber and excludes the observed
+a new remote connection. The [binding prefix](raknet-1f-RemoteDisconnection.md)
+is readable in an offline diagnostic buffer. No wire layout for those three is established
+by these runs. The chart marks them in gray and excludes the observed
 local event `16`. The binding does not enumerate every native message,
 so the total number of RakNet packet types remains unknown.
 

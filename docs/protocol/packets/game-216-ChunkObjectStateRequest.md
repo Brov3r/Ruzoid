@@ -14,6 +14,8 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 | M | Client | 84 | 11–683 | 21 | R | 445 | 11032 |
 | N | Client | 41 | 11–683 | 17 | R | 4128 | 47711 |
 | R | Client | 1 | 683 | 1 | R | 625 | 625 |
+| T | Client | 75 | 11–683 | 15 | R | 401 | 7214 |
+| U | Client | 92 | 11–79 | 12 | R | 552 | 4304 |
 
 Reference: `PacketTypes.PacketType.ChunkObjectStateRequest` and `ChunkObjectStateRequestPacket`. Observed sizes are samples, not protocol limits.
 
@@ -37,6 +39,18 @@ without an object-state store and a deferred read path.
 Ruzoid also uses validated nearby chunk requests to schedule persisted
 [floor insertions](game-129-AddItemToMap.md) once per session. This is
 a local loading policy. It does not implement a general chunk state reply.
+T401 contains 169 pairs. The request names no individual instance,
+insertion index, client inventory or object-list revision. It cannot
+acknowledge a [floor insertion](game-129-AddItemToMap.md) or by itself
+prove that a previous insertion has been discarded.
+
+On 2026-12-23 a stock client rejoined a restarted Ruzoid at the original
+tile. Two persisted floor instances were present in SQLite, but the
+Ground panel was empty. A request may precede world publication.
+Ruzoid therefore also checks up to 13 by 13 nearby chunks when publishing
+the session and checks newly visible strips on accepted chunk crossings.
+These checks and ID 216 use the same per-session placement set and paced
+queue. Neither path treats a repeated request as evidence of unloading.
 
 **UNVERIFIED** — Larger grids, modified object state and unloading then
 revisiting the same dropped instance.

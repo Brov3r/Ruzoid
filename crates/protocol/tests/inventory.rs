@@ -91,6 +91,7 @@ fn remove_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let id = Unequip::decode(action, player)?.item;
     assert_eq!(id, ItemId(700));
     assert!(staged.worn(id));
+    assert!(!staged.can_wear(id));
     let belt = staged.get(id).unwrap();
     assert_eq!(belt.garment().location, "base:belt");
     assert_eq!(belt.garment().kind, "Base.Belt2");
@@ -110,6 +111,7 @@ fn remove_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(reload.items().len(), 5);
     assert_eq!(reload.worn_items().count(), 4);
     assert!(!reload.worn(id));
+    assert!(reload.can_wear(id));
     assert_eq!(reload.get(id).unwrap().record(), &save[239..295]);
     let sync = reload.sync(player)?;
     let Packet::Clothing { actor, items } = Packet::decode(&sync, Source::Server)? else {
@@ -212,6 +214,7 @@ fn transfer_and_corruption() -> Result<(), Error> {
     let id = ItemId(702);
     let item = inventory.take(id)?;
     assert!(inventory.get(id).is_none());
+    assert!(!inventory.can_wear(id));
     assert!(inventory.take(id).is_err());
     assert!(inventory.set_worn(id, true).is_err());
     let mut owner = Inventory::from_character(&inventory.to_character()?, &defs)?;
@@ -232,6 +235,7 @@ fn transfer_and_corruption() -> Result<(), Error> {
     let mut same_slot = record.to_vec();
     same_slot[3..7].copy_from_slice(&800_i32.to_be_bytes());
     owner.insert(Clothing::from_record(&same_slot, &defs)?)?;
+    assert!(!owner.can_wear(ItemId(800)));
     assert!(owner.set_worn(ItemId(800), true).is_err());
     for n in 700..705 {
         assert!(owner.set_worn(ItemId(n), false)?);

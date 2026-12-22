@@ -22,12 +22,17 @@
 use crate::{
     connected::OnlineId,
     create::Reader,
-    equipment::Item,
+    equipment::{Container, Item},
     login::{Error, take},
     world::Writer,
 };
 
 pub mod inspection;
+mod transfer;
+/// Single-item transfers involving carried bags or loose world objects.
+pub use transfer::{
+    BagDeposit, BagRoute, BagTransfer, DepositSource, Pickup, reject_transfer, transfer_rejection,
+};
 
 /// Numeric world sprite identifier used by [Response::Sprite].
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,7 +202,87 @@ pub fn floor_item(
     Ok(w.0)
 }
 
-/// Common square coordinates shared by three object messages.
+/// Updates the insertion `index` in a cached [`floor_item`] envelope.
+///
+/// Use this when a prior item was removed and `body` will be replayed on
+/// a freshly loaded square. The caller verifies the item and its old slot
+/// against the ordered square contents. No item or placement fields change.
+///
+/// # Errors
+///
+/// Leaves `body` untouched on a negative index, invalid envelope prefix,
+/// unsupported object flags or inconsistent record length. Only the framing
+/// of this cached server message is checked.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::objects::reindex_floor;
+/// let mut body = *include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/objects-floor.bin"));
+/// reindex_floor(&mut body, 1)?;
+/// assert_eq!(&body[170..174], &1_i32.to_be_bytes());
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+pub fn reindex_floor(body: &mut [u8], index: i32) -> Result<(), Error> {
+    if index < 0 {
+        return Err(Error::Index);
+    }
+    if !body.starts_with(&[0x86, 0, 129, 1, 6]) {
+        return Err(Error::Message);
+    }
+    let mut fields = Reader(body.get(25..).ok_or(Error::Length)?);
+    let size = usize::try_from(fields.int()?).map_err(|_| Error::Length)?;
+    if !(8..=4096).contains(&size) || body.len() != 56 + size {
+        return Err(Error::Length);
+    }
+    if body.get(37 + size) != Some(&0) || !body.ends_with(&[0, 1]) {
+        return Err(Error::Field);
+    }
+    body.get_mut(50 + size..54 + size)
+        .ok_or(Error::Length)?
+        .copy_from_slice(&index.to_be_bytes());
+    Ok(())
+}
+
+/// Resolves the target of a primary player's container request (game ID 134).
+///
+/// The complete client `body` identifies a dead body by its square and
+/// static moving object index. The caller must validate the live target,
+/// reach and access before generating or sharing any contents.
+///
+/// # Errors
+///
+/// Rejects a wrong envelope, nonzero slot, unsupported container type,
+/// invalid square or index, truncated fields and trailing data.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{equipment::Container, objects::requested_container};
+/// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/equipment/request-body.bin"));
+/// assert!(matches!(requested_container(body)?, Container::Body { index: 1, .. }));
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+pub fn requested_container(body: &[u8]) -> Result<Container, Error> {
+    let mut fields = Reader(
+        body.strip_prefix(&[0x86, 0, 134, 0, 0, 1])
+            .ok_or(Error::Message)?,
+    );
+    let Square { x, y, z } = Square::read(&mut fields)?;
+    let index = i16::from_be_bytes(take(&mut fields.0)?);
+    if index < 0 {
+        return Err(Error::Index);
+    }
+    if !fields.0.is_empty() {
+        return Err(Error::Length);
+    }
+    Ok(Container::Body {
+        square: [x, y, i32::from(z)],
+        index,
+    })
+}
+
+/// Common square coordinates shared by object messages.
 impl Square {
     /// Checks the tile and floor bounds for this world.
     ///

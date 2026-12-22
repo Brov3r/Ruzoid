@@ -4,11 +4,13 @@ use super::{Appearance, OnlineId};
 use crate::{
     character::{Body, Definitions, MAX_SAVE, verified_xp},
     create::{Descriptor, Reader},
-    equipment::{Actor, Garment, Item, ItemId, Packet},
+    equipment::{self, Actor, Garment, Hand, Hands, Item, ItemId, Packet},
     login::{Error, take},
     world::Writer,
 };
 use std::sync::Arc;
+
+mod bags;
 
 /// One immutable, verified starter item shared by saved and staged views.
 struct Record {
@@ -30,6 +32,8 @@ struct Record {
     textures: [i32; 2],
     /// Quantized RGB channels.
     rgb: [u8; 3],
+    /// Validated contents for a wearable container only.
+    bag: Option<Box<bags::Bag>>,
 }
 
 /// One verified clothing instance. See [`Inventory`].
@@ -55,7 +59,16 @@ impl Clothing {
     /// Rejects records over 4096 bytes, invalid identities, mismatched dictionary
     /// entries, unsupported condition or textures and incomplete or trailing fields.
     pub fn from_record(record: &[u8], definitions: &Definitions) -> Result<Self, Error> {
-        if record.len() > 4096 {
+        Self::parse(record, definitions, 0)
+    }
+
+    /// Reads a canonical `record` at `depth` below the root using trusted `definitions`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid garments, mismatched container types and oversized trees.
+    fn parse(record: &[u8], definitions: &Definitions, depth: u8) -> Result<Self, Error> {
+        if record.len() > bags::MAX_RECORD {
             return Err(Error::Length);
         }
         let mut item = Reader(record);
@@ -64,6 +77,13 @@ impl Clothing {
             return Err(Error::Field);
         }
         let id = ItemId(item.int()?);
+        if definitions
+            .clothing
+            .get(bags::KEY)
+            .is_some_and(|entry| entry.0 == registry)
+        {
+            return bags::decode(record, id, definitions, depth);
+        }
         let fields = item.0;
         if id.0 <= 0 || item.bytes(1)? != [0x48] {
             return Err(Error::Field);
@@ -73,7 +93,8 @@ impl Clothing {
         let kind = item.text()?;
         let key = kind.strip_prefix("Base.").ok_or(Error::Field)?;
         let (expected, asset, location) = definitions.clothing.get(key).ok_or(Error::Field)?;
-        if flags & !6 != 9
+        if key == bags::KEY
+            || flags & !6 != 9
             || registry != *expected
             || !item.text()?.is_empty()
             || asset.is_empty()
@@ -118,6 +139,7 @@ impl Clothing {
                 location: location.clone(),
                 textures,
                 rgb,
+                bag: None,
             }),
             equipped: false,
         })
@@ -160,6 +182,46 @@ impl Clothing {
     fn worn_size(&self) -> usize {
         self.record.location.len() + 4
     }
+
+    /// Returns the public rendering order of a supported human body location.
+    ///
+    /// Unknown locations retain their relative order after the stock locations.
+    fn layer_order(&self) -> u8 {
+        match self.record.location.as_str() {
+            "base:belt" => 0,
+            "base:underweartop" => 1,
+            "base:hat" => 2,
+            "base:tanktop" => 3,
+            "base:tshirt" => 4,
+            "base:shortsleeveshirt" => 5,
+            "base:shirt" => 6,
+            "base:necklace" => 7,
+            "base:socks" => 8,
+            "base:shoes" => 9,
+            "base:shortsshort" => 10,
+            "base:shortpants" => 11,
+            "base:pants_skinny" => 12,
+            "base:pants" => 13,
+            "base:skirt" => 14,
+            "base:dress" => 15,
+            "base:longskirt" => 16,
+            "base:longdress" => 17,
+            "base:back" => 18,
+            "base:eyes" => 19,
+            _ => u8::MAX,
+        }
+    }
+
+    /// Returns the pristine garment condition or absence for a container layer.
+    fn pristine_condition(&self) -> Option<i32> {
+        if self.is_bag() {
+            return None;
+        }
+        Some(match self.record.kind.as_str() {
+            "Base.Shoes_TrainerTINT" | "Base.Shoes_Strapped" | "Base.Shoes_Random" => 24,
+            _ => 10,
+        })
+    }
 }
 
 /// Immutable save sections retained across wear changes.
@@ -172,7 +234,7 @@ struct Original {
     body: Body,
 }
 
-/// A server-owned saved inventory and its independently indexed worn items.
+/// A server-owned saved inventory with worn and held item references.
 ///
 /// Cloning stages a bounded list of item handles while sharing the validated
 /// save sections. Serialize changes before committing the new state.
@@ -191,13 +253,26 @@ struct Original {
 ///     assert!(!inventory.worn(id));
 ///     Ok((inventory.to_character()?, inventory.sync(owner)?))
 /// }
+/// fn hold(inventory: &mut Inventory, id: ItemId, owner: OnlineId) -> Result<(), Error> {
+///     use protocol::equipment::Hand;
+///     inventory.equip(id, Hand::Both)?;
+///     assert_eq!(inventory.hand_ids(), [Some(id); 2]);
+///     assert!(inventory.held(id));
+///     let _layers = (inventory.sync_clothing(owner)?, inventory.sync_visuals(owner)?);
+///     let _private = inventory.sync_hands(owner)?;
+///     let _public = inventory.sync_public_hands(owner)?;
+///     inventory.clear_hands(id)?;
+///     Ok(())
+/// }
 /// ```
 #[derive(Clone)]
 pub struct Inventory {
     /// Unchanged player sections shared by prospective mutations.
     original: Arc<Original>,
-    /// Ordered groups, each owning exactly one garment.
+    /// Ordered root groups. A container owns its descendants independently.
     items: Vec<Clothing>,
+    /// Primary and secondary references into the root inventory, stable across reordering.
+    hands: [Option<ItemId>; 2],
 }
 
 /// Server-side ownership checks and persistent wear changes.
@@ -236,19 +311,8 @@ impl Inventory {
             return Err(Error::Field);
         }
         let prefix = reader.consumed(character)?.to_vec();
-        let count = reader.count(32)?;
-        let mut items = Vec::with_capacity(count);
-        for _ in 0..count {
-            if reader.int()? != 1 {
-                return Err(Error::Field);
-            }
-            let size = usize::try_from(reader.int()?).map_err(|_| Error::Length)?;
-            let item = Clothing::from_record(reader.bytes(size)?, definitions)?;
-            if items.iter().any(|other: &Clothing| other.id() == item.id()) {
-                return Err(Error::Field);
-            }
-            items.push(item);
-        }
+        let mut items = bags::groups(&mut reader, definitions, 0)?;
+        bags::validate(items.iter().flat_map(Clothing::ids))?;
         if reader.bytes(1)? != [0] || reader.int()? != 50 {
             return Err(Error::Field);
         }
@@ -256,7 +320,13 @@ impl Inventory {
             .iter()
             .map(|item| item.record.location.as_str())
             .collect();
-        let mut body = verified_xp(reader.0, &descriptor, &locations, definitions)?;
+        let (mut body, indices) = verified_xp(reader.0, &descriptor, &locations, definitions)?;
+        let mut hands = [None; 2];
+        for (hand, index) in hands.iter_mut().zip(indices) {
+            if let Some(index) = index {
+                *hand = Some(items.get(index).ok_or(Error::Index)?.id());
+            }
+        }
         for index in body.worn.drain(..) {
             items.get_mut(index).ok_or(Error::Index)?.equipped = true;
         }
@@ -267,10 +337,11 @@ impl Inventory {
                 body,
             }),
             items,
+            hands,
         })
     }
 
-    /// Borrows every owned garment in inventory order. See [`Inventory`].
+    /// Borrows root items in inventory order, excluding bag contents. See [`Inventory`].
     pub fn items(&self) -> &[Clothing] {
         &self.items
     }
@@ -280,7 +351,17 @@ impl Inventory {
         self.items.iter().filter(|item| item.equipped)
     }
 
-    /// Returns the owned item with `id`, or `None` if absent. See [`Inventory`].
+    /// Orders public layers for ID 17, ID 18 and observer introductions.
+    ///
+    /// The client uses its own body location order to apply condition by
+    /// position. Inventory insertion order can diverge after a transfer.
+    fn layers(&self) -> impl ExactSizeIterator<Item = &Clothing> {
+        let mut layers: Vec<_> = self.worn_items().collect();
+        layers.sort_by_key(|layer| layer.layer_order());
+        layers.into_iter()
+    }
+
+    /// Returns the root item with `id`, or `None` if absent. See [`Inventory`].
     pub fn get(&self, id: ItemId) -> Option<&Clothing> {
         self.items.iter().find(|item| item.id() == id)
     }
@@ -290,13 +371,77 @@ impl Inventory {
         self.get(id).is_some_and(|item| item.equipped)
     }
 
+    /// Returns primary and secondary IDs, with absent entries for empty hands.
+    ///
+    /// A shared item occupies both hands using the same ID. See [Inventory].
+    pub fn hand_ids(&self) -> [Option<ItemId>; 2] {
+        self.hands
+    }
+
+    /// Returns whether either hand references `id`. See [Inventory].
+    pub fn held(&self, id: ItemId) -> bool {
+        self.hands.contains(&Some(id))
+    }
+
+    /// Places the owned item `id` in `hand` and reports whether equipment changed.
+    ///
+    /// Removes the corresponding worn layer. Moving an item or replacing a
+    /// shared item releases both previous references to it. An independent
+    /// item in the other hand remains equipped. Displaced items stay in
+    /// the root inventory. See [Inventory].
+    ///
+    /// # Errors
+    ///
+    /// Leaves the inventory unchanged if `id` is absent from the root inventory.
+    pub fn equip(&mut self, id: ItemId, hand: Hand) -> Result<bool, Error> {
+        let item = self
+            .items
+            .iter_mut()
+            .find(|item| item.id() == id)
+            .ok_or(Error::Index)?;
+        let [primary, secondary] = self.hands;
+        let other = |slot: Option<ItemId>| slot.filter(|&old| old != id && primary != secondary);
+        let next = match hand {
+            Hand::Primary => [Some(id), other(secondary)],
+            Hand::Secondary => [other(primary), Some(id)],
+            Hand::Both => [Some(id); 2],
+        };
+        let changed = self.hands != next;
+        item.equipped = false;
+        self.hands = next;
+        Ok(changed)
+    }
+
+    /// Clears all hands holding `id`, reporting whether any matched. See [Inventory].
+    ///
+    /// Other hand items, worn layers and inventory ownership are preserved.
+    ///
+    /// # Errors
+    ///
+    /// Leaves the inventory unchanged if `id` is absent from the root inventory.
+    pub fn clear_hands(&mut self, id: ItemId) -> Result<bool, Error> {
+        if self.get(id).is_none() {
+            return Err(Error::Index);
+        }
+        Ok(self.release(id))
+    }
+
+    /// Releases an already resolved item `id` and reports whether either hand changed.
+    fn release(&mut self, id: ItemId) -> bool {
+        let old = self.hands;
+        self.hands = old.map(|slot| slot.filter(|&held| held != id));
+        self.hands != old
+    }
+
     /// Computes the complete save length, including group, container and count fields.
     fn size(&self) -> usize {
         let body = &self.original.body;
-        // Two-byte group count, five-byte container trailer and one-byte wear count.
+        // Group count, container trailer, wear count and both pairs of hand indices.
         self.original.prefix.len()
             + 8
+            + 12
             + body.before.len()
+            + body.history.len()
             + body.after.len()
             + self
                 .items
@@ -306,13 +451,43 @@ impl Inventory {
             + self.worn_items().map(Clothing::worn_size).sum::<usize>()
     }
 
+    /// Returns whether `id` can become a new worn layer without displacing another.
+    ///
+    /// An absent, held or already worn item, an occupied slot or a save that
+    /// would exceed the size bound returns false. Use this before policy
+    /// dispatch and [`Self::set_worn`] to apply the validated decision.
+    /// See [`Inventory`].
+    pub fn can_wear(&self, id: ItemId) -> bool {
+        self.get(id)
+            .is_some_and(|item| !item.equipped && self.check_wear(item).is_ok())
+    }
+
+    /// Checks the canonical slot and resulting save size for an unworn `item`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a held item, occupied location or insufficient space for its index.
+    fn check_wear(&self, item: &Clothing) -> Result<(), Error> {
+        if self.held(item.id())
+            || self
+                .worn_items()
+                .any(|other| other.record.location == item.record.location)
+        {
+            return Err(Error::Field);
+        }
+        if self.size() + item.worn_size() > MAX_SAVE {
+            return Err(Error::Length);
+        }
+        Ok(())
+    }
+
     /// Sets the worn state of `id` to `worn` and reports whether it changed.
     ///
     /// Removing a layer leaves its inventory identity intact. See [`Inventory`].
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged on an unknown item, an occupied location
+    /// Leaves the inventory unchanged on an unknown or held item, an occupied location
     /// or an oversized resulting save.
     pub fn set_worn(&mut self, id: ItemId, worn: bool) -> Result<bool, Error> {
         let item = self.get(id).ok_or(Error::Index)?;
@@ -320,15 +495,7 @@ impl Inventory {
             return Ok(false);
         }
         if worn {
-            if self
-                .worn_items()
-                .any(|other| other.record.location == item.record.location)
-            {
-                return Err(Error::Field);
-            }
-            if self.size() + item.worn_size() > MAX_SAVE {
-                return Err(Error::Length);
-            }
+            self.check_wear(item)?;
         }
         self.items
             .iter_mut()
@@ -349,6 +516,7 @@ impl Inventory {
             .iter()
             .position(|item| item.id() == id)
             .ok_or(Error::Index)?;
+        self.release(id);
         let mut item = self.items.remove(index);
         item.equipped = false;
         Ok(item)
@@ -363,10 +531,8 @@ impl Inventory {
     /// Leaves the inventory unchanged on a duplicate ID, more than 32 items
     /// or a resulting save above 32 KiB.
     pub fn insert(&mut self, mut item: Clothing) -> Result<(), Error> {
-        if self.get(item.id()).is_some() {
-            return Err(Error::Field);
-        }
-        if self.items.len() >= 32 || self.size() + 8 + item.record().len() > MAX_SAVE {
+        bags::validate(self.ids().chain(item.ids()))?;
+        if self.size() + 8 + item.record().len() > MAX_SAVE {
             return Err(Error::Length);
         }
         item.equipped = false;
@@ -398,6 +564,19 @@ impl Inventory {
         out.0.push(0);
         out.int(50);
         out.0.extend_from_slice(&self.original.body.before);
+        let mut hands = [-1_i16; 2];
+        for (index, slot) in hands.iter_mut().zip(self.hands) {
+            if let Some(id) = slot {
+                let position = self
+                    .items
+                    .iter()
+                    .position(|item| item.id() == id)
+                    .ok_or(Error::Index)?;
+                *index = i16::try_from(position).map_err(|_| Error::Length)?;
+            }
+            out.int(i32::from(*index));
+        }
+        out.0.extend_from_slice(&self.original.body.history);
         out.0
             .push(u8::try_from(self.worn_items().count()).map_err(|_| Error::Length)?);
         for (index, item) in self.items.iter().enumerate() {
@@ -409,6 +588,9 @@ impl Inventory {
                         .to_be_bytes(),
                 );
             }
+        }
+        for index in hands {
+            out.0.extend(index.to_be_bytes());
         }
         out.0.extend_from_slice(&self.original.body.after);
         if out.0.len() > MAX_SAVE {
@@ -426,7 +608,7 @@ impl Inventory {
         let mut visuals = self.original.visuals.clone();
         let count = i16::try_from(self.worn_items().count()).map_err(|_| Error::Length)?;
         visuals.extend(count.to_be_bytes());
-        for item in self.worn_items() {
+        for item in self.layers() {
             let record = &item.record;
             visuals.extend_from_slice(
                 record
@@ -439,6 +621,86 @@ impl Inventory {
             visuals,
             experience: self.original.body.experience.clone(),
         })
+    }
+
+    /// Resolves `slot` to an owned item or returns absence for an empty hand.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a dangling hand reference without changing the inventory.
+    fn hand_item(&self, slot: Option<ItemId>) -> Result<Option<&Clothing>, Error> {
+        slot.map(|id| self.get(id).ok_or(Error::Index)).transpose()
+    }
+
+    /// Builds server ID 19 for the owner `actor` including bag contents. See [Inventory].
+    ///
+    /// Use [Self::sync_public_hands] for any other connection.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid online ID, missing instance or unencodable equipment.
+    pub fn sync_hands(&self, actor: OnlineId) -> Result<Vec<u8>, Error> {
+        let [primary, secondary] = self.hands;
+        Hands::State {
+            player: actor,
+            primary: self.hand_item(primary)?.map(Clothing::item),
+            secondary: self.hand_item(secondary)?.map(Clothing::item),
+        }
+        .encode()
+        .map_err(|_| Error::Field)
+    }
+
+    /// Builds observer ID 19 for `actor` with emptied bags. See [Inventory].
+    ///
+    /// Preserves the held identity, shared slot and visual without changing
+    /// the owner's items or disclosing the contents of inventory containers.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid hand references, unrepresentable public records and
+    /// invalid online IDs. No private fallback is returned.
+    pub fn sync_public_hands(&self, actor: OnlineId) -> Result<Vec<u8>, Error> {
+        let [first, second] = self.hands;
+        let primary = self.hand_item(first)?.map(Clothing::emptied).transpose()?;
+        let secondary = if first == second {
+            primary.clone()
+        } else {
+            self.hand_item(second)?.map(Clothing::emptied).transpose()?
+        };
+        Hands::State {
+            player: actor,
+            primary: primary.as_ref().map(Clothing::item),
+            secondary: secondary.as_ref().map(Clothing::item),
+        }
+        .encode()
+        .map_err(|_| Error::Field)
+    }
+
+    /// Builds server ID 17 for `actor`, including a zero-count clear. See [Inventory].
+    ///
+    /// Use the same public layer order with [Self::sync_visuals].
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid online ID or unencodable equipment.
+    pub fn sync_clothing(&self, actor: OnlineId) -> Result<Vec<u8>, Error> {
+        if self.worn_items().next().is_none() {
+            return equipment::empty_clothing(actor).map_err(|_| Error::Field);
+        }
+        self.sync(actor)
+    }
+
+    /// Builds ID 18 with the pristine worn layers of `actor`. See [Inventory].
+    ///
+    /// Send after [Self::sync_clothing] on the same ordered channel. Empty
+    /// lists and containers contribute no clothing condition data.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid online ID or unencodable layers.
+    pub fn sync_visuals(&self, actor: OnlineId) -> Result<Vec<u8>, Error> {
+        equipment::pristine_visuals(actor, self.layers().map(Clothing::pristine_condition))
+            .map_err(|_| Error::Field)
     }
 
     /// Builds server ID 17 for `actor` using only owned worn layers. See [`Inventory`].
@@ -454,7 +716,7 @@ impl Inventory {
         }
         Packet::Clothing {
             actor: Actor::Online(actor),
-            items: self.worn_items().map(Clothing::garment).collect(),
+            items: self.layers().map(Clothing::garment).collect(),
         }
         .encode()
         .map_err(|_| Error::Field)

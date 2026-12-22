@@ -14,8 +14,28 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 
 Reference: `PacketTypes.PacketType.RequestItemsForContainer` and `RequestItemsForContainerPacket`. Observed sizes are samples, not protocol limits.
 
-## Interpretation
+## Initial contents of a dead body
 
-Request the contents of a container. A player reference and ContainerID identify the requesting survivor and target. The server can return an [inventory list](game-125-AddInventoryItemToContainer.md). An object container uses tile X, Y, floor, object index and container index.
+N30288 requests the contents of a corpse. The client sends the following
+fields after the envelope, using big-endian integers.
 
-**UNVERIFIED** — Every container type and access validation.
+| Type | Meaning |
+| --- | --- |
+| i16 | Connection-local player slot, zero in this request |
+| u8 | [ContainerID](game-120-ItemTransaction.md) kind 1, dead body |
+| i32, i32, i8 | Tile X and Y and signed floor Z |
+| i16 | Nonnegative index in the square's static moving objects |
+
+`RequestItemsForContainerPacket.processServer` ignores an absent or
+already explored container. Otherwise it marks the container explored,
+fills it and sends [125](game-125-AddInventoryItemToContainer.md) to
+nearby clients. N30289 has the same target and seven item groups.
+`ContainerID.findObject` resolves this index in a different list from
+[132](game-132-RemoveItemFromSquare.md).
+
+The [decoder test](../../../crates/protocol/tests/container_request.rs)
+checks this pair. Ruzoid has no authoritative corpse or loot state.
+Decoding alone grants no access and creates no open or close event.
+
+**UNVERIFIED** — Other target kinds for this request, the relationship
+between opening a UI and sending 134, and a close notification.

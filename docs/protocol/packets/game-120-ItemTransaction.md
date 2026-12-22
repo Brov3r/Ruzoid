@@ -14,6 +14,10 @@ See [capture labels and delivery modes](README.md#two-player-observations).
 | M | Server | 2 | 38 | 1 | RO-1 | 2333 | 2339 |
 | N | Client | 9 | 33 | 1 | RO-1 | 7767 | 31287 |
 | N | Server | 18 | 41 | 1 | RO-1 | 7771 | 31303 |
+| T | Client | 18 | 26–34 | 4 | RO-1 | 633 | 7807 |
+| T | Server | 36 | 28–42 | 5 | RO-1 | 636 | 7813 |
+| U | Client | 2 | 33 | 1 | RO-1 | 1991 | 2047 |
+| U | Server | 4 | 41 | 1 | RO-1 | 1993 | 2055 |
 
 Reference: `PacketTypes.PacketType.ItemTransaction` and `ItemTransactionPacket`. Observed sizes are samples, not protocol limits.
 
@@ -21,14 +25,28 @@ Reference: `PacketTypes.PacketType.ItemTransaction` and `ItemTransactionPacket`.
 
 After the envelope, `ItemTransactionPacket` uses a one-byte transaction
 ID, a one-byte state, a [ConnectionPlayer](game-016-HumanVisual.md) i16,
-an i32 entry count of one and the i32 item instance ID. The source and
-destination follow. Numeric fields use big endian.
+an i32 entry count of one and the i32 item instance ID or the pickup
+sentinel described below. The source and destination follow.
+Numeric fields use big endian.
+
+`Transaction.set` advances the reference modulo 256 while skipping zero.
+The counter is independent of [timed actions](game-122-NetTimedAction.md).
+T607 and T633 both have reference 1. T678 and T731 both have reference 2.
+Ruzoid tracks the last completed reference in each domain per generation.
+The next 1 to 127 steps in the 255-value ring are accepted as forward
+progress. This local replay limit allows skipped requests. Larger gaps
+and reuse following an entire wrap are **UNVERIFIED**. Reliable ordered
+delivery handles retransmission separately.
 
 | ContainerID kind | Fields after the type byte |
 | --- | --- |
-| 1, dead body | i32 X and Y, i8 Z, i16 index. Observed in [additions](game-125-AddInventoryItemToContainer.md) only. |
+| 0, undefined | No fields. Source of a completed pickup. |
+| 1, dead body | i32 X and Y, i8 Z, i16 index. Observed in [contents requests](game-134-RequestItemsForContainer.md) and [additions](game-125-AddInventoryItemToContainer.md). |
+| 2, world object | i32 X and Y, i8 Z, i32 world item instance ID |
 | 4, object container | i32 X and Y, i8 Z, i16 object and container indices |
+| 6, vehicle | i32 X and Y, i8 Z, i16 vehicle ID and i16 part index |
 | 7, player inventory | i16 ConnectionPlayer |
+| 8, carried container | i16 ConnectionPlayer, i32 containing item instance ID |
 | 9, floor | i32 X and Y, i8 Z, u8 additional square count zero |
 
 The client request has state 1 and a zero option byte. Server accept and
@@ -58,7 +76,138 @@ before committing the move. The duration is in milliseconds and can
 depend on item weight, container type and player modifiers. Ten is the
 observed value for this particular transfer.
 
-**UNVERIFIED** — rejection, multiple entries, other container pairs,
-directions, offsets and extra strings.
+## Floor to inventory
+
+T633–640 repeats the M drop sequence with a 20 ms duration. The
+world object at T640 has index 1. This same primary survivor retrieves
+the instance in the following ordered channel 1 exchange.
+
+| Frame | Sender | ID | Bytes | Effect |
+| --- | --- | ---: | ---: | --- |
+| T678 | Client | 120 | 33 | Request a single world item for the primary inventory |
+| T679 | Server | 120 | 41 | Accept, duration 1000 ms |
+| T699 | Server | [132](game-132-RemoveItemFromSquare.md) | 14 | Remove index 1 on the same square |
+| T699 | Server | [125](game-125-AddInventoryItemToContainer.md) | 116 | Give the actor one item with the original instance ID |
+| T699 | Server | 120 | 28 | Complete the action, duration 1000 ms |
+
+The i32 after the count is **−1** in all three transaction messages.
+It selects the world object itself. In Request and Accept, source
+kind 2 carries the actual inventory instance ID on the square.
+The client uses local slot zero in both actor and destination fields.
+The server replies with the actor's OnlineID in both positions.
+The destination is kind 7 throughout. Done clears the source to kind
+0, omitting 13 bytes. Its association comes from the action reference.
+The option byte and duration follow the rules above.
+
+`TransactionManager.getItemId`, `Transaction.set` and `ContainerID.findObject`
+distinguish the loose item from a transfer out of a bag on the floor.
+`Transaction.updateItem` resolves the object again, removes it from the
+map, transfers the instance and clears the source. `TransactionManager.update`
+sends Done to the actor. On the client, the inventory and map notifications
+apply the changes. Transaction status alone cannot perform the transfer.
+
+[Pickup fixture tests](../../../crates/protocol/tests/pickup.rs)
+
+## Object containers
+
+N7767–7795 and N7850–7890 concern the same object and container indices.
+For the actor, 126 identifies the source and 125 carries the destination
+item between Accept and Done. A nearby player can also get the world
+container change. N7794 and N7795 both include the same object addition.
+N7889 and N7890 both remove a different instance from that container.
+T1135–1145 confirms the actor's sequence in isolation for an object
+to inventory transfer. The object and its capacity, access and contents
+must be known before allowing writes.
+
+T7747–7754, T7807–7813, U1991–1997 and U2047–2055 transfer from
+a vehicle part to the actor's root inventory. The source kind is 6.
+`ContainerID.findObject` resolves a vehicle and its part instead of
+an object index on the square. All four requests are 33 bytes. Each
+has a 41-byte Accept, a 23-byte [126](game-126-RemoveInventoryItemFromContainer.md),
+an inventory [125](game-125-AddInventoryItemToContainer.md) and a 41-byte
+Done. This form is documented only. Vehicle state and access remain
+**UNVERIFIED** in Ruzoid.
+
+## Carried containers
+
+The official check T includes three transfers involving the same bag.
+The inventory and bag endpoints both identify local slot zero in requests.
+In replies the actor and each player endpoint use the same OnlineID.
+Kind 8 carries the bag's **item instance ID**, distinct from the embedded
+container ID in its [saved contents](game-125-AddInventoryItemToContainer.md#carried-bag).
+The outer entry ID is the child being moved. Request flags are zero and
+both server messages carry option 4 and the same i64 duration. Source
+and destination are unchanged on completion.
+
+| Request, Accept, Done | Direction | Transaction bytes | Duration | Ordered updates before Done |
+| --- | --- | --- | --- | --- |
+| T3759, T3760, T3768 | Inventory → bag | 26, 34, 34 | 288 ms | 126 inventory removal, 125 bag addition |
+| T3839, T3840, T3855 | Bag → inventory | 26, 34, 34 | 720 ms | 126 bag removal, 125 inventory addition |
+| T3883, T3885, T3903 | Bag → floor | 34, 42, 42 | 1200 ms | 126 bag removal, 129 floor insertion |
+
+T3944–3968 retrieves that floor item into the primary inventory using the
+same pickup layout as T678–699. T3990–3994 drops another item with a 5 ms
+duration. These values are observations, independent of server policy.
+
+`ContainerID.findObject` resolves a carried container in the named
+player's inventory. `ItemContainer.getItemWithIDRecursive` tracks
+visited containers and descends while depth is below 16. The reference
+checks ancestors for cycles, destination capacity and pending moves
+before acceptance. The [bag codec](../../../crates/protocol/tests/bag_transfer.rs)
+only checks message structure and identity consistency. A world owner
+must still verify the complete path, type definitions, ownership and
+capacity and reserve all affected items.
+
+**UNVERIFIED** — rejection, multiple entries, transfers between bags,
+movement into deeper nested bags, other container pairs, directions,
+offsets and extra strings.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)
+
+### Ownership of the carried container
+
+For the [server-owned schoolbag](game-125-AddInventoryItemToContainer.md#owned-schoolbags),
+the actor must own the complete path to the addressed instance. The source must
+be the direct parent of the moving item. For an equipped root item, `Transaction.updateItem` removes the matching
+hand and worn references before removing the source item and adding the
+destination. `ISInventoryTransferAction.update` waits for Done or Reject.
+A drag into a bag can arrive without a prior timed unequip. Ruzoid stages
+the release and move in one snapshot and sends appearance and hand updates
+before the private removal and addition. The destination itself may stay
+equipped. The release is rolled back with the move on any failure. Moving an ancestor into itself or any descendant fails. Limits apply
+to every ancestor before the modified path replaces the original. A bag can
+contain a second bag, but no third bag may appear on the same path. This is a
+local safety policy. Nested transfers on a stock client remain **UNVERIFIED**.
+
+The inventory layer can stage a direct transfer between distinct bags or add a
+server-owned item to a bag after an authorized pickup. These operations apply
+the same bounds to the final tree. They do not establish which wire variants
+a stock client uses for those routes.
+
+### Direct deposits and rejection
+
+Build 42.23.0 `ItemTransactionPacket.parse/write` frames the two endpoints
+independently. `ContainerID.write/findObject` and `Transaction.updateItem`
+also allow a carried destination with another carried source or a loose
+world item. For one entry with zero request flags, use the child ID and
+two distinct kind-8 endpoints for a bag-to-bag move. For a loose pickup
+use entry -1 and the kind-2 world object as in a root pickup, followed
+by kind 8. Accept retains both endpoints. On success a bag source remains
+in Done and a removed world object becomes kind 0. The destination remains
+kind 8. Send 126 or 132 for the source before the private 125 and Done.
+The session slot in both endpoints must be zero on input. Server endpoints
+use the authenticated OnlineID.
+
+`Transaction.TransactionState` assigns ordinal 0 to Reject. The entire
+message in either direction is `86 00 78`, one nonzero transaction reference
+and byte 0. It has no player, entries or options. On receipt the client uses
+`TransactionManager.setStateFromPacket` to end the matching transaction.
+The server may cancel only an unsubmitted transfer for that session and
+reference. An accepted but failed transfer must never send Done. Ruzoid
+uses rejection for a known failure and reloads if the commit status is
+unknown. Unsupported action requests with a recognizable primary-slot
+request header can also receive this refusal, without an acceptance or
+change to ownership. Duplicate requests for an active reference must never
+reject that action. The refusal and direct bag-to-bag combination remain
+**UNVERIFIED** on the wire. The direct floor deposit was exercised in the
+[stock client check](../VERSION.md#inventory-checks-on-2026-12-22-and-2026-12-23).

@@ -31,6 +31,13 @@ Each cancellation uses reliable ordered channel 1 and the original
 one-byte action reference. A stale cancellation cannot apply to a
 different session or another active reference.
 
+`GeneralActionPacket.processServer` invokes `ActionManager.stop` for the
+referenced action. [ItemTransaction](game-120-ItemTransaction.md) uses
+a separate counter. N9638 and N9656 both use reference 7 for different
+operations. A matching byte on a transfer does not identify a timed
+action that this packet can stop. Zero is reserved by `Action.set` and
+`ActionManager.remove`. It cannot identify a live operation.
+
 **UNVERIFIED** — other states and any server response on this ID.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

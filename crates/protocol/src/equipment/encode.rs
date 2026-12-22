@@ -100,7 +100,7 @@ fn container(out: &mut Vec<u8>, target: Container) -> Result<(), Error> {
 /// # Errors
 ///
 /// Rejects fields beyond the item or envelope budget.
-fn sized_item(out: &mut Vec<u8>, item: Item<'_>) -> Result<(), Error> {
+pub(crate) fn sized_item(out: &mut Vec<u8>, item: Item<'_>) -> Result<(), Error> {
     if item.fields.len() > 4096 - 7 {
         return Err(Error::Length);
     }
@@ -123,6 +123,110 @@ fn list(out: &mut Vec<u8>, count: usize) -> Result<(), Error> {
     }
     out.push(u8::try_from(count).map_err(|_| Error::Length)?);
     Ok(())
+}
+
+/// Builds the zero-count server snapshot clearing all worn layers on `actor`.
+///
+/// # Errors
+///
+/// Rejects an OnlineID outside 0 through 1023.
+pub(crate) fn empty_clothing(actor: OnlineId) -> Result<Vec<u8>, Error> {
+    if !(0..1024).contains(&actor.0) {
+        return Err(Error::Field);
+    }
+    let [hi, lo] = actor.0.to_be_bytes();
+    Ok(vec![0x86, 0, 17, hi, lo, 0])
+}
+
+/// Builds server ID 18 for `actor` from clean clothing and bag `layers`.
+///
+/// Each entry is either the garment's maximum condition or absent for
+/// a bag. No supported starter item contributes weapon blood.
+///
+/// # Errors
+///
+/// Rejects an invalid OnlineID, more than 32 layers or negative condition.
+pub(crate) fn pristine_visuals(
+    actor: OnlineId,
+    layers: impl ExactSizeIterator<Item = Option<i32>>,
+) -> Result<Vec<u8>, Error> {
+    if !(0..1024).contains(&actor.0) {
+        return Err(Error::Field);
+    }
+    if layers.len() > LIST_LIMIT {
+        return Err(Error::Length);
+    }
+    let mut out = Vec::with_capacity(7 + layers.len() * 230);
+    out.extend([0x86, 0, 18]);
+    player(&mut out, Actor::Online(actor));
+    out.push(u8::try_from(layers.len()).map_err(|_| Error::Length)?);
+    for condition in layers {
+        // Eighteen clean regions of 12 bytes, followed by the empty patch list.
+        out.extend([0; 217]);
+        out.push(u8::from(condition.is_some()));
+        if let Some(value) = condition {
+            if value < 0 {
+                return Err(Error::Field);
+            }
+            out.extend([0; 8]);
+            out.extend(value.to_be_bytes());
+        }
+    }
+    out.push(0);
+    Ok(out)
+}
+
+/// Constructs ID 19 from validated slot identities and records.
+impl Hands<'_> {
+    /// Encodes both slots, sharing an item when both contain it. See [Hands].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid actors, empty-marker IDs, inconsistent records
+    /// for the same instance and items outside the codec's size limits.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0x86, 0, 19];
+        let source = match *self {
+            Self::Report {
+                assigned,
+                primary,
+                secondary,
+            } => {
+                out.extend(if assigned { 0_i16 } else { -1 }.to_be_bytes());
+                for slot in [primary, secondary] {
+                    out.extend(slot.map_or(-1, |id| id.0).to_be_bytes());
+                }
+                Source::Client
+            }
+            Self::State {
+                player: id,
+                primary,
+                secondary,
+            } => {
+                player(&mut out, Actor::Online(id));
+                for (slot, shared) in [(primary, false), (secondary, secondary == primary)] {
+                    match slot {
+                        None => out.push(0),
+                        Some(_) if shared => out.push(2),
+                        Some(item) => {
+                            out.push(1);
+                            sized_item(&mut out, item)?;
+                            let visual = item.hand_visual()?;
+                            out.push(u8::from(visual.is_some()));
+                            if let Some(bytes) = visual {
+                                append(&mut out, bytes)?;
+                            }
+                        }
+                    }
+                }
+                Source::Server
+            }
+        };
+        if Hands::decode(&out, source)? != *self {
+            return Err(Error::Field);
+        }
+        Ok(out)
+    }
 }
 
 /// Constructs complete messages without any transport or session state.
@@ -178,25 +282,23 @@ impl Packet<'_> {
                 source(*actor)
             }
             Self::EquipRequest { assigned, primary } => {
-                out.push(19);
-                out.extend(if *assigned { 0_i16 } else { -1 }.to_be_bytes());
-                out.extend(primary.map_or(-1, |id| id.0).to_be_bytes());
-                out.extend((-1_i32).to_be_bytes());
-                Source::Client
+                return Hands::Report {
+                    assigned: *assigned,
+                    primary: *primary,
+                    secondary: None,
+                }
+                .encode();
             }
             Self::Equip {
                 player: id,
                 primary,
             } => {
-                let Some(item) = primary else {
-                    return Ok(empty_hands(*id)?.to_vec());
-                };
-                out.push(19);
-                player(&mut out, Actor::Online(*id));
-                out.push(1);
-                sized_item(&mut out, *item)?;
-                out.extend([0, 0]);
-                Source::Server
+                return Hands::State {
+                    player: *id,
+                    primary: *primary,
+                    secondary: None,
+                }
+                .encode();
             }
             Self::Transfer {
                 action,

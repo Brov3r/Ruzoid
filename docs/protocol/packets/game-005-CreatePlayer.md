@@ -167,6 +167,8 @@ type. The running server uses only its Rust rules. Clothing outside the
 server's selection, unknown
 professions and selected traits fail closed. The clothing asset name is
 normally the short type. The belt and tube top use distinct visual names.
+The dictionary may also contain `Bag_Schoolbag` for server-owned
+inventory records. A client cannot select this as starter clothing.
 
 The two network stages impose an ordering constraint. `ConnectionDetails`
 assigns the IDs before the editor opens. `WornItems.save` later sends
@@ -208,7 +210,28 @@ an i16 inventory index per worn item. A672 shows the initial all-worn
 case. The version-253 player loader resolves each index into the saved
 inventory. Removing a garment from the worn list preserves ownership.
 Removing an inventory entry also requires rebuilding the remaining
-indices. The two unused hand indices remain −1.
+indices.
+
+### Persisted hand references
+
+`IsoGameCharacter.save` places two signed i32 indices into the root inventory
+after the XP multiplier table. `IsoPlayer.save` writes two signed i16
+indices into the serialized item list directly after the worn list. Each
+pair is in primary, secondary order. Minus one is empty. A shared item
+uses the same index twice. See [Equip](game-019-Equip.md) for the T
+server's saved indices and the hand notification format.
+
+Ruzoid serializes one root instance per group in inventory order. Both
+pairs must therefore resolve to the same items. Loading rejects invalid
+indices, worn items in hand and mismatched pairs. A held item is still
+owned by its root inventory. When another item leaves, the remaining
+indices are recomputed by instance ID. Removing the held item clears
+each hand referencing it. Only an explicit later equip can restore a
+reference. **UNVERIFIED** — stock client reload of the generated
+nonempty pairs. [Synthetic checks](../../../crates/protocol/tests/hand_state.rs)
+exercise persistence and index changes.
+
+### Clothing changes
 
 The local services run contains three client [timed actions](game-122-NetTimedAction.md)
 at frames 608, 2575 and 3324. All three are `ISUnequipAction` requests.
@@ -264,3 +287,13 @@ non-clothing starting inventory, modded characters and split-screen saves.
 No capture or stored reference player is required by the serializer.
 
 [Fixture tests](../../../crates/protocol/tests/create.rs) · [Reference joins](README.md#evidence-and-units) · [Serialized player](../../../crates/protocol/tests/character.rs)
+
+### Server-issued carried bags
+
+The [schoolbag record](game-125-AddInventoryItemToContainer.md#owned-schoolbags)
+uses a separate container suffix. A client clothing choice cannot stand in for
+that record. The inventory reader verifies the entire tree and requires one
+unique positive instance ID per node. The worn and held indices address root
+items only. An observer receives the bag's visual without its private contents.
+The [synthetic save tests](../../../crates/protocol/tests/owned_bags.rs) cover
+the server representation. Stock-client restoration remains **UNVERIFIED**.

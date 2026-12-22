@@ -34,6 +34,13 @@ the non-attached hair string and the natural hair and beard color mask.
 Ruzoid validates this representation independently of the sender's
 authority to change it.
 
+`HumanVisualPacket.parse` resolves the player before loading the visual.
+The stock server forwards it to other clients and the receiving client
+requests a model reset for the next frame. N10124–10127 also contain
+[clothing](game-017-SyncClothing.md) and [surface details](game-018-SyncVisuals.md).
+The reliable unordered human appearance is independent of those ordered
+lists. It identifies neither an inventory instance nor a timed operation.
+
 **UNVERIFIED** — nested body visuals on this message and modded appearances.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

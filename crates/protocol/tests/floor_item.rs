@@ -5,7 +5,7 @@ mod coverage;
 use protocol::{
     equipment::{Container, Item, ItemId, Packet, Phase, Source},
     login::Error,
-    objects::{Square, floor_item},
+    objects::{Square, floor_item, reindex_floor},
 };
 
 /// The item removed by the transfer reappears on the same square in M2339.
@@ -68,6 +68,47 @@ fn short_world_item() -> Result<(), Error> {
     let expected = include_bytes!("fixtures/objects-floor-short.bin");
     assert_eq!(packet, expected.as_slice());
     coverage::record(expected);
+    Ok(())
+}
+
+/// Changing insertion order preserves both captured record sizes and all other fields.
+///
+/// # Errors
+///
+/// Propagates failure to reindex a captured world object.
+///
+/// # Panics
+///
+/// Fails if another field changes or malformed data is edited.
+#[test]
+fn replay_after_removal() -> Result<(), Error> {
+    for (body, position) in [
+        (include_bytes!("fixtures/objects-floor.bin").as_slice(), 170),
+        (
+            include_bytes!("fixtures/objects-floor-short.bin").as_slice(),
+            80,
+        ),
+    ] {
+        let mut replay = body.to_vec();
+        reindex_floor(&mut replay, 1)?;
+        assert_eq!(&replay[..position], &body[..position]);
+        assert_eq!(&replay[position..position + 4], &1_i32.to_be_bytes());
+        assert_eq!(&replay[position + 4..], &body[position + 4..]);
+        for end in 0..body.len() {
+            let mut short = body[..end].to_vec();
+            assert!(reindex_floor(&mut short, 0).is_err());
+            assert_eq!(short, &body[..end]);
+        }
+        assert!(reindex_floor(&mut [body, &[0]].concat(), 0).is_err());
+        assert!(reindex_floor(&mut replay, -1).is_err());
+        for offset in [2, 4, 25, position - 13, position + 5] {
+            let mut malformed = body.to_vec();
+            malformed[offset] ^= 1;
+            let before = malformed.clone();
+            assert!(reindex_floor(&mut malformed, 0).is_err());
+            assert_eq!(before, malformed);
+        }
+    }
     Ok(())
 }
 

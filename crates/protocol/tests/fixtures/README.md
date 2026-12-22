@@ -284,6 +284,44 @@ The `s` suffix denotes the two-player Ruzoid verification run. S1894,
 S2803 and S2830 replace the state location and identity with test values.
 S2803 and S2817 preserve the two fixed vocal cue names and use test ID 4.
 
+## Pickup and container references
+
+The `equipment/` fixtures below are complete messages from the
+[stock inventory check](../../../../docs/protocol/packets/README.md#two-player-observations).
+T678, T679 and T699 use transaction 8, coordinates (1200, 3400, 0),
+instance 700 and OnlineID 4. The primary slot, entry sentinel, source
+and destination kinds, square object index, duration and order are
+preserved. The item registry key becomes 17 and all 93 bytes following
+its instance ID are zeroed. No original save fields are retained.
+
+| Frame | Game ID | File | Bytes |
+| --- | ---: | --- | ---: |
+| T678 | 120 | `pickup.bin` | 33 |
+| T679 | 120 | `pickup-accept.bin` | 41 |
+| T699 | 132 | `pickup-remove.bin` | 14 |
+| T699 | 125 | `pickup-add.bin` | 116 |
+| T699 | 120 | `pickup-done.bin` | 28 |
+
+The same directory contains T3759–3903 transfers involving a schoolbag.
+The three action references become 9, 10 and 11. The bag ID becomes 700,
+the child moved in both directions becomes 701 and the child dropped
+on the floor becomes 702. The floor and player use the replacements
+above. T3768 retains the 224-byte item size, with dictionary key 17 and
+217 opaque bytes zeroed. All `bag-*.bin` cases preserve the observed
+durations, slots, flags and counts.
+
+| Frames | Game ID | Files in order | Bytes |
+| --- | ---: | --- | --- |
+| T3759, T3760, T3768 | 120 | `bag-put`, `bag-put-accept`, `bag-put-done` | 26, 34, 34 |
+| T3768 | 125 | `bag-add` | 244 |
+| T3839, T3840, T3855 | 120 | `bag-take`, `bag-take-accept`, `bag-take-done` | 26, 34, 34 |
+| T3855 | 126 | `bag-remove` | 16 |
+| T3883, T3885, T3903 | 120 | `bag-drop`, `bag-drop-accept`, `bag-drop-done` | 34, 42, 42 |
+
+N30288 in the next table preserves the primary slot and body kind.
+Its square and static moving object index are replaced with the
+synthetic target of the matching N30289 reply.
+
 ## Equipment and actions
 
 The `equipment/` fixtures use complete game envelopes from the two
@@ -329,6 +367,7 @@ come from the wire. The tests never evaluate any action table.
 | 125 | N30289 | `add-body.bin` | 985 |
 | 126 | N7795 | `remove.bin` | 12 |
 | 126 | N7889 | `remove-world.bin` | 23 |
+| 134 | N30288 | `request-body.bin` | 17 |
 | 149 | N30062 | `fields.bin` | 134 |
 | 149 | N9228 | `fields-page.bin` | 204 |
 | 149 | N10135 | `fields-short.bin` | 122 |
@@ -344,6 +383,29 @@ Two additional client fixtures come from the local services run.
 The player and inventory instance are represented by 4 and 700. The
 fixed action and key tokens, initial time 50.0, null reason and slot
 zero are the verified wire fields. No item payload is present.
+
+`equipment/wear.bin` comes from T731, a 60-byte ID 122 request sent
+to the official server. Replace the reference with 9, the OnlineID
+with 4 and the inventory instance with 700. The two typed arguments,
+empty name and local slot are unchanged.
+
+The `equipment/hand-*.bin` timed requests retain their six fixed keys,
+time and hand selection. Each 129-byte request has synthetic reference
+9, OnlineID 4 and instance 700. For the `hands-*.bin` server messages
+and 13-byte client reports each pair uses independent synthetic IDs
+700 and 701, dictionary indices 17 and 18 and OnlineID 4. All item
+suffixes after the seven-byte identity are zero-filled. No book, card,
+weapon fields, text or mod data are retained.
+
+| Action fixture | Frame | Server fixture and frame | Report and frame |
+| --- | --- | --- | --- |
+| `hand-primary.bin` | T1146 | — | — |
+| `hand-secondary.bin` | T1723 | `hands-pair.bin`, T1744 | `hands-pair-report.bin`, T1746 |
+| — | T1787 | `hands-left.bin`, T1804 | `hands-left-report.bin`, T1805 |
+| `hand-both.bin` | T2885 | `hands-shared.bin`, T2907 | `hands-shared-report.bin`, T2909 |
+
+`equipment/rejected.bin` is the seven-byte ID 122 rejection at U1043.
+Only the action reference (9) and OnlineID (4) are substituted.
 
 ## Cooperative slot recovery, consent, safety and zombie references
 

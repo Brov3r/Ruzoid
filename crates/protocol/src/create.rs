@@ -234,12 +234,12 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Checks one optional ItemVisual embedded in the body appearance.
+    /// Checks one ItemVisual embedded in a body appearance or held item.
     ///
     /// # Errors
     ///
     /// Rejects invalid flags, malformed fields or excessive arrays.
-    fn body_item(&mut self) -> Result<(), Error> {
+    pub(super) fn body_item(&mut self) -> Result<(), Error> {
         let flags = self.byte()?;
         if flags & !0x1f != 0 {
             return Err(Error::Field);

@@ -1,14 +1,112 @@
-//! Captured primary-player unequip and inventory-to-floor exchanges.
+//! Captured primary-player equipment and inventory-to-floor exchanges.
 
 mod coverage;
 
 use protocol::{
     connected::OnlineId,
-    equipment::{ActionId, Actor, Container, Error, ItemId, Packet, Phase, Source, Unequip},
+    equipment::{
+        ActionId, Actor, Container, Error, ItemId, Packet, Phase, Source, Unequip, Wear,
+        reject_action,
+    },
 };
 
 /// Complete, sanitized request for the second online character.
 const REQUEST: &[u8] = include_bytes!("fixtures/equipment/unequip.bin");
+
+/// Verifies the U1043 server rejection and its identity limits.
+///
+/// # Errors
+///
+/// Propagates failure to build a valid timed rejection.
+///
+/// # Panics
+///
+/// Fails if a rejection has the wrong state, actor or payload length.
+#[test]
+fn reject_timed_action() -> Result<(), Error> {
+    let rejected = include_bytes!("fixtures/equipment/rejected.bin");
+    assert_eq!(&reject_action(ActionId(9), OnlineId(4))?, rejected);
+    coverage::record(rejected);
+    assert!(reject_action(ActionId(0), OnlineId(4)).is_err());
+    for outside in [-1, 1024] {
+        assert!(reject_action(ActionId(9), OnlineId(outside)).is_err());
+    }
+    Ok(())
+}
+
+/// Verifies T731 and the exact boundary of its two typed arguments.
+///
+/// # Errors
+///
+/// Propagates an unexpected decode or encode failure.
+///
+/// # Panics
+///
+/// Fails if the wearer, instance, fixed fields or complete request size are misread.
+#[test]
+fn wear_owned_garment() -> Result<(), Error> {
+    let body = include_bytes!("fixtures/equipment/wear.bin");
+    let player = OnlineId(4);
+    let request = Wear::decode(body, player)?;
+    assert_eq!(request.action, ActionId(9));
+    assert_eq!(request.item, ItemId(700));
+    assert_eq!(Packet::decode(body, Source::Client)?.encode()?, body);
+    coverage::record(body);
+    assert!(Wear::decode(body, OnlineId(0)).is_err());
+    for offset in 0..body.len() {
+        assert!(Wear::decode(&body[..offset], player).is_err());
+        if offset != 3 && offset < 56 {
+            let mut invalid = *body;
+            invalid[offset] ^= 1;
+            assert!(Wear::decode(&invalid, player).is_err(), "offset {offset}");
+        }
+    }
+    let mut invalid = *body;
+    invalid[56..60].copy_from_slice(&(-1_i32).to_be_bytes());
+    assert!(Wear::decode(&invalid, player).is_err());
+    assert!(Wear::decode(&[body.as_slice(), &[0]].concat(), player).is_err());
+    Ok(())
+}
+
+/// Rejects the reserved action reference on client requests, stops and server replies.
+///
+/// # Panics
+///
+/// Fails if the fourth byte of a complete action envelope can identify action zero.
+#[test]
+fn zero_action_reference_is_reserved() {
+    for (source, fixture) in [
+        (Source::Client, REQUEST),
+        (
+            Source::Client,
+            include_bytes!("fixtures/equipment/drop.bin"),
+        ),
+        (
+            Source::Server,
+            include_bytes!("fixtures/equipment/drop-accept.bin"),
+        ),
+        (
+            Source::Server,
+            include_bytes!("fixtures/equipment/drop-done.bin"),
+        ),
+        (
+            Source::Client,
+            include_bytes!("fixtures/equipment/cancel.bin"),
+        ),
+        (
+            Source::Server,
+            include_bytes!("fixtures/equipment/accepted.bin"),
+        ),
+        (
+            Source::Server,
+            include_bytes!("fixtures/equipment/done.bin"),
+        ),
+    ] {
+        let mut invalid = fixture.to_vec();
+        invalid[3] = 0;
+        assert!(Packet::decode(&invalid, source).is_err());
+    }
+}
 
 /// Verifies the two identity domains and subsequent cancellation.
 ///
