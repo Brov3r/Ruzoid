@@ -24,18 +24,23 @@
 //! ```
 
 pub mod character;
+pub mod climate;
 pub mod connect;
 pub mod connected;
+pub mod cooperative;
 pub mod create;
+pub mod environment;
 pub mod equipment;
 pub mod loading;
 pub mod login;
 pub mod movement;
+pub mod objects;
 pub mod profile;
 pub mod raknet;
 pub mod services;
 pub mod social;
 pub mod state;
 pub mod terrain;
+pub mod vitals;
 pub mod welcome;
 pub mod world;
