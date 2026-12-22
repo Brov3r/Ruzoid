@@ -1,6 +1,6 @@
 //! Persistent IPv4 server and offline account commands.
 //!
-//! Run `cargo run -p server` in the directory containing `server.toml`.
+//! Settings, logs and persistent data live beside the running executable.
 //! See `docs/SERVER.md` for configuration and account maintenance.
 mod accounts;
 mod bootstrap;
@@ -9,6 +9,8 @@ mod profiles;
 mod settings;
 mod udp;
 mod wardrobe;
+
+use anyhow::Context;
 
 /// Initializes settings and storage before starting the socket owner.
 ///
@@ -19,16 +21,21 @@ mod wardrobe;
 ///
 /// # Panics
 ///
-/// The tracing backend panics if it cannot spawn a requested worker thread.
+/// The tracing backend and Tokio require the operating system to start
+/// their worker threads.
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mut config = settings::Settings::load(std::path::Path::new("server.toml"))?;
+    let executable = std::env::current_exe().context("resolve server executable")?;
+    let root = executable
+        .parent()
+        .context("missing executable directory")?;
+    let mut config = settings::Settings::load(&root.join("server.toml"))?;
     // Maintenance can run beside the live server, which exclusively owns rotation.
     if !args.is_empty() {
         config.logging.file = tracing_subscriber::filter::LevelFilter::OFF;
     }
-    let _guards = logging::init(&config.logging)?;
-    let db = accounts::open(&config.database)?;
+    let _guards = logging::init(&config.logging, root.join("logs"))?;
+    let db = accounts::open(&root.join("data").join("players.sqlite3"))?;
     if !args.is_empty() {
         let args = args
             .iter()

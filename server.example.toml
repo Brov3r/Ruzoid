@@ -4,7 +4,6 @@ name = "Ruzoid"
 motd = ""
 bind = "127.0.0.1"
 port = 16261
-database = "data/players.sqlite3"
 # Empty allows incoming connections without a transport password.
 password = ""
 banned_ips = []
@@ -19,6 +18,8 @@ banned_ips = []
 [auth]
 # Player slots are separate from transport connections.
 max_players = 32
+# Unauthenticated transport sessions only, 1 through 1024.
+pending_handshakes = 256
 auto_register = true
 allow_non_ascii = false
 # Zero disables the per-address registration or latency limit.

@@ -40,13 +40,32 @@ fn config() {
         "name=''",
         "[logging]\nfile='typo'",
         "typo=3",
+        "database='other.sqlite3'",
         "[auth]\nmax_players=0",
+        "[auth]\nmax_players=129",
+        "[auth]\npending_handshakes=0",
+        "[auth]\npending_handshakes=1025",
         "[auth]\nattempts_per_minute=0",
         "[auth]\nlogin_timeout_secs=601",
         "[rcon]\nunknown=true",
     ] {
         assert!(Settings::parse(input).is_err());
     }
+}
+
+/// Transport capacity is independent of the one-byte world slot.
+///
+/// # Panics
+///
+/// Fails if an existing configuration changes its budget or a larger
+/// handshake reserve changes the advertised game capacity.
+#[test]
+fn handshake_reserve() {
+    let standard = Settings::parse("[auth]\nmax_players=128").unwrap();
+    assert_eq!(standard.auth.pending_handshakes, 256);
+    let large = Settings::parse("[auth]\npending_handshakes=1024").unwrap();
+    assert_eq!(large.auth.pending_handshakes, 1024);
+    assert_eq!(large.auth.max_players, 32);
 }
 
 /// First startup embeds the example. Subsequent loads preserve all original bytes.

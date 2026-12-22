@@ -19,34 +19,9 @@ use tracing_subscriber::fmt::{FmtContext, FormattedFields};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
-/// Resolves the log directory without creating it.
-///
-/// Returns the workspace's `logs/` directory for a debug-assertion build under
-/// the workspace's `target/` directory. Other binaries use `logs/` beside the executable.
-///
-/// # Errors
-///
-/// Returns an error if the executable path, its parent or the required workspace
-/// ancestor cannot be determined.
-fn log_dir() -> io::Result<PathBuf> {
-    let exe = env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| io::Error::other("missing executable directory"))?;
-    if cfg!(debug_assertions) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .ok_or_else(|| io::Error::other("missing workspace root"))?;
-        if dir.starts_with(root.join("target")) {
-            return Ok(root.join("logs"));
-        }
-    }
-    Ok(dir.join("logs"))
-}
-
 /// Installs a subscriber with independent console and file thresholds from `levels`.
 ///
+/// File logging owns `dir` beside the executable and creates it when needed.
 /// Keep the returned worker guards alive through shutdown. Disabled destinations
 /// allocate no worker and open no file. The global filter skips disabled callsites.
 ///
@@ -57,12 +32,14 @@ fn log_dir() -> io::Result<PathBuf> {
 /// # Panics
 ///
 /// The logging backend panics if it cannot spawn a requested worker thread.
-pub(crate) fn init(levels: &crate::settings::Logging) -> anyhow::Result<Vec<WorkerGuard>> {
+pub(crate) fn init(
+    levels: &crate::settings::Logging,
+    dir: PathBuf,
+) -> anyhow::Result<Vec<WorkerGuard>> {
     let mut guards = Vec::new();
     let file = if levels.file == LevelFilter::OFF {
         None
     } else {
-        let dir = log_dir().context("locate log directory")?;
         let (writer, guard) =
             tracing_appender::non_blocking(files::LogFile::open(dir).context("open file log")?);
         guards.push(guard);

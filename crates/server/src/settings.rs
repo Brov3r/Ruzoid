@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     net::Ipv4Addr,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use tracing_subscriber::filter::LevelFilter;
 
@@ -25,8 +25,6 @@ pub(crate) struct Settings {
     /// Old templates included this limit. Accept it only for migration.
     #[serde(rename = "max_connections")]
     pub(crate) legacy_connections: Option<usize>,
-    /// SQLite file relative to the working directory or absolute.
-    pub(crate) database: PathBuf,
     /// Optional per-region and per-profession replacements.
     pub(crate) spawn: Vec<world::SpawnRule>,
     /// Transport password, empty for an open transport.
@@ -47,6 +45,8 @@ pub(crate) struct Settings {
 pub(crate) struct Auth {
     /// Concurrent player reservations, including pending account checks.
     pub(crate) max_players: usize,
+    /// Simultaneous transports awaiting authentication, independent of world slots.
+    pub(crate) pending_handshakes: usize,
     /// Whether a new name can be registered by its first successful Login.
     pub(crate) auto_register: bool,
     /// Whether names may contain non-ASCII characters.
@@ -67,6 +67,7 @@ impl Default for Auth {
     fn default() -> Self {
         Self {
             max_players: 32,
+            pending_handshakes: 256,
             auto_register: true,
             allow_non_ascii: false,
             max_accounts_per_ip: 0,
@@ -121,7 +122,7 @@ impl Default for Logging {
 
 /// Local development defaults.
 impl Default for Settings {
-    /// Returns a loopback listener with a persistent local database.
+    /// Returns a loopback listener with the default admission and logging policy.
     fn default() -> Self {
         Self {
             name: "Ruzoid".into(),
@@ -129,7 +130,6 @@ impl Default for Settings {
             bind: Ipv4Addr::LOCALHOST,
             port: 16261,
             legacy_connections: None,
-            database: "data/players.sqlite3".into(),
             spawn: Vec::new(),
             password: String::new(),
             rcon: Rcon::default(),
@@ -208,10 +208,6 @@ impl Settings {
             "remove invalid legacy max_connections and use auth.max_players"
         );
         ensure!(
-            cfg.database.file_name().is_some() && cfg.database != Path::new(":memory:"),
-            "expected persistent database path"
-        );
-        ensure!(
             cfg.motd.len() <= 4096 && !cfg.motd.chars().any(|c| c.is_control() && c != '\n'),
             "motd must fit 4096 UTF-8 bytes and contain no control characters except newlines"
         );
@@ -230,6 +226,10 @@ impl Settings {
         ensure!(
             (1..=128).contains(&cfg.auth.max_players),
             "auth.max_players must be 1 through 128"
+        );
+        ensure!(
+            (1..=1024).contains(&cfg.auth.pending_handshakes),
+            "auth.pending_handshakes must be 1 through 1024"
         );
         ensure!(
             (1..=600).contains(&cfg.auth.login_timeout_secs),
