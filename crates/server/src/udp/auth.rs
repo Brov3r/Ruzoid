@@ -46,6 +46,20 @@ pub(super) enum Work {
         /// Session-specific operation.
         crate::profiles::Job,
     ),
+    /// One coalesced simulation checkpoint, queued before any returning profile read.
+    Positions {
+        /// World that owns every entry in this batch.
+        reset_id: i32,
+        /// Last validated tile and floor for each changed primary character.
+        positions: HashMap<PlayerId, [f32; 3]>,
+    },
+    /// One acknowledged world entry, independent of the lifetime of the socket.
+    Visit {
+        /// Account that received its own player identity.
+        player: PlayerId,
+        /// Address observed by the UDP listener.
+        ip: Ipv4Addr,
+    },
 }
 
 /// Runs the dedicated account worker until all senders of `jobs` have closed.
@@ -58,6 +72,21 @@ pub(super) fn work(mut db: Connection, policy: Auth, mut jobs: mpsc::Receiver<Wo
             Work::Login(job) => job,
             Work::Profile(request) => {
                 request.run(&db);
+                continue;
+            }
+            Work::Positions {
+                reset_id,
+                positions,
+            } => {
+                if let Err(error) = checkpoint(&mut db, reset_id, positions) {
+                    tracing::error!(%error, "position checkpoint failed");
+                }
+                continue;
+            }
+            Work::Visit { player, ip } => {
+                if let Err(error) = accounts::record_connection(&db, player, ip) {
+                    tracing::error!(%error, player_id=player.0, "could not record world entry");
+                }
                 continue;
             }
         };
@@ -81,6 +110,33 @@ pub(super) fn work(mut db: Connection, policy: Auth, mut jobs: mpsc::Receiver<Wo
     }
 }
 
+/// Persists validated `positions` for `reset_id` in one transaction on `db`.
+///
+/// An inconsistent character is reported individually so other players can still save.
+///
+/// # Errors
+///
+/// Propagates transaction errors. A failed commit leaves the batch unconfirmed.
+fn checkpoint(
+    db: &mut Connection,
+    reset_id: i32,
+    positions: HashMap<PlayerId, [f32; 3]>,
+) -> anyhow::Result<()> {
+    let tx = db.transaction()?;
+    let mut saved = 0usize;
+    for (player, position) in positions {
+        match crate::profiles::save_position(&tx, player, reset_id, position) {
+            Ok(()) => saved += 1,
+            Err(error) => {
+                tracing::error!(%error, player_id=player.0, "character position not saved")
+            }
+        }
+    }
+    tx.commit()?;
+    tracing::debug!(saved, "character positions committed");
+    Ok(())
+}
+
 /// Game lifecycle independent of RakNet phase. Removing a peer releases its slot.
 #[derive(Default)]
 pub(super) enum Admission {
@@ -89,6 +145,8 @@ pub(super) enum Admission {
     Waiting,
     /// Slot and canonical name reserved until the worker responds.
     Checking {
+        /// Exact spelling, checked by the account worker before promoting the peer.
+        username: String,
         /// Lowercase reservation key.
         key: String,
         /// Reserved connection slot, released on failure or peer removal.
@@ -98,6 +156,8 @@ pub(super) enum Admission {
     },
     /// Authentication finished. The session owns one world transfer.
     Authorized {
+        /// Authenticated spelling for the server-generated ConnectedPlayer reply.
+        username: String,
         /// Lowercase name retained for duplicate checks.
         key: String,
         /// Stable account identity for the next game phase.
@@ -124,9 +184,28 @@ pub(super) struct Gate {
 
 /// Admission checks performed before starting expensive work.
 impl Gate {
+    /// Returns a producer for the simulation's ordered position checkpoints.
+    pub(super) fn writer(&self) -> mpsc::Sender<Work> {
+        self.jobs.clone()
+    }
+
+    /// Reserves one database operation before acknowledging a world entry.
+    ///
+    /// # Errors
+    ///
+    /// A closed or saturated worker prevents the server from starting the reply.
+    pub(super) fn reserve_visit(&self) -> Result<mpsc::OwnedPermit<Work>, SessionError> {
+        self.jobs
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| SessionError::Limit)
+    }
+
     /// Returns a gate using `policy` and the queue to pass to [work].
     pub(super) fn new(policy: Auth) -> (Self, mpsc::Receiver<Work>) {
-        let (jobs, receiver) = mpsc::channel(16);
+        // A live slot can have one outstanding login or profile operation.
+        // A complete wave must fit even while the worker is hashing a password.
+        let (jobs, receiver) = mpsc::channel(policy.max_players);
         (
             Self {
                 policy,
@@ -271,7 +350,12 @@ impl Gate {
                 mpsc::error::TrySendError::Full(_) => Reject::Busy,
                 mpsc::error::TrySendError::Closed(_) => Reject::Denied,
             })?;
-        Ok(Admission::Checking { key, slot, result })
+        Ok(Admission::Checking {
+            username: login.username.to_owned(),
+            key,
+            slot,
+            result,
+        })
     }
 }
 
@@ -317,9 +401,15 @@ impl Peer {
             }
             Admission::Authorized { .. } => {}
             _ if now >= self.login_deadline => return self.deny(Reject::Denied),
-            Admission::Checking { key, slot, result } => match result.try_recv() {
+            Admission::Checking {
+                username,
+                key,
+                slot,
+                result,
+            } => match result.try_recv() {
                 Ok(Ok(grant)) => {
                     self.admission = Admission::Authorized {
+                        username: std::mem::take(username),
                         key: std::mem::take(key),
                         player: grant.player,
                         transfer: Transfer::new(*slot),

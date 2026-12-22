@@ -1,0 +1,190 @@
+//! Ordered decisions and read-only outcomes for trusted in-process handlers.
+//!
+//! Registration finishes before the two server owners share a registry.
+//! Each owner calls handlers synchronously. An observer cannot resurrect an
+//! action, obtain credentials or mutate the simulation through the registry.
+
+use protocol::{cooperative::Medical, social::ChatId};
+use world::simulation::{PlayerId, SessionId};
+
+/// A validated action with immutable target and correlation data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Action {
+    /// Password verification succeeded, world transfer has yet to start.
+    Admission(
+        /// Database identity established by the account worker.
+        PlayerId,
+    ),
+    /// Message on a channel whose membership was validated.
+    Chat(
+        /// Server-issued channel identity.
+        ChatId,
+    ),
+    /// An authenticated session requested a new conversation.
+    Whisper(
+        /// Intended partner, resolved before checking the policy.
+        SessionId,
+    ),
+    /// An observer-visible state transition.
+    Animation,
+    /// A known player-attached cue.
+    Sound,
+    /// A medical request or response with a resolved nearby peer.
+    Medical {
+        /// Whether the actor is requesting or accepting an examination.
+        kind: Medical,
+        /// Current generation of the nearby participant.
+        peer: SessionId,
+    },
+}
+
+/// Immutable metadata passed by value. No endpoint or account secrets are exposed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Event {
+    /// Authenticated generation, independent of the reusable online ID.
+    pub(crate) session: SessionId,
+    /// Trusted action and target.
+    pub(crate) action: Action,
+}
+
+/// Only these values can be edited before execution. A borrow lasts for one callback.
+pub(crate) enum Edit<'a> {
+    /// Cancellation is the only permitted change.
+    None,
+    /// Chat text, rechecked for length, markup and controls before delivery.
+    Text(
+        /// Mutable proposal owned by the sender's action.
+        &'a mut String,
+    ),
+}
+
+/// A single pre-action handler's result.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Decision {
+    /// Continue with the current parameter values.
+    Allow,
+    /// End the chain without invoking the effect.
+    Cancel,
+}
+
+/// Read-only notifications. No observer has a veto.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Notice {
+    /// An acknowledged character became visible in the simulation.
+    Joined(
+        /// Live or departing generation.
+        SessionId,
+    ),
+    /// A generation was removed and its subscriptions invalidated.
+    Left(
+        /// Live or departing generation.
+        SessionId,
+    ),
+    /// The owner applied the action, including any required durable commit.
+    Applied(
+        /// Original immutable action metadata.
+        Event,
+    ),
+    /// A listener or a subsequent client cancellation stopped an action.
+    Cancelled(
+        /// Original immutable action metadata.
+        Event,
+    ),
+    /// The edited proposal failed validation or the operation failed.
+    Rejected(
+        /// Original immutable action metadata.
+        Event,
+    ),
+}
+
+/// One startup-registered synchronous policy, with smaller priorities first.
+type Policy = fn(Event, &mut Edit<'_>) -> Decision;
+
+/// Startup-only registration and allocation-free dispatch of events.
+pub(crate) struct EventManager {
+    /// Sorted before the registry is shared. Equal priorities preserve registration order.
+    policies: Vec<(i16, Policy)>,
+    /// Read-only callbacks in registration order.
+    observers: Vec<fn(Notice)>,
+}
+
+/// Installs built-in policy and diagnostics at the registration boundary.
+impl Default for EventManager {
+    /// Keep moderation independent of the network decoder and redact all payloads.
+    fn default() -> Self {
+        let mut events = Self {
+            policies: Vec::new(),
+            observers: Vec::new(),
+        };
+        events.before(0, |_, edit| match edit {
+            Edit::Text(text) if text.contains(['<', '>']) => Decision::Cancel,
+            _ => Decision::Allow,
+        });
+        events.observe(|notice| tracing::trace!(?notice, "game event"));
+        events
+    }
+}
+
+/// One registry is shared by the UDP and tick owners without locking.
+impl EventManager {
+    /// Registers `policy` at `priority` after existing policies of equal priority.
+    pub(crate) fn before(&mut self, priority: i16, policy: Policy) {
+        let index = self.policies.partition_point(|(p, _)| *p <= priority);
+        self.policies.insert(index, (priority, policy));
+    }
+
+    /// Registers `observer` to see final notifications without changing them.
+    pub(crate) fn observe(&mut self, observer: fn(Notice)) {
+        self.observers.push(observer)
+    }
+
+    /// Offers `edit` for `event` before any work and reports whether it may proceed.
+    ///
+    /// Cancellation emits its own notice. An allowed action's owner is responsible
+    /// for the final outcome, including a failure during revalidation.
+    pub(crate) fn permits(&self, event: Event, mut edit: Edit<'_>) -> bool {
+        for (_, policy) in &self.policies {
+            if policy(event, &mut edit) == Decision::Cancel {
+                self.emit(Notice::Cancelled(event));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Delivers `notice` once to each observer without collecting return values.
+    pub(crate) fn emit(&self, notice: Notice) {
+        for observer in &self.observers {
+            observer(notice);
+        }
+    }
+
+    /// Executes synchronous `apply` after validation by the caller and the policies.
+    ///
+    /// `event` selects the operation, which has no editable fields. A cancellation
+    /// returns success without running `apply`. The caller decides refusal semantics.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original error of type `E` from `apply` after a rejection notice.
+    pub(crate) fn run<E>(
+        &self,
+        event: Event,
+        apply: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        if !self.permits(event, Edit::None) {
+            return Ok(());
+        }
+        let result = apply();
+        self.emit(if result.is_ok() {
+            Notice::Applied(event)
+        } else {
+            Notice::Rejected(event)
+        });
+        result
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/events.rs"]
+mod tests;

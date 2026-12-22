@@ -4,6 +4,7 @@
 //! See `docs/SERVER.md` for configuration and account maintenance.
 mod accounts;
 mod bootstrap;
+mod events;
 mod logging;
 mod profiles;
 mod settings;
@@ -57,7 +58,9 @@ fn main() -> anyhow::Result<()> {
     let secret = config.secret()?;
     profiles::initialize(&db)?;
     let world = bootstrap::prepare(&config, &db)?;
-    tokio::runtime::Builder::new_current_thread()
+    // Let socket I/O and the single-owner simulation advance independently.
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(udp::run(config, secret, db, world))

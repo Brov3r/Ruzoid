@@ -1,6 +1,9 @@
 //! Single-owner IPv4 socket loop. Each endpoint has independent transport state.
 mod auth;
+mod entry;
+mod game;
 mod join;
+mod replication;
 mod transfer;
 use crate::bootstrap::{Bootstrap, Prepared};
 
@@ -10,10 +13,11 @@ use auth::{Admission, Gate};
 use net::{Phase, Session, SessionError};
 use protocol::{
     login::{AccessDenied, VERSION},
-    raknet::{Datagram, Refusal, ServerGuid, WireError},
+    raknet::{Channel, ClientGuid, Control, Datagram, Refusal, ServerGuid, SystemIndex, WireError},
 };
 use std::{
-    collections::HashMap,
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
 };
@@ -24,6 +28,12 @@ use tokio::{
 
 /// One endpoint with transport and game admission state.
 struct Peer {
+    /// Connection generation, independent of the reusable transport index.
+    id: world::simulation::SessionId,
+    /// Stable key for releasing the index even after the session clears its identity.
+    guid: ClientGuid,
+    /// Remaining inbound bytes before account admission, including control traffic.
+    handshake_bytes: usize,
     /// Time origin for the session's monotonic clock.
     started: Instant,
     /// Transport state, independent of all other peers.
@@ -52,10 +62,18 @@ struct Listener {
     secret: Vec<u8>,
     /// Active and pending sessions indexed by source endpoint.
     peers: HashMap<SocketAddrV4, Peer>,
+    /// Live GUIDs and their independent, reusable RakNet indices.
+    clients: HashMap<ClientGuid, SystemIndex>,
+    /// Vacant indices below the high-water mark, lowest first.
+    released: BinaryHeap<Reverse<SystemIndex>>,
     /// Internal memory budget for unauthenticated handshakes only.
     pending_budget: usize,
     /// Rate-limited account admission.
     gate: Gate,
+    /// Bounded handoff to the sole owner of the running world.
+    game: game::Game,
+    /// Account-specific ordering signals for departures before the next profile read.
+    departing: HashMap<world::simulation::PlayerId, tokio::sync::oneshot::Receiver<()>>,
     /// Next process-local connection number.
     next: u64,
     /// Earliest allowed client-triggered warning across this listener.
@@ -68,19 +86,25 @@ struct Listener {
 
 /// Connection routing and lifecycle, with no socket I/O.
 impl Listener {
-    /// Creates an empty listener from `settings`, the precomputed `secret` and account `gate`.
-    fn new(settings: Settings, secret: Vec<u8>, gate: Gate) -> Self {
+    /// Creates a listener from `settings`, the precomputed `secret`, account `gate`
+    /// and the command endpoint for `game`.
+    fn new(settings: Settings, secret: Vec<u8>, gate: Gate, game: game::Game) -> Self {
         let now = Instant::now();
         let local = SocketAddrV4::new(settings.bind, settings.port);
         let guid = ServerGuid(rand_guid());
+        let pending_budget = settings.auth.pending_handshakes;
         Self {
             settings,
             local,
             guid,
             secret,
             peers: HashMap::new(),
-            pending_budget: 256,
+            clients: HashMap::new(),
+            released: BinaryHeap::new(),
+            pending_budget,
             gate,
+            game,
+            departing: HashMap::new(),
             next: 1,
             warn_after: now,
             available: 256,
@@ -126,9 +150,20 @@ impl Listener {
                 .peers
                 .get_mut(&address)
                 .ok_or(SessionError::Unexpected)?;
+            // Bound retained input even if a pending peer sends many fragments
+            // or ordered records without ever completing its Login.
+            if peer.player().is_none() {
+                peer.handshake_bytes = peer
+                    .handshake_bytes
+                    .checked_sub(payload.len())
+                    .ok_or(SessionError::Limit)?;
+            }
             let phase = peer.session.phase();
             let elapsed = now.saturating_duration_since(peer.started);
             let mut out = peer.session.receive_at(payload, elapsed)?;
+            if let Admission::Authorized { transfer, .. } = &mut peer.admission {
+                transfer.join.entry.confirm(&mut peer.session)?;
+            }
             if phase == Phase::Request && peer.session.phase() == Phase::Incoming {
                 peer.accepted_at = Some(now);
             }
@@ -143,6 +178,12 @@ impl Listener {
                 peer.login_deadline =
                     now + Duration::from_secs(self.settings.auth.login_timeout_secs);
                 tracing::info!("transport connected");
+            }
+            if out.messages.iter().any(|body| body.first() == Some(&0x2c)) {
+                out.replies.extend(
+                    peer.session
+                        .send(&Control::VOICE_DISABLED.encode(), Some(Channel(0)))?,
+                );
             }
             let mut messages = out
                 .messages
@@ -215,7 +256,7 @@ impl Listener {
                     .get(&address)
                     .is_some_and(|p| p.session.phase() == Phase::Closing)
                 {
-                    self.peers.remove(&address);
+                    self.remove(address);
                 }
                 if let Some(peer) = self.peers.get(&address) {
                     if peer.session.client() != Some(client)
@@ -225,11 +266,7 @@ impl Listener {
                     }
                     return Ok(None);
                 }
-                if self
-                    .peers
-                    .values()
-                    .any(|peer| peer.session.client() == Some(client))
-                {
+                if self.clients.contains_key(&client) {
                     return reject(Refusal::AlreadyConnected);
                 }
                 if self.peers.len() >= self.pending_budget
@@ -245,13 +282,29 @@ impl Listener {
                 }
                 let mut slots = [SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0); 10];
                 slots[0] = self.local;
-                let session =
-                    Session::new(server, self.local, address, slots).after_probe(mtu, &self.secret);
+                // With no holes, live indices form the dense prefix 0..len.
+                let index = match self.released.pop() {
+                    Some(Reverse(index)) => index,
+                    None => {
+                        let Ok(next) = u16::try_from(self.clients.len()) else {
+                            return reject(Refusal::Full);
+                        };
+                        SystemIndex(next)
+                    }
+                };
+                self.clients.insert(client, index);
+                let session = Session::new(server, self.local, address, slots)
+                    .with_system_index(index)
+                    .after_probe(mtu, &self.secret);
                 let span = tracing::info_span!("session", client_id = self.next);
+                let id = world::simulation::SessionId(self.next);
                 self.next = self.next.wrapping_add(1);
                 self.peers.insert(
                     address,
                     Peer {
+                        id,
+                        guid: client,
+                        handshake_bytes: 64 * 1024,
                         started: Instant::now(),
                         admission: Admission::Waiting,
                         accepted_at: None,
@@ -267,6 +320,24 @@ impl Listener {
         }
     }
 
+    /// Removes `address` and releases its GUID and transport index exactly once.
+    ///
+    /// Returns the detached peer, or `None` if it was already gone.
+    fn remove(&mut self, address: SocketAddrV4) -> Option<Peer> {
+        let mut peer = self.peers.remove(&address)?;
+        if let Admission::Authorized {
+            player, transfer, ..
+        } = &mut peer.admission
+            && let Some(queued) = transfer.join.entry.finish()
+        {
+            self.departing.insert(*player, queued);
+        }
+        if let Some(index) = self.clients.remove(&peer.guid) {
+            self.released.push(Reverse(index));
+        }
+        Some(peer)
+    }
+
     /// Processes `result` for `address`, releasing a failed or closed slot.
     ///
     /// Returns only valid outbound packets. Expiry is a local lifecycle event.
@@ -280,7 +351,7 @@ impl Listener {
                 .peers
                 .get(&address)
                 .is_some_and(|p| p.session.phase() == Phase::Closed))
-            && let Some(peer) = self.peers.remove(&address)
+            && let Some(peer) = self.remove(address)
         {
             if let Some(id) = peer.player() {
                 tracing::info!(parent:&peer.span,player_id=id.0,"player disconnected");
@@ -313,6 +384,12 @@ impl Listener {
         world: &Prepared,
         shutdown: bool,
     ) -> anyhow::Result<()> {
+        self.departing.retain(|_, queued| {
+            matches!(
+                queued.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            )
+        });
         addresses.clear();
         addresses.extend(self.peers.keys().copied());
         for &address in addresses.iter() {
@@ -324,18 +401,49 @@ impl Listener {
                     peer.session.kick()
                 } else {
                     let mut packets = peer.session.poll(peer.started.elapsed())?;
+                    let checking = matches!(peer.admission, Admission::Checking { .. });
                     packets.extend(peer.poll_login()?);
+                    if checking && let Some(player) = peer.player() {
+                        use crate::events::{Action, Edit, Event, Notice};
+                        let event = Event {
+                            session: peer.id,
+                            action: Action::Admission(player),
+                        };
+                        if !self.game.events.permits(event, Edit::None) {
+                            packets.extend(peer.deny(protocol::login::AccessDenied::Denied)?);
+                            return Ok(packets);
+                        }
+                        self.game.events.emit(Notice::Applied(event));
+                    }
                     if !shutdown
                         && peer.session.phase() == Phase::Connected
                         && let Admission::Authorized {
-                            transfer, player, ..
+                            transfer,
+                            player,
+                            username,
+                            ..
                         } = &mut peer.admission
+                        && !self.departing.contains_key(player)
                     {
                         transfer.poll(&world.setup, &mut peer.session, &mut packets)?;
                         transfer.join.poll(
                             &self.gate,
                             *player,
                             &world.content,
+                            &mut peer.session,
+                            &mut packets,
+                        )?;
+                        transfer.join.play(
+                            entry::Context {
+                                game: &self.game,
+                                gate: &self.gate,
+                                content: &world.content,
+                                player: *player,
+                                session: peer.id,
+                                slot: transfer.slot,
+                                username,
+                                ip: *address.ip(),
+                            },
                             &mut peer.session,
                             &mut packets,
                         )?;
@@ -365,7 +473,7 @@ impl Listener {
             match socket.send_to(&packet, address).await {
                 Ok(size) => ensure!(size == packet.len(), "partial UDP send"),
                 Err(error) if peer_error(&error) => {
-                    self.peers.remove(&address);
+                    self.remove(address);
                     self.warning(error);
                     break;
                 }
@@ -410,7 +518,10 @@ pub(super) async fn run(
     let policy = settings.auth;
     let (gate, jobs) = Gate::new(policy);
     let worker = tokio::task::spawn_blocking(move || auth::work(db, policy, jobs));
-    let result = serve(Listener::new(settings, secret, gate), world).await;
+    let (game, simulation) = game::Game::channel(policy.max_players);
+    let clock = tokio::spawn(simulation.run(gate.writer(), world.content.reset_id));
+    let result = serve(Listener::new(settings, secret, gate, game), world).await;
+    clock.await.context("simulation stopped unexpectedly")??;
     worker
         .await
         .context("account worker stopped unexpectedly")?;
@@ -432,6 +543,7 @@ fn startup(listener: &Listener, world: &Bootstrap) {
         name = %config.name,
         address = %listener.local,
         max_players = config.auth.max_players,
+        pending_handshakes = listener.pending_budget,
         "UDP server started"
     );
     tracing::info!(

@@ -71,6 +71,9 @@ fn peer() -> Peer {
         .receive_at(fixture!("ack"), Duration::from_millis(40))
         .unwrap();
     Peer {
+        id: world::simulation::SessionId(1),
+        guid: session.client().unwrap(),
+        handshake_bytes: 64 * 1024,
         started: Instant::now(),
         session,
         span: tracing::Span::none(),
@@ -201,6 +204,172 @@ fn denial_ack() {
     assert_eq!(peer.session.phase(), Phase::Closing);
 }
 
+/// Admits a primary survivor through `listener` and returns the pending ConnectedPlayer ACK.
+///
+/// The synthetic peer at `address` acknowledges all other data before returning.
+///
+/// # Errors
+///
+/// Propagates world setup, simulation, transport and timer failures.
+///
+/// # Panics
+///
+/// Fails if the clock echo changes, a local reply or initial lighting is
+/// missing or duplicated, or a datagram uses the wrong delivery mode.
+async fn pending_visit(
+    listener: &mut crate::udp::Listener,
+    address: SocketAddrV4,
+) -> anyhow::Result<Vec<u8>> {
+    use crate::{bootstrap, udp::entry::Context};
+    use protocol::raknet::{Ack, SystemIndex};
+
+    let world = bootstrap::prepare(&listener.settings, &Connection::open_in_memory()?)?;
+    let mut current = peer();
+    // The transport fixture has already sampled a 40 ms ACK.
+    current.started -= Duration::from_millis(40);
+    let mut transfer = Transfer::new(Slot(0));
+    let context = Context {
+        game: &listener.game,
+        gate: &listener.gate,
+        content: &world.content,
+        player: PlayerId(81),
+        session: current.id,
+        slot: transfer.slot,
+        username: "Tester",
+        ip: *address.ip(),
+    };
+    let position = [10770.5, 10271.5, 0.0];
+    let mut out = Vec::new();
+    let entry = &mut transfer.join.entry;
+    // The client's cached TimeSync retains the server reading across a resample.
+    let mut resample = *fixture!("connect-time");
+    for reading in [41_i64, 42] {
+        resample[3..11].copy_from_slice(&reading.to_be_bytes());
+        entry.receive(
+            &resample,
+            &context,
+            position,
+            &mut current.session,
+            &mut out,
+        )?;
+        let Datagram::Data { records, .. } = Datagram::decode(out.last().unwrap())? else {
+            panic!("expected a clock sample");
+        };
+        assert_eq!(&records[0].body[..11], &resample[..11]);
+        resample[11..].copy_from_slice(&records[0].body[11..]);
+    }
+    let clock_replies = out.len();
+    entry.receive(
+        fixture!("connect-request"),
+        &context,
+        position,
+        &mut current.session,
+        &mut out,
+    )?;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while out.len() == clock_replies {
+            entry.poll(&context, position, &mut current.session, &mut out)?;
+            if out.len() == clock_replies {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        Ok::<_, SessionError>(())
+    })
+    .await??;
+    current.admission = Admission::Authorized {
+        username: context.username.to_owned(),
+        key: context.username.to_lowercase(),
+        player: context.player,
+        transfer,
+    };
+    listener.clients.insert(current.guid, SystemIndex(0));
+    listener.peers.insert(address, current);
+    let mut withheld = None;
+    let mut lighting = 0;
+    for wire in out {
+        let Datagram::Data {
+            sequence, records, ..
+        } = Datagram::decode(&wire)?
+        else {
+            panic!("expected reliable admission data")
+        };
+        let ack = Datagram::Ack(Ack {
+            first: sequence,
+            last: sequence,
+        })
+        .encode()?;
+        for record in &records {
+            if record.body.starts_with(&[0x86, 0, 191, 0]) {
+                assert!(withheld.is_some(), "lighting must follow the local player");
+                assert!(matches!(record.delivery, Delivery::Reliable(_)));
+                assert_eq!(record.body.len(), 152);
+                let ambient = f32::from_be_bytes(record.body[40..44].try_into()?);
+                assert!(ambient > 0.7, "the initial morning must be lit");
+                lighting += 1;
+            }
+        }
+        if records.iter().any(|r| r.body.starts_with(&[0x86, 0, 7])) {
+            assert!(withheld.replace(ack).is_none());
+        } else {
+            listener.receive(address, &ack);
+        }
+    }
+    assert_eq!(lighting, 1, "expected one initial climate snapshot");
+    Ok(withheld.expect("no ConnectedPlayer reply"))
+}
+
+/// Counts a world visit only on its own first ACK and releases cancelled reservations.
+///
+/// # Errors
+///
+/// Propagates admission, queue and simulation shutdown errors.
+///
+/// # Panics
+///
+/// Fails on an early, late, duplicate or misattributed visit, a lost session,
+/// or leaked queue capacity after the player disconnects.
+#[tokio::test]
+async fn world_visit_receipt() -> anyhow::Result<()> {
+    use crate::{
+        settings::Settings,
+        udp::{Listener, game::Game},
+    };
+
+    let address = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 2), 30000);
+    for confirmed in [false, true] {
+        let mut settings = Settings::default();
+        settings.auth.max_players = 1;
+        let (gate, mut jobs) = Gate::new(settings.auth);
+        let (game, owner) = Game::channel(1);
+        let task = tokio::spawn(owner.run(gate.writer(), 1));
+        let mut listener = Listener::new(settings, Vec::new(), gate, game);
+        let ack = pending_visit(&mut listener, address).await?;
+        assert!(jobs.is_empty());
+        assert!(matches!(
+            listener.gate.reserve_visit(),
+            Err(SessionError::Limit)
+        ));
+        if confirmed {
+            listener.receive(address, &ack);
+            let Work::Visit { player, ip } = jobs.try_recv()? else {
+                panic!("expected one confirmed visit")
+            };
+            assert_eq!(player, PlayerId(81));
+            assert_eq!(ip, *address.ip());
+            listener.receive(address, &ack);
+            assert!(listener.peers.contains_key(&address));
+        }
+        // A dropped peer releases both the unconsumed visit permit and world membership.
+        drop(listener.remove(address).expect("missing world entry"));
+        listener.receive(address, &ack);
+        assert!(jobs.is_empty());
+        drop(listener.gate.reserve_visit()?);
+        drop(listener);
+        tokio::time::timeout(Duration::from_secs(2), task).await???;
+    }
+    Ok(())
+}
+
 /// Attempt limits expire, pending checks time out and queued work remains bounded.
 ///
 /// # Panics
@@ -210,6 +379,7 @@ fn denial_ack() {
 fn budgets() {
     let ip = Ipv4Addr::LOCALHOST;
     let (mut gate, mut jobs) = Gate::new(Auth {
+        max_players: 16,
         attempts_per_minute: 1,
         ..Auth::default()
     });
@@ -234,6 +404,72 @@ fn budgets() {
         gate.start(&other, ip, &sample(), std::iter::empty()).err(),
         Some(Reject::Busy)
     );
+}
+
+/// A full world may submit one account check or profile read per reserved slot.
+///
+/// The worker deliberately remains idle during each burst. This exercises the
+/// channel bound independently of machine speed and SQLite performance.
+///
+/// # Panics
+///
+/// Fails on a lost reservation, duplicate slot, early denial or missing profile.
+#[test]
+fn full_world_admission_bursts() {
+    let policy = Auth {
+        max_players: 128,
+        attempts_per_minute: 256,
+        ..Auth::default()
+    };
+    let (mut gate, mut jobs) = Gate::new(policy);
+    let mut peers = Vec::new();
+    let ip = Ipv4Addr::LOCALHOST;
+    for number in 0..128u8 {
+        let mut current = peer();
+        let mut body = sample();
+        body[5..11].copy_from_slice(format!("qa{number:04}").as_bytes());
+        current.admission = gate.start(&current, ip, &body, peers.iter()).unwrap();
+        assert!(
+            matches!(current.admission, Admission::Checking { slot, .. } if slot == Slot(number))
+        );
+        peers.push(current);
+    }
+    assert_eq!(
+        gate.start(&peer(), ip, &sample(), peers.iter()).err(),
+        Some(Reject::ServerFull)
+    );
+    for (number, current) in peers.iter_mut().enumerate() {
+        let player = PlayerId(i64::try_from(number).unwrap() + 1);
+        login_job(&mut jobs)
+            .reply
+            .send(Ok(Grant {
+                player,
+                registered: true,
+            }))
+            .unwrap();
+        assert!(current.poll_login().unwrap().is_empty());
+        assert_eq!(current.player(), Some(player));
+    }
+    let mut waiting = Vec::new();
+    for current in &peers {
+        let (result, receiver) = oneshot::channel();
+        gate.profile(crate::profiles::Job {
+            player: current.player().unwrap(),
+            reset_id: 1,
+            create: None,
+            result,
+        })
+        .unwrap();
+        waiting.push(receiver);
+    }
+    assert_eq!(jobs.len(), peers.len());
+    for current in &peers {
+        let Work::Profile(job) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(Some(job.player), current.player());
+        assert!(!job.result.is_closed());
+    }
 }
 
 /// Concurrent reservations own distinct slots. Released slots are reused.
@@ -347,6 +583,9 @@ fn world_delivery() {
 
 /// Only a terminal empty response opens the queue, for both captured rosters.
 ///
+/// The returning roster keeps the captured profile envelope fields but
+/// replaces the scrubbed character with a valid save from this test world.
+///
 /// # Errors
 ///
 /// Propagates transport, resource preparation and message decoding failures.
@@ -356,18 +595,21 @@ fn world_delivery() {
 /// Fails on an early admission, missing database work or incorrect ordering.
 #[test]
 fn roster_before_queue() -> anyhow::Result<()> {
-    use crate::{bootstrap::Content, profiles::Answer, udp::join::Join};
-    let media: Vec<_> = (0..352)
-        .map(|id| format!("00000000-0000-0000-0000-{id:012x}"))
-        .collect();
-    let content = Content {
-        resources: protocol::loading::Resources::new(1, &media)?,
-        definitions: Default::default(),
-        spawns: vec![],
-        station: vec![],
-        fishing: vec![],
-        reset_id: 1,
+    use crate::{bootstrap, profiles::Answer, settings::Settings, udp::join::Join};
+    use protocol::{character, create::CreatePlayer, profile::Reply};
+
+    let content = bootstrap::prepare(&Settings::default(), &Connection::open_in_memory()?)?.content;
+    let Reply::Present { position, name, .. } = Reply::decode(fixture!("present-zero"))? else {
+        anyhow::bail!("expected a returning survivor");
     };
+    let request = CreatePlayer::decode(fixture!("create-player"))?;
+    let saved = character::initial(&request, position, &content.definitions)?;
+    let returning = Reply::Present {
+        position,
+        name,
+        character: &saved,
+    }
+    .encode()?;
     for (present, skip_end) in [(false, false), (true, false), (true, true)] {
         let (gate, mut jobs) = Gate::new(Auth::default());
         let mut session = peer().session;
@@ -385,7 +627,7 @@ fn roster_before_queue() -> anyhow::Result<()> {
         assert_eq!(job.reset_id, content.reset_id);
         assert!(job.create.is_none());
         let packet = if present {
-            fixture!("present-zero").to_vec()
+            returning.clone()
         } else {
             fixture!("absent-zero").to_vec()
         };
@@ -433,6 +675,44 @@ fn roster_before_queue() -> anyhow::Result<()> {
             Err(SessionError::Unexpected)
         ));
     }
+    Ok(())
+}
+
+/// A valid profile envelope cannot authorize a scrubbed character save.
+///
+/// # Errors
+///
+/// Propagates world setup, request and storage queue failures.
+///
+/// # Panics
+///
+/// Fails if the session returns the inert fixture to a client, advances to
+/// the queue or reports a different failure from the appearance check.
+#[test]
+fn reject_scrubbed_character_before_delivery() -> anyhow::Result<()> {
+    use crate::{bootstrap, profiles::Answer, settings::Settings, udp::join::Join};
+
+    let content = bootstrap::prepare(&Settings::default(), &Connection::open_in_memory()?)?.content;
+    let (gate, mut jobs) = Gate::new(Auth::default());
+    let mut session = peer().session;
+    let mut join = Join::default();
+    let mut out = Vec::new();
+    let player = PlayerId(3);
+    join.receive(fixture!("profile-zero"))?;
+    join.poll(&gate, player, &content, &mut session, &mut out)?;
+    let Work::Profile(job) = jobs.try_recv()? else {
+        anyhow::bail!("expected a lookup for slot zero");
+    };
+    let answer = Answer::Profile {
+        packet: fixture!("present-zero").to_vec(),
+        present: true,
+    };
+    assert!(job.result.send(answer).is_ok());
+    assert!(matches!(
+        join.poll(&gate, player, &content, &mut session, &mut out),
+        Err(SessionError::Mismatch)
+    ));
+    assert!(out.is_empty());
     Ok(())
 }
 

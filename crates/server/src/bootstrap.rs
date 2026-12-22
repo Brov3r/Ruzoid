@@ -24,6 +24,10 @@ pub(crate) struct Content {
     pub(crate) spawns: Vec<(String, Vec<world::Profession>)>,
     /// Saved world key for all profile queries.
     pub(crate) reset_id: i32,
+    /// Emergency frequency advertised in ConnectionDetails, in kHz.
+    pub(crate) frequency: u32,
+    /// Persistent world creation time in Unix seconds.
+    pub(crate) last_wipe: u32,
 }
 
 /// Read-only world data shared across the UDP loop.
@@ -154,6 +158,8 @@ pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Pr
         definitions,
         spawns,
         reset_id: world.reset_id,
+        frequency: world.frequency,
+        last_wipe: world.last_wipe,
     };
     Ok(Prepared {
         setup: Bootstrap {

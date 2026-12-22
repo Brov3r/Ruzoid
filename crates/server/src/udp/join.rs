@@ -1,5 +1,7 @@
 //! Ordered profile scan, immediate queue admission and first character commit.
 use super::auth::Gate;
+use super::entry::{Context, Entry};
+use super::replication::Viewer;
 use crate::{
     accounts::PlayerId,
     bootstrap::Content,
@@ -8,9 +10,11 @@ use crate::{
 use net::{Session, SessionError};
 use protocol::{
     character,
+    connected::{Appearance, OnlineId},
     create::CreatePlayer,
     loading::{Resource, Service},
     login::{ClientMessage, PlayerSlot},
+    movement::player_data_request,
     profile::Reply,
     raknet::Channel,
     terrain,
@@ -42,7 +46,7 @@ enum Stage {
     Terrain,
     /// The new character is durable and has been returned to its creator.
     Created,
-    /// Loading has finished. Further simulation packets are outside this phase.
+    /// Loading has finished. The entry handler owns all subsequent messages.
     Done,
 }
 
@@ -53,10 +57,20 @@ pub(super) struct Join {
     stage: Stage,
     /// Pending complete messages, bounded per timer interval.
     inbox: VecDeque<Vec<u8>>,
+    /// Optional requests buffered separately from storage, entry and terrain.
+    actions: VecDeque<Vec<u8>>,
     /// A saved primary character prevents another CreatePlayer.
     returning: bool,
     /// At least one chunk list has been requested.
     terrain: bool,
+    /// Authoritative position from the committed primary profile or its initial creation.
+    position: Option<[f32; 3]>,
+    /// Public parts of the persisted survivor until publication to the world.
+    appearance: Option<Appearance>,
+    /// Active neighbor subscriptions after local delivery confirmation.
+    viewer: Option<Viewer>,
+    /// World membership and the single outstanding ConnectedPlayer acknowledgment.
+    pub(super) entry: Entry,
 }
 
 /// Bounded transitions for an authenticated player.
@@ -67,6 +81,40 @@ impl Join {
     ///
     /// Rejects a repeated Login, unexpected first request or exhausted queue.
     pub(super) fn receive(&mut self, body: &[u8]) -> Result<(), SessionError> {
+        if matches!(self.stage, Stage::Done)
+            && matches!(
+                body,
+                [0x86, 0, 35 | 36 | 87 | 177 | 184 | 187 | 208 | 216, ..]
+                    | [0x86, 1, 16 | 18 | 41, ..]
+            )
+        {
+            if !matches!(self.entry, Entry::InWorld { visit: None, .. })
+                && !matches!(body, [0x86, 0, 187 | 208 | 216, ..])
+            {
+                tracing::trace!("ignored player action before entry confirmation");
+                return Ok(());
+            }
+            if self.actions.len() < 16 && body.len() <= 2400 {
+                self.actions.push_back(body.to_vec());
+            } else {
+                tracing::trace!(length = body.len(), "ignored excessive player request");
+            }
+            return Ok(());
+        }
+        if matches!(self.stage, Stage::Done) && body.starts_with(&[0x86, 0, 15]) {
+            let id = player_data_request(body).map_err(|_| SessionError::Unexpected)?;
+            if let Some(viewer) = &mut self.viewer {
+                viewer.request(id);
+            }
+            return Ok(());
+        }
+        if matches!(self.stage, Stage::Done) && body.starts_with(&[0x86, 0, 13]) {
+            self.entry.movement(body);
+            return Ok(());
+        }
+        if matches!(self.stage, Stage::Done) && !self.entry.handles(body)? {
+            return Ok(());
+        }
         if self.inbox.len() >= 16 || body.len() > 16384 {
             return Err(SessionError::Limit);
         }
@@ -133,6 +181,17 @@ impl Join {
             };
             let packet = match answer {
                 Answer::Profile { packet, present } => {
+                    if present {
+                        let Reply::Present {
+                            position,
+                            character,
+                            ..
+                        } = Reply::decode(&packet).map_err(|_| SessionError::Unexpected)?
+                        else {
+                            return Err(SessionError::Mismatch);
+                        };
+                        self.prepare(position, character, content)?;
+                    }
                     self.returning = present;
                     self.stage = if present { Stage::End } else { Stage::Queue };
                     tracing::debug!(present, "primary character lookup completed");
@@ -146,7 +205,7 @@ impl Join {
             };
             out.extend(session.send(&packet, Some(Channel(0)))?);
         }
-        while session.pending_count() < 20 {
+        while !matches!(self.stage, Stage::Done) && session.pending_count() < 20 {
             let Some(body) = self.inbox.pop_front() else {
                 break;
             };
@@ -190,20 +249,92 @@ impl Join {
                     if !self.returning && self.terrain && body.starts_with(&[0x86, 0, 5]) =>
                 {
                     let new = create(&body, content)?;
+                    self.prepare(new.position, &new.bytes, content)?;
                     self.submit(gate, player, content, Some(new))?;
                     break;
                 }
                 Stage::Terrain | Stage::Created => {
                     self.map(&body, content, session, out)?;
                 }
-                Stage::Done => {
-                    tracing::debug!("world simulation unavailable after loading");
-                    out.extend(session.kick()?);
-                    break;
-                }
                 _ => return Err(SessionError::Unexpected),
             }
         }
+        Ok(())
+    }
+
+    /// Processes joined traffic using authenticated `context` and the saved position.
+    ///
+    /// Appends replies for `session` to `out` without waiting on the tick or SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing characters, repeated entry, invalid requests and exhausted buffers.
+    pub(super) fn play(
+        &mut self,
+        context: Context<'_>,
+        session: &mut Session,
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), SessionError> {
+        if !matches!(self.stage, Stage::Done) {
+            return Ok(());
+        }
+        let position = self.position.ok_or(SessionError::Unexpected)?;
+        while session.pending_count() < 20 {
+            let Some(body) = self.inbox.pop_front() else {
+                break;
+            };
+            if matches!(body.as_slice(), [0x86, 0, 41 | 194, ..]) {
+                self.map(&body, context.content, session, out)?;
+            } else {
+                self.entry
+                    .receive(&body, &context, position, session, out)?;
+                if body.starts_with(&[0x86, 0, 210]) && self.actions.len() < 16 {
+                    self.actions.push_back(body);
+                }
+            }
+        }
+        self.entry.poll(&context, position, session, out)?;
+        if self.viewer.is_none()
+            && let Entry::InWorld {
+                membership,
+                visit: None,
+            } = &self.entry
+        {
+            self.viewer = membership.publish(
+                context.game,
+                OnlineId(i16::from(context.slot.0) * 4),
+                context.username,
+                &mut self.appearance,
+            )?;
+        }
+        if let Some(viewer) = &mut self.viewer {
+            context.game.actions(context.session, &mut self.actions)?;
+            viewer.poll(context.game, context.session, session, out)?;
+        }
+        Ok(())
+    }
+
+    /// Retains the validated public appearance from `character` at `position`.
+    ///
+    /// Uses the same `content` definitions for creation and subsequent arrivals.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a save incompatible with this world's character rules.
+    fn prepare(
+        &mut self,
+        position: [f32; 3],
+        character: &[u8],
+        content: &Content,
+    ) -> Result<(), SessionError> {
+        let inventory = character::Inventory::from_character(character, &content.definitions)
+            .map_err(|error| {
+                tracing::debug!(%error, "could not validate public character appearance");
+                SessionError::Mismatch
+            })?;
+        let appearance = inventory.appearance().map_err(|_| SessionError::Mismatch)?;
+        self.position = Some(position);
+        self.appearance = Some(appearance);
         Ok(())
     }
 

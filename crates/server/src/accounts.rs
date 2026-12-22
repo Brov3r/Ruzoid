@@ -43,7 +43,7 @@ pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
         ) STRICT;
         PRAGMA user_version=1;",
         )?,
-        1 | 2 => {
+        1..=3 => {
             tx.prepare("SELECT id, username, password_phc, created_at FROM players LIMIT 0")?;
         }
         _ => anyhow::bail!("unsupported database schema version {version}"),
@@ -51,20 +51,26 @@ pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
     if version < 2 {
         migrate(&tx)?;
     }
+    if version < 3 {
+        add_ip_history(&tx)?;
+    }
     tx.prepare(
         "SELECT username_key,game_credential,registered_ip,last_login FROM players LIMIT 0",
     )?;
     tx.prepare("SELECT username_key, reason FROM bans LIMIT 0")?;
+    tx.prepare(
+        "SELECT player_id, ip, first_seen, last_seen, connections FROM player_ip_history LIMIT 0",
+    )?;
+    tx.prepare(
+        "SELECT player_id, username, ip, first_seen, last_seen, connections
+         FROM player_ip_summary LIMIT 0",
+    )?;
     tx.commit()?;
     Ok(db)
 }
 
-/// Stable database identity for an admitted player.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlayerId(
-    /// SQLite primary key, independent of transport identity.
-    pub(crate) i64,
-);
+/// Stable SQLite account identifier used by both admission and simulation.
+pub(crate) use world::simulation::PlayerId;
 
 /// Successful admission to the world setup boundary.
 #[derive(Debug, PartialEq, Eq)]
@@ -102,6 +108,64 @@ fn migrate(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
         .context("migrate unique account names")?;
     }
     tx.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+/// Adds one connection counter per account and IPv4 address to version 2 storage.
+///
+/// The caller commits `tx` after validating the complete schema. Registration
+/// and Login alone do not prove world entry, so the history starts empty.
+///
+/// # Errors
+///
+/// Returns SQLite schema or version errors. Roll back `tx` on failure.
+fn add_ip_history(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE player_ip_history (
+            player_id INTEGER NOT NULL REFERENCES players(id),
+            ip INTEGER NOT NULL CHECK(ip BETWEEN 0 AND 4294967295),
+            first_seen INTEGER NOT NULL DEFAULT (unixepoch()),
+            last_seen INTEGER NOT NULL DEFAULT (unixepoch()) CHECK(last_seen>=first_seen),
+            connections INTEGER NOT NULL DEFAULT 1 CHECK(connections>0),
+            PRIMARY KEY(player_id, ip)
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX player_ip_by_address ON player_ip_history(ip, player_id);
+        CREATE VIEW player_ip_summary AS
+        SELECT h.player_id, p.username,
+               printf('%d.%d.%d.%d', h.ip >> 24, (h.ip >> 16) & 255,
+                      (h.ip >> 8) & 255, h.ip & 255) AS ip,
+               h.first_seen, h.last_seen, h.connections
+        FROM player_ip_history h JOIN players p ON p.id=h.player_id;",
+    )?;
+    tx.pragma_update(None, "user_version", 3)?;
+    Ok(())
+}
+
+/// Counts an acknowledged world admission for `player` from the transport's `ip`.
+///
+/// Call once on the worker owning `db` after the client acknowledges the
+/// reliable `ConnectedPlayer` response. IPv4 uses the same unsigned integer
+/// representation as registration. A single atomic upsert preserves the
+/// first observation, advances the last timestamp in Unix seconds without
+/// moving backwards and counts reconnects within the same second.
+///
+/// # Errors
+///
+/// Propagates storage failures and rejects references to unknown accounts.
+pub(crate) fn record_connection(
+    db: &Connection,
+    player: PlayerId,
+    ip: Ipv4Addr,
+) -> anyhow::Result<()> {
+    let rows = db
+        .prepare_cached(
+            "INSERT INTO player_ip_history(player_id, ip) VALUES(?1, ?2)
+             ON CONFLICT(player_id, ip) DO UPDATE SET
+               last_seen=max(player_ip_history.last_seen, excluded.last_seen),
+               connections=player_ip_history.connections+1",
+        )?
+        .execute(params![player.0, u32::from(ip)])?;
+    ensure!(rows == 1, "connection history was not recorded");
     Ok(())
 }
 

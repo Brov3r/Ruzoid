@@ -11,8 +11,8 @@ pub(super) struct Transfer {
     next: usize,
     /// All details have been submitted to the reliable sender.
     sent: bool,
-    /// Profile and world loading stages after all details have been submitted.
-    pub(super) join: super::join::Join,
+    /// Profile loading and observer state allocated only for authenticated peers.
+    pub(super) join: Box<super::join::Join>,
 }
 
 /// Bounded send and receive transitions for one world admission.
@@ -23,7 +23,7 @@ impl Transfer {
             slot,
             next: 0,
             sent: false,
-            join: super::join::Join::default(),
+            join: Box::default(),
         }
     }
 
