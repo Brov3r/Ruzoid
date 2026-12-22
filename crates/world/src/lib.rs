@@ -1,6 +1,7 @@
-//! Ruzoid spawn regions and deterministic initial conditions for Build 42.
+//! Ruzoid spawn regions, initial conditions and live player membership for Build 42.
 //!
-//! The caller owns persistence and the game clock. Reopening the same world
+//! The caller owns persistence and advances the [simulation] clock.
+//! Reopening the same world
 //! with its saved seed and creation time preserves its reset identity.
 //!
 //! # Examples
@@ -13,6 +14,9 @@
 //! ```
 use serde::Deserialize;
 use thiserror::Error;
+
+pub mod simulation;
+pub mod visibility;
 
 /// A profession name and the ordered XYZ positions available to it. See [regions].
 pub type Profession = (String, Vec<[i32; 3]>);
