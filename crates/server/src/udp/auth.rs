@@ -36,6 +36,11 @@ pub(super) struct Job {
 
 /// Bounded serial work for a single SQLite owner.
 pub(super) enum Work {
+    /// Atomic inventory and optional floor save with completion notification.
+    Inventory(
+        /// Checked proposal prepared by the world owner.
+        super::replication::items::Job,
+    ),
     /// Password admission and possible registration.
     Login(
         /// Private login fields.
@@ -74,6 +79,10 @@ pub(super) enum Work {
 pub(super) fn work(mut db: Connection, policy: Auth, mut jobs: mpsc::Receiver<Work>) {
     while let Some(work) = jobs.blocking_recv() {
         let mut job = match work {
+            Work::Inventory(request) => {
+                request.run(&mut db);
+                continue;
+            }
             Work::Login(job) => job,
             Work::Profile(request) => {
                 request.run(&db);

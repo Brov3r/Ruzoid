@@ -69,6 +69,8 @@ pub(super) struct Join {
     position: Option<[f32; 3]>,
     /// Public parts of the persisted survivor until publication to the world.
     appearance: Option<Appearance>,
+    /// Trusted inventory accompanying this appearance until membership publication.
+    inventory: Option<character::Inventory>,
     /// Active neighbor subscriptions after local delivery confirmation.
     viewer: Option<Viewer>,
     /// World membership and the single outstanding ConnectedPlayer acknowledgment.
@@ -91,8 +93,12 @@ impl Join {
         if matches!(self.stage, Stage::Done)
             && matches!(
                 body,
-                [0x86, 0, 35 | 36 | 87 | 177 | 184 | 187 | 208 | 216, ..]
-                    | [0x86, 1, 16 | 18 | 41, ..]
+                [
+                    0x86,
+                    0,
+                    35 | 36 | 87 | 120 | 121 | 122 | 177 | 184 | 187 | 208 | 216,
+                    ..
+                ] | [0x86, 1, 16 | 18 | 41, ..]
             )
         {
             if !matches!(self.entry, Entry::InWorld { visit: None, .. })
@@ -312,6 +318,7 @@ impl Join {
                 OnlineId(i16::from(context.slot.0) * 4),
                 context.username,
                 &mut self.appearance,
+                &mut self.inventory,
             )?;
         }
         if let Some(viewer) = &mut self.viewer {
@@ -342,6 +349,7 @@ impl Join {
                 SessionError::Mismatch
             })?;
         let appearance = inventory.appearance().map_err(|_| SessionError::Mismatch)?;
+        self.inventory = Some(inventory);
         self.position = Some(position);
         self.appearance = Some(appearance);
         Ok(())

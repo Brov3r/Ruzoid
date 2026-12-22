@@ -1,9 +1,44 @@
 # Running Ruzoid
 
-Run from the desired working directory. On first startup the executable
-creates `server.toml` from the embedded [template](../server.example.toml)
-and reads it immediately. Subsequent starts preserve existing settings and
-comments. Keep the local file private and out of version control.
+## Player services
+
+The [event manager](EVENTS.md) handles admission, player interactions
+and equipment policies. After local entry acknowledgment, the tick owns player visibility, chat
+membership and medical invitations. General chat reaches all confirmed
+players except the author. Say and shout use horizontal distances strictly
+below 30 and 60 tiles. Messages containing angle brackets are rejected to
+keep untrusted markup out of the client. Private conversations are bound
+to two live sessions, with up to 16 partners per player. A departure
+revokes both memberships. **UNVERIFIED** — whether a remaining client's
+old tab is reusable after the other party reconnects.
+
+An examination requires two visible players within two tiles on each
+horizontal axis, with vertical separation below one level. A single
+invitation can remain pending for 30 seconds. An acceptance consumes
+it once. There is no remote treatment or health disclosure yet.
+
+Each second, one player may request one roster, issue four social requests
+and submit up to 40 presentation and radio events. A separate bounded
+queue protects entry and departure reservations. The network side checks
+observer generations before forwarding visual events. Each observer has
+32 service and 32 effect slots. Overload can drop optional events before
+transport. Server time and dry puddles refresh every ten active seconds.
+Clear-weather lighting refreshes every ten game minutes, currently 37.5
+active seconds. The world clock pauses when empty.
+
+The server and its account commands resolve files relative to the executable
+in every build. The working directory does not affect which world is opened.
+On first startup Ruzoid creates `server.toml` from the embedded
+[template](../server.example.toml) and reads it immediately. Subsequent
+starts preserve existing settings and comments. Keep local files private.
+
+```text
+server.exe
+server.toml
+data/
+    players.sqlite3
+logs/
+```
 
 ## Standalone startup
 
@@ -11,13 +46,22 @@ comments. Keep the local file private and out of version control.
 cargo run -p server
 ```
 
-For deployment, build with `cargo build --release -p server` and run the
-resulting `server.exe` from a writable directory. A fresh server needs only
-the executable. Rust prepares the supported starting wardrobe, the four
-regions, time settings and shared network messages before opening the
-socket. Startup never reads game installations, captures or game saves.
+With the default Cargo layout, `cargo run -p server` uses files in
+`target/debug/`. A clean build directory can erase a development world.
+For deployment, build with `cargo build --release -p server` and copy
+`server.exe` to a dedicated writable directory outside `target/`.
+A fresh server needs only the executable. Rust prepares the supported
+starting wardrobe, the four regions, time settings and shared network
+messages before opening the socket. Startup never reads game installations,
+captures or game saves.
 
-Keep `server.toml` and the SQLite database together when moving a world.
+When moving a world, stop the server, back up `server.toml` and the entire
+`data/` directory, then put both beside the new executable. If upgrading
+from a version with configurable storage, remove the old `database` key
+from the configuration and place the existing database at
+`data/players.sqlite3` before starting. An absent database creates a new
+world. Ruzoid does not search other directories for older files.
+
 The `world_state` row stores a random seed and a creation timestamp. The
 reset ID, emergency station and poisonous foods stay stable across restarts.
 Character saves use item IDs assigned by this server. Profiles produced
@@ -46,8 +90,8 @@ size limit is 64 KiB.
 | `banned_ips` | [] | IPv4 addresses refused during offline admission. |
 | `password` | empty | Server transport password. Up to 71 UTF-8 bytes. Empty permits a passwordless transport. |
 | `rcon.password` | empty | Separate administration secret reserved for RCON. There is no RCON listener yet. |
-| `database` | data/players.sqlite3 | SQLite file relative to the working directory or absolute. |
 | `auth.max_players` | 32 | Concurrent player slots including pending checks, 1–128. |
+| `auth.pending_handshakes` | 256 | Unauthenticated transports allowed at once, 1–1024. The reserve is independent of game slots. |
 | `auth.auto_register` | true | Allow first use of a valid unclaimed name to create an account. |
 | `auth.allow_non_ascii` | false | Allow non-ASCII names, subject to length and punctuation rules. |
 | `auth.max_accounts_per_ip` | 0 | Maximum online registrations from one IPv4 address. Zero disables the quota. |
@@ -59,7 +103,7 @@ size limit is 64 KiB.
 
 The two configured secrets are plaintext in this file. Restrict its file
 permissions and backups. Never reuse an account password here. The server
-computes the [Build 42 transport value](protocol/RELIABILITY.md) once before
+computes the [Build 42 transport value](protocol/packets/raknet-09-ConnectionRequest.md#password-boundary) once before
 starting Tokio. It is replayable on the wire. Keep the listener on a trusted
 network. Encryption, public Internet hardening and NAT traversal are outside
 the tested profile.
@@ -73,7 +117,7 @@ and session diagnostics use debug. The file writer keeps the existing
 
 ## Account storage
 
-Startup initializes or migrates SQLite schema version 2 before opening UDP.
+Startup initializes or migrates SQLite schema version 3 before opening UDP.
 Account commands share the database with a running server. They use console
 logging only, leaving the server's file rotation lock untouched. For `create`
 and `verify`, pipe one UTF-8 password via standard input from a trusted source.
@@ -94,7 +138,7 @@ A public ban reason may use up to 256 UTF-8 bytes without control characters
 or `#`. For example, `server account ban Tester "Rule violation"`.
 
 A local password may contain 1–1,024 UTF-8 bytes without line breaks or NUL.
-The CLI derives the [Build 42 credential](protocol/AUTHENTICATION.md).
+The CLI derives the [Build 42 credential](protocol/packets/game-001-Login.md).
 Server storage uses Argon2id with 19 MiB, two passes, one lane and a random
 16-byte salt per account, following the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
 The database stores the salted verifier, account name, last successful login
@@ -104,8 +148,132 @@ files and backups. The credential sent by the game is replayable.
 Legacy accounts stay reserved until a successful local `verify` converts
 them. A migration collision between case variants stops startup without
 discarding the original records. SQLite and hashing run on one blocking
-worker fed by a bounded queue of 16 requests. The UDP loop continues
-servicing other peers and retransmissions during password checks.
+worker. Its queue holds one outstanding operation per configured player
+slot, enough for a full wave of logins or profile requests. The UDP loop
+continues servicing peers and retransmissions during password checks.
+Disconnected sessions may leave work in the queue until the worker reaches
+it. Login deadlines still apply. Increasing the queue does not increase
+the hashing throughput of the single worker.
+
+### SQLite layout
+
+The database is `data/players.sqlite3`. The server initializes the
+account schema before opening UDP, then prepares character storage and
+restores the world. Offline account commands only initialize account
+storage. The schema version is recorded in `PRAGMA user_version`.
+
+| Table | Persisted fields and scope |
+| --- | --- |
+| `players` | Numeric account ID, original name, unique lowercase lookup key, salted PHC verifier, credential format flag, registration IPv4 as an integer, creation time and last login. Local accounts can lack an IP or login timestamp. |
+| `player_ip_history` | Primary key `(player_id, ip)`, first and last confirmed entry timestamps and a connection count. IPv4 uses the same integer format as registration. |
+| `support_tickets` | Positive ticket ID, account ID, private message, creation time and staff viewing flag. Each account can store up to ten distinct messages. |
+| `bans` | Lowercase name and public reason. A name can be banned before registration. IP bans live in `server.toml`. |
+| `world_state` | One row with the world seed and creation time. The server derives the reset ID from the saved world. |
+| `characters` | Primary key `(player_id, reset_id, slot)`, world version, X/Y/Z, creation time and a binary character record. The current schema accepts slot zero and version 253. |
+| `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
+
+Timestamps are Unix seconds. A new character is inserted before the client
+receives the creation reply. The binary record includes inventory and
+appearance. Reads enforce a 1–32768 byte limit and compare its embedded
+position with the coordinate columns. The position is updated in both
+representations by one conditional SQL statement. Corrupt or conflicting
+records are reported and left untouched. Edited chunks and explored
+tiles are not yet persisted. Keep the database and
+configuration private when backing them up.
+
+### Inventory and items on the floor
+
+The current actions cover removal of a worn garment (122) and placement
+of an unworn garment from the player's inventory on a nearby floor (120).
+The player must own the instance and stay within one tile per horizontal
+axis on the same floor. The request to remove the last garment is refused
+until an empty clothing update is verified. The server allows one pending
+operation per session, up to 16 new requests and 16 chunk lookups per second.
+Matching cancellations (121) bypass these two limits.
+
+The server chooses one second for removal and ten milliseconds for the
+single transfer form. A policy can [edit these times](EVENTS.md). The exact
+stock removal duration is **UNVERIFIED**. A successful removal updates
+appearance (17) and finishes the timed action. A committed transfer removes
+the instance (126), adds the floor object (129) and finishes the transfer.
+Failure after acceptance requires reloading the saved state. There is no
+verified rejection packet for that phase.
+
+The SQLite worker compares the previous character snapshot with the
+stored version before replacing its inventory. It excludes only the
+12 position bytes at offsets 10 through 21 and copies those bytes from
+the latest saved movement checkpoint. The coordinate columns stay intact.
+
+Dropping an item commits the character replacement and the world item
+in a single transaction. If a second player tries to drop an instance
+with the same ID in that world, the operation fails and the second
+player keeps the item. Different world reset IDs have separate namespaces.
+The current storage limits are 16 drops per square and 4096 per world.
+Reaching either limit leaves both the inventory and the floor unchanged.
+
+Startup loads the active world's floor entries in insertion order. Each
+record occupies 8 through 4096 bytes. The cached world message adds 56
+bytes and must match the record, identity and square. A malformed entry
+or an excessive count fails loading without silently discarding items.
+Nearby observers share the encoded payload. Chunk requests (216) can
+queue four deliveries per tick per observer, deduplicated within the
+generation. Redisplay after unloading and revisiting a chunk in the same
+session is **UNVERIFIED**.
+
+### Private support requests
+
+The server creates the auxiliary `support_tickets` table on opening the
+account database, including existing version 3 databases. It accepts
+[new tickets](protocol/packets/game-255-AddTicket.md) and
+[list requests](protocol/packets/game-257-ViewTickets.md) after the client
+acknowledges its own `ConnectedPlayer`. Both operations use the account ID
+from the session. The client cannot choose a different author or read
+another account's tickets. Staff replies are unsupported.
+
+The local policy limits each message to 2048 UTF-8 bytes and each account
+to ten tickets. Exact repeats by the same account return the existing list,
+including across reconnects. The creation packet has no unique request
+token. At capacity the existing list is returned unchanged. Tickets remain
+in the database across world changes. Protect the file and backups as
+private correspondence.
+
+The UDP owner coalesces refreshes and buffers up to four distinct new
+messages per session while a request is pending. The database worker
+handles at most one batch per second per session. A batch produces a
+single refreshed list in ascending ticket ID order. A full worker queue
+defers submission. Excess requests beyond the session buffer are ignored.
+
+### Connection history
+
+After `LoginQueueDone`, the server accepts `PlayerConnect` and sends
+`ConnectedPlayer`. When the client acknowledges that reliable response,
+the worker records the UDP peer address once for this admission. The ACK
+confirms delivery at the transport layer. Registration, a correct password,
+rejected joins and offline account commands create no history entries.
+The migration leaves earlier registration addresses in `players.registered_ip`
+and starts history empty. A new combination of account and address creates
+one row. Subsequent admissions increment the counter in place, even within
+the same second. The first timestamp stays fixed, and a clock rollback
+cannot decrease the last timestamp. No automatic expiry is configured.
+
+The read-only `player_ip_summary` view resolves the current login from
+`players` by stable account ID and displays IPv4 in
+dotted notation. Use a bound `:username` to see a player's addresses or
+replace the filter with `WHERE ip = :address` to find accounts sharing one.
+
+```sql
+SELECT username, ip, connections,
+       datetime(first_seen, 'unixepoch') AS first_seen_utc,
+       datetime(last_seen, 'unixepoch') AS last_seen_utc
+FROM player_ip_summary
+WHERE username = :username
+ORDER BY last_seen DESC;
+```
+
+For indexed lookups, query `player_ip_history` using either `player_id`
+or the numeric `ip`. The table retains no individual entry timeline.
+Restrict access to this information and its backups. Multiple players
+can share one public IP.
 
 ## Spawn overrides
 
@@ -144,18 +312,18 @@ It maintains independent receive windows and retransmission timers per source
 endpoint. A 20 ms timer drives retries and housekeeping. Handshake and fragment
 deadlines are 10 seconds, keepalive runs every 5 seconds and data inactivity
 expires a connection after 30 seconds. Local disconnect waits up to 2 seconds
-for feedback. See [reliability experiments](protocol/RELIABILITY.md).
+for feedback. See [reliability experiments](protocol/packets/raknet-Data.md).
 
 ## Login boundary
 
-The first game message must be one [method 1 Login](protocol/AUTHENTICATION.md).
+The first game message must be one [method 1 Login](protocol/packets/game-001-Login.md).
 Other methods are rejected. A pending check reserves both the canonical name
-and a player slot. Successful authentication starts [world setup](protocol/WORLD.md).
-[Profile lookup](protocol/PROFILE.md) returns one living primary character
+and a player slot. Successful authentication starts [world setup](protocol/packets/game-043-RequestData.md).
+[Profile lookup](protocol/packets/game-004-LoadPlayerProfile.md) returns one living primary character
 per account and reset ID, or an empty slot for the client editor.
 The server grants immediate queue admission after the final empty slot.
-It handles the [initial resources](protocol/LOADING.md) and
-[base terrain](protocol/TERRAIN.md). Use a clean test profile with the
+It handles the [initial resources](protocol/packets/game-043-RequestData.md#initial-resources) and
+[base terrain](protocol/packets/game-041-RequestZipList.md). Use a clean test profile with the
 unmodified 42.23.0 client and Steam disabled.
 
 For a new player, choose the unemployed profession without traits and
@@ -163,17 +331,133 @@ For a new player, choose the unemployed profession without traits and
 the spawn from the configured list. It builds a version-253 save and commits
 it to `characters` in SQLite before replying to `CreatePlayer`. Duplicate
 requests cannot replace this record. On reconnect, the server restores
-the same character, including its initial outfit and position.
+the same character, including its initial outfit and last saved position.
 
-The current implementation acknowledges `LoginQueueDone` and closes the
-connection at the next gameplay request. `PlayerConnect`, ongoing simulation
-and later changes to the save are outside this stage. `motd` is sent as
-`ServerWelcomeMessage` with the public options. Display in chat needs the
-later connected state. Never include secrets in that message.
+After [loading completes](protocol/packets/game-003-LoginQueueDone.md),
+Ruzoid handles [PlayerConnect](protocol/packets/game-006-PlayerConnect.md)
+and sends the [local player reply](protocol/packets/game-007-ConnectedPlayer.md).
+The public option `ServerWelcomeMessage` carries `motd`. Never include
+secrets in it. The stock client displayed the nonempty
+[greeting](protocol/packets/game-269-InitPlayerChat.md) in chat on entry.
 
-`auth.max_players` is the only player capacity setting. Valid old
-`max_connections` entries are accepted with a migration warning and ignored.
-A full game sends `ServerFull`. Authenticated players do not consume the
-internal allowance of 256 unfinished handshakes. Exhausting that temporary
-memory budget can still trigger RakNet `14`. IP bans use the earlier RakNet refusal `17`. The registration
-quota is a local policy for no-Steam and includes clients sharing one IP.
+### World loop
+
+The simulation task owns the active character map and clock. The UDP loop
+submits an authenticated account ID, connection generation, saved position
+and view width through a bounded FIFO. The queue holds two commands per
+configured player. Each admission reserves room for its matching departure
+before submitting a join. Even a disconnect before the next tick releases
+the reservation. A stale departure cannot remove a newer connection.
+
+The simulation wakes every 50 ms, consumes at most 256 commands per tick
+and advances by measured monotonic time only while populated. A missed
+deadline skips redundant wakeups. The clock does not scan idle characters.
+UDP retransmissions and SQLite jobs run separately. On admission, a
+one-shot reply supplies the clock snapshot for the local player.
+Time starts at 09:00 on July 9, 1993 each process start. A game day lasts
+90 active minutes. The clock resets on process restart. A separate
+[climate snapshot](protocol/packets/game-191-ClimateManagerPacket.md)
+sets light levels at entry using the active hour. The initial dry weather
+model does not simulate changing weather or switches in buildings.
+
+### Position checkpoints
+
+After delivery of the local reply, each session can report its primary
+character's [current tile](protocol/packets/game-013-PlayerUpdateReliable.md).
+The network owner retains the latest report between timer passes. The
+simulation checks the connection generation, world bounds and a travel
+allowance measured with its own clock. Each character starts with three
+tiles and earns 15 tiles per real second up to 30. Vertical travel also
+consumes a separate allowance of one floor, replenished at two floors
+per second. These are Ruzoid limits for walking. They do not validate
+collisions, vehicles or terrain.
+
+Changed positions are batched every five seconds and on departure. A
+disconnect includes the most recent pending sample. The simulation retries
+a saturated worker queue, holding back the same account's next profile
+read until the final checkpoint is queued ahead of it. The SQLite worker
+commits the batch in one transaction. Normal shutdown drains pending
+positions. A crash or storage failure can lose changes since the last
+successful commit. Idle players generate no periodic database writes.
+
+### Nearby survivors
+
+The tick publishes a survivor only after the client acknowledges its own
+[ConnectedPlayer](protocol/packets/game-007-ConnectedPlayer.md). New neighbors
+receive the authenticated name, current position, public appearance, clothing
+and initial experience. The private save stays with its owner. A
+[PlayerDataRequest](protocol/packets/game-015-PlayerDataRequest.md)
+can refresh only a currently visible generation. Requests coalesce by
+online ID, with one refresh per ID per second and one per viewer per pass.
+
+The world indexes current positions in 128-tile cells. Visibility is directed.
+Each observer's negotiated grid gives a horizontal half-width of 64 to 96
+tiles. The tick checks nearby cells around old and new positions on movement.
+Ordinary subscribers receive the latest validated on-foot report, including
+stationary reports, through an independent cursor on one shared payload.
+Moving out of range suppresses updates. The client expires the survivor
+after five seconds of silence. A disconnect closes the publisher and
+schedules [PlayerTimeout](protocol/packets/game-105-PlayerTimeout.md).
+
+Each observer has a bounded control queue sized at twice the player limit.
+Overflow closes that session. The UDP owner visits neighbors round-robin,
+offering at most eight new messages per 20 ms pass while fewer than 20
+datagrams are pending. A per-ID acknowledgment barrier keeps introductions,
+movement and reliable unordered removal in sequence across channels. A reused
+online ID cannot replace its former owner before the removal is acknowledged.
+
+The spatial tests include 1,025 sessions in one cell. The relay test
+uses 1,024 synthetic online IDs in 512 isolated pairs. Each observer
+receives its neighbor's introduction and most recent sample after four
+updates. One member of each pair then departs. Dense crowds still
+require work proportional to the number of interested neighbors per update.
+The stock game limit remains 128 admitted primary players. Transport tests
+and simulated IDs measure separate parts of the server.
+
+Pickup, putting clothes back on, general container transfers, combat and
+vehicles are outside this stage. No special administrator visibility rules apply.
+Unimplemented gameplay messages are ignored after loading and identified
+by their numeric ID at trace level.
+
+### Transport and player capacity
+
+`auth.max_players` controls game slots. Valid legacy `max_connections`
+entries are accepted with a migration warning and ignored. A full game
+sends `ServerFull`. A full `auth.pending_handshakes` reserve returns RakNet
+`14` before Login. Authenticated players no longer count against that
+reserve. IP bans use RakNet `17`. The registration quota and attempt
+limit apply to all clients sharing one IPv4 address.
+
+The listener permits up to 256 offline requests per second, including
+status pings and both open-connection requests. A pending session has
+a cumulative 64 KiB input budget from Request 2 through authentication.
+Each live transport owns a distinct [RakNet index](protocol/packets/raknet-10-ConnectionAccepted.md#multi-peer-transport-and-voice).
+The server reuses released indices independently of database player IDs
+and [game connection slots](protocol/packets/game-043-RequestData.md#capacity-and-identities).
+
+### Loopback checks on 2026-12-22
+
+The following Windows release runs used isolated databases, logging to
+the console at warning level, and synthetic UDP endpoints. Timings
+include the local driver and are specific to this machine.
+
+| Workload | Observed result |
+| --- | --- |
+| 1024 pending connections, paced over 10.44 s, login timeout 90 s | 1024 simultaneous transports, indices 0–1023, 1024 ordered disabled-voice replies. The next endpoint received `14`. |
+| Three ping rounds, eight disconnects and replacements, then a fourth round | 4096 of 4096 pongs. All eight released indices were reused. |
+| 128 connected endpoints submitting Login together, registration enabled | All 128 received distinct game slots and complete initial settings in 2.86 s. The next Login received `ServerFull`. |
+| 128 simultaneous profile requests after admission | All received the empty primary profile and immediate queue admission. |
+| Batches of eight logins followed by 60 ping rounds | All 7680 probes received replies. SQLite held 128 distinct Argon2id verifiers and passed `quick_check`. |
+| 128 new characters followed by 128 returning characters | All 256 received their local player reply. The 129th peer received `ServerFull` in both rounds. Each of the 128 IP rows counted exactly two visits, including the peer with a delayed and duplicated ACK. |
+
+The login runs used `auth.max_players = 128` and raised the per-IP
+attempt limit to 600 only in the isolated configuration. The transport
+run used `auth.pending_handshakes = 1024` without submitting Login.
+The historical 16-job queue admitted 17 of 128 simultaneous logins and,
+in a separate run, only 39 of 128 simultaneous profile requests.
+The regression tests hold the worker idle to check capacity independently
+of hashing speed.
+
+**UNVERIFIED** — sustained gameplay, public-network latency, long-running
+memory use and simulation cost with 100 or more players. A thousand
+pending transports do not establish a thousand playable characters.

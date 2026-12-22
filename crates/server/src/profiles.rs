@@ -5,6 +5,12 @@ use protocol::{character, login::PlayerSlot, profile::Reply};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 
+mod inventory;
+/// Atomic inventory snapshots and bounded world item storage on the SQLite worker.
+pub(crate) use inventory::{
+    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, floor_drops, save_inventory,
+};
+
 /// Creates the character store on the migrated `db` before network startup.
 ///
 /// # Errors
@@ -29,6 +35,7 @@ pub(crate) fn initialize(db: &Connection) -> anyhow::Result<()> {
         "SELECT player_id, reset_id, slot, version, x, y, z, character, created_at
         FROM characters LIMIT 0",
     )?;
+    inventory::initialize(db)?;
     Ok(())
 }
 

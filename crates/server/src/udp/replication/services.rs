@@ -89,6 +89,8 @@ pub(super) struct Mailbox {
     effects: Rate,
     /// Separate limit on chunk lookups to protect the shared simulation.
     chunks: Rate,
+    /// Separate limit on staging inventory snapshots. Cancellation is always allowed.
+    items: Rate,
 }
 
 /// Per-session bounded receiver and the latest network latency.
@@ -119,6 +121,7 @@ impl Mailbox {
                 messages: Rate::default(),
                 effects: Rate::default(),
                 chunks: Rate::default(),
+                items: Rate::default(),
             },
             Delivery {
                 rx,
@@ -145,6 +148,19 @@ impl Mailbox {
         }) {
             tracing::trace!(%error,"skipped transient event for unavailable observer");
         }
+    }
+
+    /// Attempts ordered delivery of a committed inventory `body`.
+    ///
+    /// Returns false when this observer must reload its authoritative state.
+    pub(super) fn inventory(&self, body: Body, channel: u8) -> bool {
+        self.tx
+            .try_send(Notice {
+                body,
+                mode: Mode::Ordered(Channel(channel)),
+                subject: None,
+            })
+            .is_ok()
     }
 
     /// Resolves `id` against public or private membership only.
@@ -296,7 +312,12 @@ impl Hub {
                 // No global mod data hook is installed in this world.
             }
             [0x86, 0, 216, ..] if actor.mailbox.chunks.admit(16) => {
-                ChunkObjectStateRequest::decode(body)?;
+                let request = ChunkObjectStateRequest::decode(body)?;
+                self.floor_for(from, &request.chunks);
+            }
+            [0x86, 0, 121, ..] => self.item_action(from, body)?,
+            [0x86, 0, 120 | 122, ..] if actor.mailbox.items.admit(16) => {
+                self.item_action(from, body)?
             }
             [0x86, 0, 35 | 36, ..] if actor.mailbox.messages.admit(4) => {
                 let (kind, target) = Medical::decode(body).map_err(|_| Error::Field)?;

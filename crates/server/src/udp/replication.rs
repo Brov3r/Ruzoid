@@ -4,6 +4,7 @@
 //! coalesces movement independently of lifecycle messages and other observers.
 
 use super::game::Game;
+pub(super) mod items;
 mod services;
 use net::{Mode, ReceiptId, Session, SessionError};
 use protocol::{
@@ -38,6 +39,10 @@ type Body = Arc<[u8]>;
 
 /// Public state belonging to one confirmed world member.
 pub(super) struct Presence {
+    /// Ownership and server-issued inventory, available after publication.
+    pub(super) inventory: Option<(world::simulation::PlayerId, protocol::character::Inventory)>,
+    /// Durable floor instances already announced to this generation.
+    known_items: std::collections::HashSet<protocol::equipment::ItemId>,
     /// Player services scoped to the current membership generation.
     mailbox: Mailbox,
     /// Online identity assigned by the server.
@@ -78,6 +83,8 @@ impl Presence {
         let (changes, rx) = mpsc::channel(capacity);
         let (mailbox, delivery) = Mailbox::pair();
         let presence = Self {
+            inventory: None,
+            known_items: Default::default(),
             mailbox,
             id,
             username: username.into(),
@@ -132,6 +139,8 @@ impl Presence {
 /// Single-owner spatial membership for the current generation of each peer.
 #[derive(Default)]
 pub(super) struct Hub {
+    /// Pending actions and the active world's floor index.
+    items: items::Store,
     /// Registration completes before the simulation starts.
     pub(super) events: Arc<crate::events::EventManager>,
     /// Monotone private channel counter. IDs 0 through 5 are reserved.
@@ -179,6 +188,7 @@ impl Hub {
 
     /// Removes `session` and closes its motion source for every former observer.
     pub(super) fn leave(&mut self, session: SessionId) {
+        self.cancel_item(session, None);
         self.index.remove(session);
         if let Some(person) = self.members.remove(&session) {
             for (id, other) in person.mailbox.private {

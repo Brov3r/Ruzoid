@@ -283,7 +283,7 @@ impl Membership {
 
     /// Registers `online_id`, `username` and the public `appearance` with `game`.
     ///
-    /// Takes the appearance only on success. Returns the observer endpoint,
+    /// Takes the appearance and `inventory` only on success. Returns the observer endpoint,
     /// or no endpoint when the bounded queue needs another tick to drain.
     ///
     /// # Errors
@@ -295,6 +295,7 @@ impl Membership {
         online_id: OnlineId,
         username: &str,
         appearance: &mut Option<Appearance>,
+        inventory: &mut Option<protocol::character::Inventory>,
     ) -> Result<Option<Viewer>, SessionError> {
         if !game.spare() {
             return Ok(None);
@@ -304,13 +305,14 @@ impl Membership {
             Err(mpsc::error::TrySendError::Full(())) => return Ok(None),
             Err(mpsc::error::TrySendError::Closed(())) => return Err(SessionError::Unexpected),
         };
-        let (presence, viewer) = Presence::pair(
+        let (mut presence, viewer) = Presence::pair(
             online_id,
             username,
             self.width,
             appearance.take().ok_or(SessionError::Mismatch)?,
             game.commands.max_capacity(),
         );
+        presence.inventory = Some((self.id, inventory.take().ok_or(SessionError::Mismatch)?));
         permit.send(Command::Publish {
             id: self.id,
             session: self.session,
@@ -386,6 +388,10 @@ impl Drop for Membership {
 
 /// The loop has one owner even if the Tokio scheduler changes worker threads.
 impl Loop {
+    /// Restores the validated floor `drops` before the clock begins.
+    pub(super) fn restore(&mut self, drops: Vec<crate::profiles::FloorDrop>) {
+        self.hub.restore(drops);
+    }
     /// Validates `motion` and remembers only changes approved by the simulation.
     fn update(&mut self, motion: Motion) {
         let Motion {
@@ -540,6 +546,7 @@ impl Loop {
                 }
                 return Ok(());
             }
+            self.hub.settle(&jobs, reset_id, self.simulation.elapsed());
             self.flush(&jobs, reset_id)?;
             last = now;
         }

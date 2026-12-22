@@ -506,6 +506,7 @@ fn rand_guid() -> [u8; 8] {
 }
 
 /// Owns the socket and account worker for `settings`, `secret`, the migrated `db` and the prepared `world`.
+/// Restores validated `drops` before admitting the first player.
 ///
 /// # Errors
 ///
@@ -515,11 +516,13 @@ pub(super) async fn run(
     secret: Vec<u8>,
     db: rusqlite::Connection,
     world: Prepared,
+    drops: Vec<crate::profiles::FloorDrop>,
 ) -> anyhow::Result<()> {
     let policy = settings.auth;
     let (gate, jobs) = Gate::new(policy);
     let worker = tokio::task::spawn_blocking(move || auth::work(db, policy, jobs));
-    let (game, simulation) = game::Game::channel(policy.max_players);
+    let (game, mut simulation) = game::Game::channel(policy.max_players);
+    simulation.restore(drops);
     let clock = tokio::spawn(simulation.run(gate.writer(), world.content.reset_id));
     let result = serve(Listener::new(settings, secret, gate, game), world).await;
     clock.await.context("simulation stopped unexpectedly")??;

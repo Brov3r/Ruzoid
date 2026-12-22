@@ -4,7 +4,13 @@
 //! Each owner calls handlers synchronously. An observer cannot resurrect an
 //! action, obtain credentials or mutate the simulation through the registry.
 
-use protocol::{cooperative::Medical, social::ChatId};
+use protocol::{
+    cooperative::Medical,
+    equipment::{ActionId, ItemId},
+    objects::Square,
+    social::ChatId,
+};
+use std::time::Duration;
 use world::simulation::{PlayerId, SessionId};
 
 /// A validated action with immutable target and correlation data.
@@ -36,6 +42,22 @@ pub(crate) enum Action {
         /// Current generation of the nearby participant.
         peer: SessionId,
     },
+    /// Remove an owned garment from its body location.
+    Unequip {
+        /// Item owned by this session.
+        item: ItemId,
+        /// Reference assigned by the requesting session.
+        reference: ActionId,
+    },
+    /// Place one unworn inventory instance on a nearby square.
+    Drop {
+        /// Item owned by this session.
+        item: ItemId,
+        /// Reference assigned by the requesting session.
+        reference: ActionId,
+        /// Validated destination that stays fixed until the transaction commits.
+        square: Square,
+    },
 }
 
 /// Immutable metadata passed by value. No endpoint or account secrets are exposed.
@@ -55,6 +77,11 @@ pub(crate) enum Edit<'a> {
     Text(
         /// Mutable proposal owned by the sender's action.
         &'a mut String,
+    ),
+    /// Duration of a timed action in server time, bounded again by its owner.
+    Duration(
+        /// Proposed completion delay.
+        &'a mut Duration,
     ),
 }
 
@@ -118,6 +145,7 @@ impl Default for EventManager {
         };
         events.before(0, |_, edit| match edit {
             Edit::Text(text) if text.contains(['<', '>']) => Decision::Cancel,
+            Edit::Duration(duration) if duration.is_zero() => Decision::Cancel,
             _ => Decision::Allow,
         });
         events.observe(|notice| tracing::trace!(?notice, "game event"));
