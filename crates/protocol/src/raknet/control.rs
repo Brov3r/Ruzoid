@@ -9,6 +9,24 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 /// The ten address slots in [`Control::Accepted`] and [`Control::Incoming`].
 pub type AddressList = [SocketAddrV4; 10];
 
+/// Server-assigned transport slot in [`Control::Accepted`].
+///
+/// The server may reuse the index after the peer disconnects. Its lifetime
+/// is independent of persistent game accounts and character slots.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::raknet::SystemIndex;
+/// let second = SystemIndex(1);
+/// assert_eq!(second.0.to_be_bytes(), [0, 1]);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub struct SystemIndex(
+    /// Zero-based index encoded as a big-endian word after the client endpoint.
+    pub u16,
+);
+
 /// A complete transport control body. Time fields retain their original byte order.
 ///
 /// # Examples
@@ -57,6 +75,8 @@ pub enum Control {
     Accepted {
         /// Client endpoint observed by the server.
         client: SocketAddrV4,
+        /// Server's index for this transport connection.
+        index: SystemIndex,
         /// Server address slots in wire order.
         addresses: AddressList,
         /// Request time.
@@ -84,9 +104,11 @@ pub enum Control {
     ),
     /// Voice connection response.
     VoiceReply(
-        /// Opaque response bytes.
+        /// Server voice settings in wire order. See [`Control::VOICE_DISABLED`].
         [u8; 32],
     ),
+    /// Closes the voice channel while preserving the transport connection.
+    VoiceClose,
 }
 
 /// Reads all address slots from `input` in order.
@@ -104,6 +126,29 @@ fn slots(input: &mut &[u8]) -> Result<AddressList, WireError> {
 
 /// Conversion at the control body boundary, including the inner ID.
 impl Control {
+    /// Responds to [`Self::VoiceRequest`] with the Build 42.23.0 disabled voice settings.
+    ///
+    /// Send this body reliably in order on channel zero. All eight words use
+    /// the native server's big-endian representation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::raknet::Control;
+    /// let reply = Control::VOICE_DISABLED.encode();
+    /// assert_eq!(&reply[..5], &[0x2d, 0, 0, 0, 0]);
+    /// ```
+    pub const VOICE_DISABLED: Self = Self::VoiceReply([
+        0, 0, 0, 0, // Voice disabled.
+        0, 0, 0x5d, 0xc0, // Sample rate 24000.
+        0, 0, 0, 20, // Period.
+        0, 0, 0, 5, // Complexity.
+        0, 0, 0x1f, 0x40, // Buffering 8000.
+        0x41, 0x20, 0, 0, // Minimum distance 10.0.
+        0x42, 0xc8, 0, 0, // Maximum distance 100.0.
+        0, 0, 0, 1, // 3D voice.
+    ]);
+
     /// Parses one complete `body` as in the [control example](Self).
     ///
     /// # Errors
@@ -138,18 +183,13 @@ impl Control {
                     });
                 }
             }
-            0x10 => {
-                let client = endpoint(&mut input)?;
-                if take(&mut input)? != [0, 0] {
-                    return Err(WireError::ControlLayout);
-                }
-                Self::Accepted {
-                    client,
-                    addresses: slots(&mut input)?,
-                    echo: take(&mut input)?,
-                    time: take(&mut input)?,
-                }
-            }
+            0x10 => Self::Accepted {
+                client: endpoint(&mut input)?,
+                index: SystemIndex(u16::from_be_bytes(take(&mut input)?)),
+                addresses: slots(&mut input)?,
+                echo: take(&mut input)?,
+                time: take(&mut input)?,
+            },
             0x13 => Self::Incoming {
                 server: endpoint(&mut input)?,
                 addresses: slots(&mut input)?,
@@ -160,6 +200,7 @@ impl Control {
             0x15 => Self::Disconnect,
             0x2c => Self::VoiceRequest(take(&mut input)?),
             0x2d => Self::VoiceReply(take(&mut input)?),
+            0x2e => Self::VoiceClose,
             _ => return Err(WireError::UnexpectedId),
         };
         finish(input)?;
@@ -203,6 +244,7 @@ impl Control {
                 addresses,
                 echo,
                 time,
+                ..
             }
             | Self::Incoming {
                 server: client,
@@ -213,8 +255,8 @@ impl Control {
                 let accepted = matches!(self, Self::Accepted { .. });
                 out.push(if accepted { 0x10 } else { 0x13 });
                 put_endpoint(&mut out, *client);
-                if accepted {
-                    out.extend([0, 0]);
+                if let Self::Accepted { index, .. } = self {
+                    out.extend(index.0.to_be_bytes());
                 }
                 for addr in addresses {
                     put_endpoint(&mut out, *addr);
@@ -231,6 +273,7 @@ impl Control {
                 out.push(0x2d);
                 out.extend(bytes);
             }
+            Self::VoiceClose => out.push(0x2e),
         }
         out
     }

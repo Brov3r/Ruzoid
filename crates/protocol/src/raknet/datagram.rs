@@ -9,7 +9,7 @@ use super::{
 use std::net::SocketAddrV4;
 
 /// Eight client identifier bytes compared across the second probe and connection request.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct ClientGuid(
     /// Opaque wire order, without numeric conversion.
     pub [u8; 8],

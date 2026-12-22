@@ -38,8 +38,8 @@ mod wire;
 
 /// Backwards-compatible name for decoding failures.
 pub use WireError as DecodeError;
-/// Connected control message codec and address slots.
-pub use control::{AddressList, Control};
+/// Connected control codec, address slots and server-assigned transport index.
+pub use control::{AddressList, Control, SystemIndex};
 /// Complete UDP payloads and opaque client identifiers.
 pub use datagram::{ClientGuid, Datagram, Mtu, Refusal};
 /// Reliability headers and distinct transport counters.

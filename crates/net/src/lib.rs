@@ -18,7 +18,7 @@ const HALF: u32 = 1 << 23;
 
 use protocol::raknet::{
     Ack, AddressList, Channel, ClientGuid, Control, Datagram, Delivery, ReliableIndex, ServerGuid,
-    WireError,
+    SystemIndex, WireError,
 };
 use receive::Receiver;
 use send::Sender;
@@ -111,6 +111,8 @@ pub struct Session {
     peer: SocketAddrV4,
     /// Server address slots for acceptance.
     addresses: AddressList,
+    /// Transport index advertised in acceptance, unrelated to a game slot.
+    system_index: SystemIndex,
     /// Current transport milestone.
     phase: Phase,
     /// Identity from Request 2, checked against the connected request.
@@ -146,6 +148,7 @@ impl Session {
             local,
             peer,
             addresses,
+            system_index: SystemIndex(0),
             phase: Phase::Probe,
             client: None,
             echo: None,
@@ -156,6 +159,30 @@ impl Session {
             ping: None,
             password: Vec::new(),
         }
+    }
+
+    /// Sets the listener-assigned transport `index` before the handshake.
+    ///
+    /// Returns the configured [session](Session). The listener reserves a
+    /// distinct index for each live endpoint until its transport is removed.
+    /// Single-peer callers can keep the default index zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use net::Session;
+    /// use protocol::raknet::{ServerGuid, SystemIndex};
+    /// let local = "127.0.0.1:16261".parse()?;
+    /// let peer = "127.0.0.1:30001".parse()?;
+    /// let session = Session::new(ServerGuid([1; 8]), local, peer, [local; 10])
+    ///     .with_system_index(SystemIndex(1));
+    /// assert_eq!(session.phase(), net::Phase::Probe);
+    /// # Ok::<(), std::net::AddrParseError>(())
+    /// ```
+    #[must_use]
+    pub fn with_system_index(mut self, index: SystemIndex) -> Self {
+        self.system_index = index;
+        self
     }
 
     /// Resumes [Self::new] after a stateless first probe for `mtu`.
@@ -570,6 +597,7 @@ impl Session {
                 self.password.fill(0);
                 let accept = Control::Accepted {
                     client: self.peer,
+                    index: self.system_index,
                     addresses: self.addresses,
                     echo: time,
                     time: now,
@@ -601,6 +629,9 @@ impl Session {
                 }
             }
             (Phase::Connected, Control::VoiceRequest(_)) => out.messages.push(body),
+            // Voice is disabled. A channel close still receives the normal
+            // transport ACK and must leave the game connection intact.
+            (Phase::Connected, Control::VoiceClose) => {}
             (Phase::Connected, Control::Disconnect) => self.phase = Phase::Closed,
             _ => return Err(SessionError::Unexpected),
         }

@@ -3,7 +3,7 @@ mod coverage;
 
 use protocol::raknet::{
     Ack, Channel, ClientGuid, Control, DataFlag, Datagram, DatagramId, Delivery, Fragment, GroupId,
-    Order, OrderIndex, Record, ReliableIndex, ServerGuid, WireError,
+    Order, OrderIndex, Record, ReliableIndex, ServerGuid, SystemIndex, WireError,
 };
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -113,7 +113,7 @@ fn offline_probes() {
     );
 }
 
-/// A5, A7 and selected bodies from A8 and A19 verify the inner control layouts.
+/// A5 and selected bodies from A8 and A19 verify the inner control layouts.
 ///
 /// # Panics
 ///
@@ -141,25 +141,6 @@ fn connection_and_voice() {
         },
         None,
     );
-    let accepted = include_bytes!("fixtures/accepted.bin");
-    control(
-        &accepted[14..],
-        Control::Accepted {
-            client: PEER,
-            addresses: SLOTS,
-            echo: *b"req-time",
-            time: *b"srv-time",
-        },
-    );
-    check(
-        accepted,
-        Datagram::Data {
-            flag: DataFlag::Flag84,
-            sequence: DatagramId(0),
-            records: vec![ordered(&accepted[14..], 0, 0)],
-        },
-        None,
-    );
     control(
         include_bytes!("fixtures/incoming-body.bin"),
         Control::Incoming {
@@ -176,6 +157,59 @@ fn connection_and_voice() {
     control(
         include_bytes!("fixtures/voice-reply-body.bin"),
         Control::VoiceReply([0; 32]),
+    );
+}
+
+/// The first and second connected peers receive different system indices.
+///
+/// # Panics
+///
+/// Fails on an incorrect index, endpoint, time, record header or message boundary.
+#[test]
+fn second_peer_acceptance() {
+    for (accepted, index) in [
+        (include_bytes!("fixtures/accepted.bin"), SystemIndex(0)),
+        (
+            include_bytes!("fixtures/accepted-second.bin"),
+            SystemIndex(1),
+        ),
+    ] {
+        control(
+            &accepted[14..],
+            Control::Accepted {
+                client: PEER,
+                index,
+                addresses: SLOTS,
+                echo: *b"req-time",
+                time: *b"srv-time",
+            },
+        );
+        check(
+            accepted,
+            Datagram::Data {
+                flag: DataFlag::Flag84,
+                sequence: DatagramId(0),
+                records: vec![ordered(&accepted[14..], 0, 0)],
+            },
+            None,
+        );
+    }
+}
+
+/// A disabled voice reply and a channel close have distinct fixed layouts.
+///
+/// # Panics
+///
+/// Fails if the disabled settings, voice closure or either length check differs.
+#[test]
+fn voice_channel_controls() {
+    control(
+        include_bytes!("fixtures/voice-disabled-body.bin"),
+        Control::VOICE_DISABLED,
+    );
+    control(
+        include_bytes!("fixtures/voice-close-body.bin"),
+        Control::VoiceClose,
     );
 }
 
@@ -404,11 +438,11 @@ fn unsupported_layouts() {
         Control::decode(&request[10..]),
         Err(WireError::UnsupportedSecurity)
     ));
-    let mut accepted = *include_bytes!("fixtures/accepted.bin");
-    accepted[23] = 1;
+    let mut accepted = *include_bytes!("fixtures/accepted-second.bin");
+    accepted[24] = 6;
     assert!(matches!(
         Control::decode(&accepted[14..]),
-        Err(WireError::ControlLayout)
+        Err(WireError::AddressFamily)
     ));
     assert!(matches!(
         Control::decode(&[0x86, 0, 1]),

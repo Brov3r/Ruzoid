@@ -141,6 +141,22 @@ fn handshake_and_duplicate_batch() {
     assert_eq!(session.pending_count(), 0);
 }
 
+/// Closing voice on a voice-disabled server preserves the underlying transport.
+///
+/// # Panics
+///
+/// Fails if the authenticated peer loses its session, receives no acknowledgment
+/// or delivers a voice control as a game request.
+#[test]
+fn voice_close_keeps_transport() {
+    let mut session = connected();
+    let close = packet(2, vec![ordered(2, 0, 1, fixture!("voice-close-body"))]);
+    let result = session.receive(&close, NOW).unwrap();
+    assert_eq!(session.phase(), Phase::Connected);
+    assert!(result.messages.is_empty());
+    assert_eq!(result.replies, [vec![0xc0, 0, 1, 1, 2, 0, 0]]);
+}
+
 /// Offline ping leaves the handshake untouched and connected ping echoes the token.
 ///
 /// # Panics

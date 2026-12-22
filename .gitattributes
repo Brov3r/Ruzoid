@@ -1,0 +1,2 @@
+# Wire fixtures must retain every byte across Unix and Windows checkouts.
+crates/protocol/tests/fixtures/**/*.bin binary
