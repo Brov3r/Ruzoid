@@ -11,6 +11,7 @@ use argon2::{
     },
 };
 use protocol::login::AccessDenied;
+use protocol::social::{self, Ticket, TicketId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::net::Ipv4Addr;
 use std::{
@@ -65,12 +66,98 @@ pub(crate) fn open(path: &Path) -> anyhow::Result<Connection> {
         "SELECT player_id, username, ip, first_seen, last_seen, connections
          FROM player_ip_summary LIMIT 0",
     )?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS support_tickets (
+            id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 2147483647),
+            player_id INTEGER NOT NULL REFERENCES players(id),
+            message TEXT NOT NULL CHECK(length(CAST(message AS BLOB)) BETWEEN 1 AND 2048),
+            created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            viewed INTEGER NOT NULL DEFAULT 0 CHECK(viewed IN (0, 1)),
+            UNIQUE(player_id, message)
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS tickets_by_owner ON support_tickets(player_id, id);",
+    )?;
+    tx.prepare("SELECT id, player_id, message, created_at, viewed FROM support_tickets LIMIT 0")?;
     tx.commit()?;
     Ok(db)
 }
 
 /// Stable SQLite account identifier used by both admission and simulation.
 pub(crate) use world::simulation::PlayerId;
+
+/// Ten worst-case rows fit in 45 reliable fragments at the minimum MTU.
+const TICKET_LIMIT: u8 = 10;
+
+/// Returns the private ticket list for `player` after saving `messages` on `db`.
+///
+/// The worker supplies an empty slice for a read. Identical messages from
+/// one account share a row. At capacity, new messages leave the list intact.
+/// Only the authenticated account ID selects rows and the displayed name.
+///
+/// # Errors
+///
+/// Rejects missing accounts, malformed records or messages and storage
+/// failures. The transaction commits only after encoding the full response.
+pub(crate) fn ticket_list(
+    db: &mut Connection,
+    player: PlayerId,
+    messages: &[String],
+) -> anyhow::Result<Vec<u8>> {
+    let tx = db.transaction()?;
+    let author: String = tx.query_row(
+        "SELECT CASE WHEN length(CAST(username AS BLOB)) BETWEEN 1 AND 256 THEN username END
+         FROM players WHERE id=?1",
+        [player.0],
+        |row| row.get(0),
+    )?;
+    if !messages.is_empty() {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO support_tickets(player_id, message)
+             SELECT ?1, ?2 WHERE (SELECT count(*) FROM support_tickets WHERE player_id=?1) < ?3
+             ON CONFLICT(player_id, message) DO NOTHING",
+        )?;
+        for message in messages {
+            ensure!(
+                message.len() <= 2048
+                    && !message.trim().is_empty()
+                    && !message.chars().any(char::is_control),
+                "invalid ticket text"
+            );
+            insert.execute(params![player.0, message, TICKET_LIMIT])?;
+        }
+    }
+    let rows = tx
+        .prepare_cached(
+            "SELECT id, CASE WHEN length(CAST(message AS BLOB)) BETWEEN 1 AND 2048
+                             THEN message END, viewed
+             FROM support_tickets WHERE player_id=?1 ORDER BY id LIMIT ?2",
+        )?
+        .query_map(params![player.0, TICKET_LIMIT + 1], |row| {
+            Ok((
+                row.get::<_, i32>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u8>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(
+        rows.len() <= usize::from(TICKET_LIMIT),
+        "too many stored tickets"
+    );
+    let mut tickets = Vec::with_capacity(rows.len());
+    for (id, text, viewed) in &rows {
+        ensure!(*viewed <= 1, "invalid ticket viewing state");
+        tickets.push(Ticket {
+            id: TicketId(*id),
+            author: &author,
+            text,
+            viewed: *viewed == 1,
+        });
+    }
+    let reply = social::tickets(&tickets)?;
+    tx.commit()?;
+    Ok(reply)
+}
 
 /// Successful admission to the world setup boundary.
 #[derive(Debug, PartialEq, Eq)]

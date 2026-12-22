@@ -59,6 +59,8 @@ pub(super) struct Join {
     inbox: VecDeque<Vec<u8>>,
     /// Optional requests buffered separately from storage, entry and terrain.
     actions: VecDeque<Vec<u8>>,
+    /// Session-local queue for private support tickets.
+    tickets: super::tickets::Tickets,
     /// A saved primary character prevents another CreatePlayer.
     returning: bool,
     /// At least one chunk list has been requested.
@@ -81,6 +83,11 @@ impl Join {
     ///
     /// Rejects a repeated Login, unexpected first request or exhausted queue.
     pub(super) fn receive(&mut self, body: &[u8]) -> Result<(), SessionError> {
+        if matches!(self.stage, Stage::Done)
+            && matches!(body, [0x86, 0, 255, ..] | [0x86, 1, 1, ..])
+        {
+            return self.tickets.receive(&self.entry, body);
+        }
         if matches!(self.stage, Stage::Done)
             && matches!(
                 body,
@@ -308,6 +315,8 @@ impl Join {
             )?;
         }
         if let Some(viewer) = &mut self.viewer {
+            self.tickets
+                .poll(context.gate, context.player, session, out)?;
             context.game.actions(context.session, &mut self.actions)?;
             viewer.poll(context.game, context.session, session, out)?;
         }

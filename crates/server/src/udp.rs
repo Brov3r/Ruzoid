@@ -4,6 +4,7 @@ mod entry;
 mod game;
 mod join;
 mod replication;
+mod tickets;
 mod transfer;
 use crate::bootstrap::{Bootstrap, Prepared};
 

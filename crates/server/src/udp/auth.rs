@@ -46,6 +46,11 @@ pub(super) enum Work {
         /// Session-specific operation.
         crate::profiles::Job,
     ),
+    /// One confirmed player's support request and private response channel.
+    Tickets(
+        /// Owned messages and verified account identity.
+        super::tickets::Job,
+    ),
     /// One coalesced simulation checkpoint, queued before any returning profile read.
     Positions {
         /// World that owns every entry in this batch.
@@ -72,6 +77,10 @@ pub(super) fn work(mut db: Connection, policy: Auth, mut jobs: mpsc::Receiver<Wo
             Work::Login(job) => job,
             Work::Profile(request) => {
                 request.run(&db);
+                continue;
+            }
+            Work::Tickets(request) => {
+                request.run(&mut db);
                 continue;
             }
             Work::Positions {
