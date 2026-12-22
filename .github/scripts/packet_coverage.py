@@ -130,7 +130,7 @@ def render(readme, catalog, game, raknet):
     section = f'''{START}
 <p><img width="{left:g}%" src="./assets/raknet_coverage.svg" alt="RakNet — {rak_summary}"><img width="{100-left:g}%" src="./assets/packet_coverage.svg" alt="Vanilla — {covered} of {total} covered ({percent}), {remaining} remaining"></p>
 
-<sub>🟩 At least one variant supported ({len(raknet)} RakNet, {covered} vanilla) &nbsp; ⬜ Uncovered ({gap}) &nbsp; 🟨 [{len(unknown)} unverified RakNet IDs](./docs/protocol/RAKNET.md#message-coverage)</sub>
+<sub>🟩 At least one variant supported ({len(raknet)} RakNet, {covered} vanilla) &nbsp; ⬜ Uncovered ({gap}) &nbsp; 🟨 [{len(unknown)} unverified RakNet IDs](./docs/protocol/packets/README.md#message-coverage)</sub>
 {END}'''
     return {
         "assets/packet_coverage.svg": game_svg,

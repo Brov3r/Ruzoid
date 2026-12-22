@@ -1,0 +1,42 @@
+# ChunkObjectStateRequest
+
+[Packet index](README.md#two-player-observations) · Game ID 216 · `86 00 d8` · **Client → server**
+
+## Build 42.23.0 evidence
+
+The first three bytes are the game marker and big-endian packet ID.
+Lengths below include those bytes and exclude transport headers.
+See [capture labels and delivery modes](README.md#two-player-observations).
+
+| Run | Sender | Count | Bytes | Distinct sizes | Delivery | First complete frame | Last complete frame |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| L | Client | 19 | 11–683 | 10 | R | 197 | 2215 |
+| M | Client | 84 | 11–683 | 21 | R | 445 | 11032 |
+| N | Client | 41 | 11–683 | 17 | R | 4128 | 47711 |
+| R | Client | 1 | 683 | 1 | R | 625 | 625 |
+
+Reference: `PacketTypes.PacketType.ChunkObjectStateRequest` and `ChunkObjectStateRequestPacket`. Observed sizes are samples, not protocol limits.
+
+## Interpretation
+
+Request chunk object states. N4128 begins with an i32 count of shorts, followed by that many shorts in X and Y pairs. The largest observed batch has 169 pairs. The response is ID 215 for chunks with available state.
+
+The 145 client messages in M, N, L and R have between one and 169 pairs.
+N4128 carries 169 and N6188 carries one. The total size is seven bytes
+plus four per pair. Ruzoid checks that the count is even, within 2–338
+and agrees with the remaining bytes before allocating. Each chunk
+coordinate lies in `[0, 8192)` for the supported world bounds.
+`ChunkObjectStateRequestPacket` on the reference server cancels an empty
+reply when a loaded chunk has no object changes.
+
+The reference separately queues coordinates when the chunk has not
+loaded yet. Processing a request without a reply is consistent with
+an unchanged loaded chunk. It cannot deliver previously saved changes
+without an object-state store and a deferred read path.
+
+Ruzoid also uses validated nearby chunk requests to schedule persisted
+[floor insertions](game-129-AddItemToMap.md) once per session. This is
+a local loading policy. It does not implement a general chunk state reply.
+
+**UNVERIFIED** — Larger grids, modified object state and unloading then
+revisiting the same dropped instance.

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 114 130" width="114" height="130" role="img" aria-labelledby="title description">
     <title id="title">RakNet message coverage for Project Zomboid Build 42.23.0</title>
-    <desc id="description">20 covered, 4 unverified.</desc>
+    <desc id="description">21 covered, 3 unverified.</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
         <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
@@ -37,11 +37,11 @@
         <use href="#cell" x="32" y="64"><title>1c Unconnected pong</title></use>
         <use href="#cell" x="48" y="64"><title>2c Voice request</title></use>
         <use href="#cell" x="64" y="64"><title>2d Voice reply</title></use>
+        <use href="#cell" x="16" y="80"><title>2e Voice channel close</title></use>
     </g>
     <g fill="#d59216">
-        <use href="#cell" x="16" y="80"><title>1f Remote disconnection</title></use>
-        <use href="#cell" x="32" y="80"><title>20 Remote connection lost</title></use>
-        <use href="#cell" x="48" y="80"><title>21 Remote incoming connection</title></use>
-        <use href="#cell" x="64" y="80"><title>2e Voice channel close</title></use>
+        <use href="#cell" x="32" y="80"><title>1f Remote disconnection</title></use>
+        <use href="#cell" x="48" y="80"><title>20 Remote connection lost</title></use>
+        <use href="#cell" x="64" y="80"><title>21 Remote incoming connection</title></use>
     </g>
 </svg>

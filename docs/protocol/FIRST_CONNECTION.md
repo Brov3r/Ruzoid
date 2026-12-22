@@ -5,11 +5,14 @@ The first milestone is a repeatable local connection in which the stock
 Record the last confirmed step separately for the official server and Ruzoid.
 Login acceptance, Steam support and entering a world are separate milestones.
 
-The [two official reference joins](RAKNET.md) establish the transport-to-login
-transition. Historical runs verified [transport acceptance](RAKNET.md#live-transport-evidence),
-[Login responses](LOGIN.md) and [profile enumeration](PROFILE.md) using
-isolated samples. The [persistent server](../SERVER.md) has no sample-based
-admission path. It disconnects at the game boundary.
+The [two official reference joins](packets/README.md) establish the transport-to-login
+transition. Historical runs verified [transport acceptance](packets/README.md#live-transport-evidence),
+[Login responses](packets/game-001-Login.md) and [profile enumeration](packets/game-004-LoadPlayerProfile.md) using
+isolated samples. The [persistent server](../SERVER.md) builds the world
+messages from its own definitions. Both [standalone joins](packets/game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22)
+reached the client's [PlayerConnect request](packets/game-006-PlayerConnect.md).
+A [later client check](packets/game-007-ConnectedPlayer.md#stock-client-verification)
+exercised the reply, walking and rejoining at the saved location.
 
 ## What we know
 
@@ -23,7 +26,7 @@ The following observations come from the read-only Java reference under
 | `core/raknet/RakNetPeerInterface.java` | Native methods handle connection, send and receive. The Java interface does not specify the UDP framing. |
 | `core/raknet/UdpEngine.java` | The client has different paths for status requests and normal joins. Look for `connection-request-accepted` and a subsequent `send-packet` login event on a normal direct join. |
 
-See [transport experiments](RELIABILITY.md) for loss, MTU and refusal evidence.
+See [transport experiments](packets/raknet-Data.md) for loss, MTU and refusal evidence.
 **UNVERIFIED** — Steam behavior. A value seen after native processing cannot by itself identify a byte on
 the wire.
 
@@ -66,9 +69,9 @@ divergence before implementing the exchange.
 ## 3. Implement one verified exchange at a time
 
 1. Choose the smallest reproducible exchange from the captures. Write its
-   protocol note first. Extract minimal sanitized bytes under the owning
+   [packet page](packets/README.md) first. Extract minimal sanitized bytes under the owning
    package's `tests/fixtures/` and record their provenance and redactions.
-2. Create `protocol` with its first real codec. Test decoding and encoding
+2. Extend the codec in `protocol`. Test decoding and encoding
    against reference bytes, including truncation and oversize checks on input.
    Use checked slices and explicit conversions. Use
    [thiserror](https://docs.rs/thiserror/latest/thiserror/) for typed failures.
@@ -88,8 +91,11 @@ divergence before implementing the exchange.
 
 ## 4. Extend compatibility
 
-After transport acceptance, investigate the server's login response, initial
-game data and world entry in separate reference runs. Add `world` only when
-simulation state is needed. Its tick loop owns that state and communicates
+Check [world entry](packets/game-007-ConnectedPlayer.md) separately for a newly created character
+and a returning one. Record the server's delivery receipt, whether the
+client leaves its wait for an online ID and whether the player can control
+the character. Check a nonempty [welcome message](packets/game-269-InitPlayerChat.md) in the client.
+Confirm that disconnecting releases the world membership before reconnecting.
+The `world` tick loop owns membership and elapsed time. It communicates
 through [bounded channels](https://docs.rs/tokio/latest/tokio/sync/mpsc/).
 Repeat the compatibility checks in Steam mode before claiming Steam support.

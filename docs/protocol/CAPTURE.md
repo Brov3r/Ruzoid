@@ -83,7 +83,7 @@ UDP ports and UDP lengths. Inspect the drop count and preserve the matching
 logs privately before restarting either process. The entire `captures/` tree
 is ignored by Git. Never publish raw files or use real credentials.
 
-Two [official no-Steam joins](RAKNET.md) confirmed the loopback binding and
+Two [official no-Steam joins](packets/README.md) confirmed the loopback binding and
 capture filter on UDP port 16261. Both used a private server profile with
 `UPnP=false` and `Public=false`. Check those settings before starting a fresh
 profile. **UNVERIFIED** — the separate status-only scenario and Steam mode.

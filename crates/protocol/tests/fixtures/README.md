@@ -1,8 +1,10 @@
-# RakNet fixtures
+# RakNet and game protocol fixtures
 
-These examples come from the [two Build 42.23.0 joins](../../../../docs/protocol/RAKNET.md).
-The capture labels A and B refer to that note. No link, IP or UDP headers
-are included. All offsets are zero-based.
+The capture labels A and B refer to the [two Build 42.23.0 joins](../../../../docs/protocol/packets/README.md).
+Additional local experiments are identified below. No link, IP or UDP
+headers are included. All offsets are zero-based.
+
+## Initial connection probes
 
 | Fixture | Source frames | Length | Changes |
 | --- | --- | ---: | --- |
@@ -39,11 +41,24 @@ identifier matches `reply1-a` and the client identifier is ASCII `client01`.
 | `fragment-472`, `fragment-473`, `fragment-707` | A472, A473, A707 | Keep the 20-, 20- and 24-byte headers. Zero every body byte. |
 | `disconnect` | A1677 | Unchanged counters and single-byte disconnect body. |
 
-Never save the full A8 payload or original game, voice or identifier fields.
+Keep the full A8 payload, raw Login fields, audio and peer identifiers private.
+
+## Multi-peer transport and voice
+
+The [multi-peer experiment](../../../../docs/protocol/packets/README.md#multi-peer-transport-and-voice)
+used four stock 42.23.0 no-Steam client peers and the native server module
+on loopback. The following samples come from the second client with server
+voice disabled. Neither credentials nor audio were exchanged.
+
+| Fixture | Source and substitutions |
+| --- | --- |
+| `accepted-second.bin` | First acceptance sent to the second client. Replace UDP payload offsets 15–21 and 24–109 as in `accepted.bin`. Preserve the two-byte system index at 22–23. |
+| `voice-disabled-body.bin` | The complete 33-byte ordered channel-zero `2d` body. Only server voice settings follow the ID. |
+| `voice-close-body.bin` | The complete one-byte ordered channel-zero `2e` body from the client after closing the voice channel. |
 
 ## Game Login exchange
 
-These are complete game envelopes from the [Login traces](../../../../docs/protocol/LOGIN.md).
+These are complete game envelopes from the [Login traces](../../../../docs/protocol/packets/game-001-Login.md).
 The following filenames omit the `.bin` suffix. They contain no RakNet headers.
 
 | Fixture | Frames | Redaction |
@@ -58,7 +73,7 @@ The zeroed payloads validate framing only. They are never supplied to a game cli
 
 ## Profile and queue fixtures
 
-These are complete [profile exchange](../../../../docs/protocol/PROFILE.md)
+These are complete [profile exchange](../../../../docs/protocol/packets/game-004-LoadPlayerProfile.md)
 envelopes after reassembly. The following names omit `.bin`.
 
 | Fixture | Frames | Changes |
@@ -73,7 +88,7 @@ Never send the inert `present-zero` fixture to the game.
 
 ## Native loopback fixtures
 
-See [controlled transport experiments](../../../../docs/protocol/RELIABILITY.md).
+See [controlled transport experiments](../../../../docs/protocol/packets/raknet-Data.md).
 `ack-list`, `nack` and `nack-range` are native responses to injected gaps.
 `original` and `retry` are two transmissions of one synthetic reliable record.
 `sequenced`, `reliable-sequenced`, `split-sequenced` and `receipt-5` through
@@ -88,7 +103,7 @@ client.
 
 ## Login denials
 
-The [isolated official server](../../../../docs/protocol/AUTHENTICATION.md)
+The [isolated official server](../../../../docs/protocol/packets/game-102-AccessDenied.md#local-reference-measurements)
 returned `denied-version.bin` for synthetic 42.20.0, `denied-name.bin`
 for an invalid name, `denied-empty.bin` for a missing password and
 `denied-password.bin` for a mismatch on a disposable account. These are
@@ -111,13 +126,13 @@ settings, timestamps, account identifiers or complete world payloads.
 are A680 and A682. `zip-one.bin` reduces A404 to one request with synthetic
 coordinates and ID. `zip-current.bin` is the stock loopback server reply
 to the corresponding cached chunk request number three. See
-[terrain](../../../../docs/protocol/TERRAIN.md).
+[terrain](../../../../docs/protocol/packets/game-041-RequestZipList.md).
 
 ## Character creation
 
 `create-player.bin` is the sanitized 610-byte A670 submission described
-in [CreatePlayer](../../../../docs/protocol/CREATE.md). A672 contributes
-only small fields of the [creation reply](../../../../docs/protocol/CHARACTER.md).
+in [CreatePlayer](../../../../docs/protocol/packets/game-005-CreatePlayer.md). A672 contributes
+only small fields of the [creation reply](../../../../docs/protocol/packets/game-005-CreatePlayer.md#server-reply).
 The following offsets exclude the four-byte game header, except for the
 header fixture itself.
 
@@ -131,5 +146,268 @@ header fixture itself.
 | `created-equipment.bin` | [3501,3661) | Equip locations, inventory references and player tail |
 
 The loading fixtures keep request envelopes, empty replies, framing and
-isolated fields as described in [loading evidence](../../../../docs/protocol/LOADING.md#test-evidence-and-limits).
+isolated fields as described in [loading evidence](../../../../docs/protocol/packets/game-043-RequestData.md#test-evidence-and-limits).
 No fixture provides an inventory, player save or registry to the server.
+
+## World entry
+
+The [client entry batch](../../../../docs/protocol/packets/game-006-PlayerConnect.md)
+appears in A689 and B580. Each file below contains one complete game
+envelope, including the ordinal. The test clock values preserve the
+client echo across the request and its response.
+
+| Fixture | Source | Sanitization |
+| --- | --- | --- |
+| `connect-time.bin` | A689, B580 | Replace the client nanoseconds with a synthetic value. The server word is zero. |
+| `connect-time-reply.bin` | A693, B582 | Use the same synthetic echo and replace the server time. |
+| `connect-time-resample.bin` | Stock 42.23.0 client with Ruzoid, loopback on 2026-12-22 | Replace both readings, preserving the previous reply's server word and the new client reading's relative order. |
+| `connect-perks.bin` | A689, B580 | Retain only the slot and the three starting levels after the header. |
+| `connect-perks-m3154.bin`, `connect-perks-m7443.bin` | M3154, M7443 | Fifth full server SyncPerks envelope in each frame. Replace OnlineID with 4 and retain the three bounded levels. |
+| `connect-request.bin` | A689, B580 | Unchanged primary slot and grid width. |
+| `connect-radio.bin` | A689, B580 | Unchanged primary slot and empty frequency count. |
+
+The [welcome prerequisites](../../../../docs/protocol/packets/game-269-InitPlayerChat.md) are
+identical in A696 and B586. `welcome-tabs.bin` declares two tab titles.
+`welcome-server.bin` is the server channel membership. `welcome-tab.bin`
+enables the main tab and `welcome-ready.bin` ends initialization. The
+fixtures contain public settings and translation keys only. They omit
+the other channel memberships, unrelated records and message text.
+
+The two [local player replies](../../../../docs/protocol/packets/game-007-ConnectedPlayer.md#local-reply-layout)
+are complete 421-byte game bodies. Both replace the radio frequency,
+wipe time, bare-hands ID, coordinates, account and display names and
+speech color with synthetic values. `connected-new.bin` comes from A697.
+`connected-returning.bin` comes from B586 and also replaces survival
+time with 0.125 hours. Neither file includes an inventory or player save.
+
+The [climate snapshots](../../../../docs/protocol/packets/game-191-ClimateManagerPacket.md)
+in `climate-clear.bin` (A698) and `climate-fog.bin` (B588) contain only the
+152-byte game envelopes for subtype 0. These numeric weather observations
+contain no identity, location or account fields. Transport headers and
+adjacent records, including SyncPuddles, were removed.
+
+The [position updates](../../../../docs/protocol/packets/game-013-PlayerUpdateReliable.md)
+retain only the client game envelopes. Each replaces all three coordinates
+with synthetic tile positions. `movement-idle.bin` comes from A710,
+`movement-walk.bin` from A1640 and `movement-predict.bin` from B789.
+The walking examples preserve the two different prediction types and
+the measured directions, speed, distance and animation fields.
+
+## Two simultaneous survivors
+
+M and N refer to two private no-Steam recordings of two 42.23.0 clients
+and the stock dedicated server on loopback on 2026-12-22. M covers first
+arrivals, replacement and departure. N includes a reconnect, both players
+in range, identity requests and relayed motion. Numbers are frames within
+that recording. These fixtures contain complete game envelopes only.
+
+| Fixture | Frames | Changes |
+| --- | --- | --- |
+| `connected-remote.bin` | M3753 | Replace account and display names, bare hands ID, position, hours and speech color. Substitute sanitized descriptor names, ID and appearance colors from A670. Preserve both perk map orders. |
+| `player-timeout.bin`, `player-timeout-remote.bin` | M3163, M7457 | No changes. Only online IDs 0 and 4 follow the envelope. |
+| `movement-zero-speed.bin`, `movement-idle-predict.bin`, `movement-short-step.bin` | M1546, M1552, M1917 | Replace all current coordinates. |
+| `movement-path.bin` | M11617 | Replace current coordinates and both waypoint values. |
+| `movement-idle-path.bin`, `movement-remote-idle-path.bin` | N34811 → N34813 | Replace all current and waypoint coordinates identically. Preserve the single idle variable, zero distance and slot 0 to OnlineID 4 mapping. N34830 → N34832 confirms this layout independently. |
+| `movement-peer-idle.bin`, `movement-remote-idle.bin` | N4163 → N4165 | Replace coordinates identically. The server resolves local slot 0 to online ID 4. |
+| `player-data-request.bin`, `player-data-request-remote.bin` | N5836, N5933 | No changes. Only online IDs 0 and 4 follow the envelope. |
+| `movement-remote-walk.bin`, `movement-remote-predict.bin` | N6189 → N6193, N12435 → N12436 | Replace all current coordinates. Each pair has identical bodies in both directions. |
+| `movement-remote-path.bin`, `movement-remote-idle-predict.bin` | N15489 → N15490, N16250 → N16251 | Replace all coordinates including the path waypoint. Both directions use ID 0. |
+
+## Social messages and radio devices
+
+The following complete M and N envelopes use the prefix `social-` and
+extension `.bin`. All substitutions preserve byte counts. Account and
+faction names, message bodies, radio text and broadcast codes are artificial.
+Only standard channel settings, protocol flags, counts and the example
+channel numbering remain where a row describes replacement fields.
+
+| Fixture stem | Frames | Changes |
+| --- | --- | --- |
+| `join-general`, `join-say`, `join-shout`, `join-radio`, `join-admin` | N4122 | Standard channel settings only. The server membership matches the existing `welcome-server.bin`. |
+| `join-whisper`, `join-faction` | N5504 and N5506, N35975 and N37263 | Replace both whisper participants. Faction settings have no names. Each pair was identical. |
+| `say-send`, `general-send`, `general-receive` | N4769, N4929 → N4930 | Replace author and text. |
+| `whisper-start`, `whisper-send`, `whisper-receive` | N5503, N5509 → N5512 | Replace both names in the request, then author and message. |
+| `admin-receive`, `server-receive` | N10015, N43489 | Replace author and notice text. |
+| `faction-create`, `faction-tag` | N35968, N36499 | Replace title, owner, tag and packed color as applicable. |
+| `faction-invite`, `faction-accept` | N36846 → N36851, N37260 → N37262 and N37263 | Replace title, host and recipient. Each request matched its corresponding notification before sanitization. |
+| `faction-initial`, `faction-tagged`, `faction-members` | N35975, N36505, N37262 | Substitute the same faction data and account aliases in each snapshot. |
+| `ticket-all`, `ticket-own`, `ticket-empty` | N19559, N40557, N19567 and N40560 | Replace the nonempty account filter. Both empty results matched. |
+| `ticket-create`, `ticket-list` | N40833 → N40835 | Replace author, message and assigned ticket ID. Keep the creation sentinel. |
+| `equipped` | N4126 | Normalize the online ID. The equipped frequency list is empty. |
+| `routes-empty-send`, `routes-empty-receive` | M3171 → M3180 | Normalize the remote ID in the response. |
+| `routes-one-send`, `routes-one-receive`, `routes-two-send`, `routes-two-receive` | N93 → N94, N83 → N84 | Preserve the stock proximity frequency and distance. Replace coordinates, additional device fields and online ID. Each relay carried the original report after the ID. |
+| `listen-radio`, `listen-tv` | N1057 | Substitute the two station frequencies. |
+| `wave-radio`, `wave-tv` | N4293, N21638 | Replace coordinates, frequency, transmission text, codes, RGB and strength. Preserve field presence and TV selector. |
+| `power` | N9 | Replace coordinates, object index and power. Preserve the device type and state selector. |
+
+## Player state and environment
+
+The `vitals/` and `environment/` subdirectories contain complete game
+envelopes from the [two-player recordings](../../../../docs/protocol/packets/README.md#two-player-observations).
+Names use the decimal ID, a lowercase run letter and the frame containing
+the final fragment. For example, `167-n33.bin` contains the reassembled
+record from N32–33. Where a frame carries several matching records,
+each fixture keeps one complete representative.
+
+All `vitals/` files substitute online ID 4. The exercise keys and i64
+exercise timers in ID 28, the bandage type in ID 167 and the trait key in
+ID 172 are synthetic. Perk names were checked against the stock perk
+identifiers. The fixtures include individual state updates, never a save
+file. The packet pages give the layouts for [selected statistics](../../../../docs/protocol/packets/game-027-SyncPlayerStats.md),
+[selected fields](../../../../docs/protocol/packets/game-028-SyncPlayerFields.md),
+[full damage](../../../../docs/protocol/packets/game-167-PlayerDamage.md),
+[statistics](../../../../docs/protocol/packets/game-168-PlayerStats.md),
+[health](../../../../docs/protocol/packets/game-169-PlayerHealth.md),
+[injuries](../../../../docs/protocol/packets/game-170-PlayerInjuries.md),
+[effects](../../../../docs/protocol/packets/game-171-PlayerEffects.md) and
+[experience](../../../../docs/protocol/packets/game-172-PlayerXp.md).
+
+All coordinates, character IDs and zombie IDs in `environment/` are
+synthetic. ID 118 also replaces the revision, account, character names,
+access label and power. ID 183 uses an invented sound key. ID 192
+contains only the dry state and required no changes. For ID 216 the
+original pair counts are retained with generated chunk coordinates.
+The client and server samples of IDs 180 and 183 check that both directions
+have the same representation after sanitization.
+
+## Services and state transitions
+
+Each `services/<id>-<run><frame>.bin` is one complete game envelope from
+the run and completion frame in its name. M and N are official server
+sessions. L supplies the extra player animation. The roster uses synthetic
+names of equal byte length. State records use a test identity, shifted
+coordinates, zeroed sitting timers and a replacement collision reference.
+The state, action and cue labels are protocol tokens. The role fixture is
+the ordinary user role. No administrator grant is inferred.
+
+The `s` suffix denotes the two-player Ruzoid verification run. S1894,
+S2803 and S2830 replace the state location and identity with test values.
+S2803 and S2817 preserve the two fixed vocal cue names and use test ID 4.
+
+## Equipment and actions
+
+The `equipment/` fixtures use complete game envelopes from the two
+[reference recordings](../../../../docs/protocol/packets/README.md#two-player-observations).
+A frame number refers to reassembly completion. The synthetic identities
+use player 4, item instances starting at 700, dictionary index 17 and
+action reference 7. Coordinates, clothing and appearance details, model
+and script text, durations, colors, surface values and mod data are
+replaced. The minus-one duration sentinel and empty slots are retained.
+The bounded item payloads beyond their headers contain only zeroes.
+They test outer framing without distributing a game save or item state.
+Typed argument tags, lengths, group counts and optional-field presence
+come from the wire. The tests never evaluate any action table.
+
+| Game ID | Frame | File | Bytes |
+| ---: | --- | --- | ---: |
+| 16 | N10125 | `human.bin` | 97 |
+| 16 | N10130 | `human-remote.bin` | 96 |
+| 17 | N10124 | `clothing.bin` | 310 |
+| 17 | N14533 | `clothing-remote.bin` | 540 |
+| 18 | N10125 | `layers-weapon.bin` | 1165 |
+| 18 | N10130 | `layers.bin` | 1157 |
+| 19 | N558 | `clear.bin` | 13 |
+| 19 | N562 | `cleared.bin` | 7 |
+| 19 | N9681 | `equip.bin` | 13 |
+| 19 | N9671 | `equipped.bin` | 289 |
+| 19 | N9918 | `equipped-small.bin` | 92 |
+| 120 | N7767 | `put.bin` | 33 |
+| 120 | N7771 | `put-accept.bin` | 41 |
+| 120 | N7795 | `put-done.bin` | 41 |
+| 120 | N7850 | `take.bin` | 33 |
+| 121 | N9096 | `cancel.bin` | 7 |
+| 122 | N11126 | `action.bin` | 51 |
+| 122 | N11131 | `indefinite.bin` | 15 |
+| 122 | N8159 | `accepted.bin` | 15 |
+| 122 | N9228 | `done.bin` | 7 |
+| 122 | N9656 | `tool.bin` | 129 |
+| 122 | N14498 | `body-part.bin` | 106 |
+| 122 | N39079 | `object.bin` | 2882 |
+| 122 | N39861 | `inventory.bin` | 2906 |
+| 125 | N9649 | `add.bin` | 293 |
+| 125 | N7794 | `add-world.bin` | 147 |
+| 125 | N30289 | `add-body.bin` | 985 |
+| 126 | N7795 | `remove.bin` | 12 |
+| 126 | N7889 | `remove-world.bin` | 23 |
+| 149 | N30062 | `fields.bin` | 134 |
+| 149 | N9228 | `fields-page.bin` | 204 |
+| 149 | N10135 | `fields-short.bin` | 122 |
+| 19 | M1908 | `unassigned.bin` | 13 |
+| 120 | M2330 | `drop.bin` | 30 |
+| 120 | M2333 | `drop-accept.bin` | 38 |
+| 120 | M2339 | `drop-done.bin` | 38 |
+| 125 | M10559 | `stack.bin` | 629 |
+
+Two additional client fixtures come from the local services run.
+`unequip.bin` (ID 122, frame 2575, 94 bytes) and `unequip-cancel.bin`
+(ID 121, frame 2676, seven bytes) share synthetic action reference 8.
+The player and inventory instance are represented by 4 and 700. The
+fixed action and key tokens, initial time 50.0, null reason and slot
+zero are the verified wire fields. No item payload is present.
+
+## Cooperative slot recovery, consent, safety and zombie references
+
+The `cooperative/` fixtures preserve the same recordings' complete
+envelopes. The account and coordinates are synthetic. Player IDs use
+test values and the zero destination in the incoming acceptance is
+retained to exercise its distinct meaning from local slot zero.
+Nonzero safety timers are replaced. Zombie identities are remapped per
+list, retaining repetitions, order, counts and fall direction. The
+empty assignment, slot grant and second recovery step carry no private
+player data and keep their original fields.
+
+| Game ID | Frame | File | Bytes |
+| ---: | --- | --- | ---: |
+| 8 | M3161 | `connect.bin` | 21 |
+| 8 | M3166 | `ready.bin` | 7 |
+| 9 | M3163 | `granted.bin` | 5 |
+| 55 | M577 | `control.bin` | 7 |
+| 57 | M1951 | `fall.bin` | 6 |
+| 23 | N10012 | `safety.bin` | 15 |
+| 23 | N10013 | `safety-remote.bin` | 15 |
+| 23 | N11728 | `toggle.bin` | 15 |
+| 23 | N11729 | `toggle-remote.bin` | 15 |
+| 35 | N11126 | `medical-request.bin` | 7 |
+| 35 | N11128 | `medical-request-remote.bin` | 7 |
+| 36 | N11910 | `medical-accept.bin` | 7 |
+| 36 | N11914 | `medical-accept-remote.bin` | 7 |
+| 45 | N26 | `assignment.bin` | 65 |
+| 45 | N107 | `repeated.bin` | 215 |
+| 45 | N4156 | `empty.bin` | 5 |
+| 51 | N28 | `missing.bin` | 9 |
+| 57 | N29481 | `fall-nearby.bin` | 6 |
+
+## Vehicles, square events and administrative messages
+
+These complete N envelopes use the prefix `objects-` and extension `.bin`.
+All replacements preserve packet sizes. Only the envelope header, structural
+fields, masks, counts, sentinels and the command delimiter retain their
+original values by design.
+
+| Fixture stem | Frames | Changes |
+| --- | --- | --- |
+| `vehicle-full`, `vehicle-check` | N6009, N1 | Replace the requested vehicle ID. |
+| `vehicle-mixed`, `vehicle-pair` | N46333, N46428 | Replace the two IDs with distinct test IDs in source order. |
+| `no-towing`, `metadata` | N4127 | Empty lists, only zero counts follow the headers. |
+| `vehicle-remove` | N5840 | Replace the vehicle ID. |
+| `window`, `glass` | N558 → N561 | Replace the object index and both locations with two adjacent artificial squares. Each received body equalled its corresponding request before replacement. |
+| `remove-item` | N39094 | Replace the square and object index. |
+| `notice` | N40835 | Replace the entire notice with inert letters. Preserve three missing-coordinate sentinels. |
+| `command` | N47384 | Preserve the UTF length and initial slash. Replace every remaining byte with punctuation. No original command text or arguments remain. |
+| `inspect-start`, `inspect-stop` | N11962, N14797 | Normalize subject ID. Preserve primary slot and operation. |
+| `inspect-full`, `inspect-infection`, `inspect-summary-part`, `inspect-wound`, `inspect-part`, `inspect-summary`, `inspect-bandage` | N11971, N12649, N12315, N12603, N12770, N13736, N14566 | Normalize both IDs, replace statistics, booleans and all item text. Renumber body parts after sorting by field layout. Preserve tags, lengths and terminators. |
+| `halo` | N22350 | Replace player ID, text and separator. |
+| `stain`, `splatter` | N10129, N30245 | Replace position, direction, effect selector and square where present. |
+| `sprite`, `overlay` | M10571, M10573 | Replace coordinates, object indices, numeric sprite ID and nonempty name. Keep the four color sentinels. |
+| `zone`, `claim` | N47753 → N47755, N46412 | Replace bounds, sizes, titles and online ID. Zone notification matched the request. |
+| `lamp` | N15678 | Replace object reference, operating flags and all floats. Preserve the missing-bulb flag. |
+| `floor` | M2339 | Use the same synthetic instance and destination as the M2330 `equipment/drop.bin` request. Replace registry ID, placement offsets, age and object index. Zero all 113 item-specific bytes. |
+| `floor-short` | M10679, 86-byte envelope | Replace item and registry IDs, square, object index, placement offsets and age. Zero the 23 item-specific bytes. Both floor fixtures cover the envelope independently of item definitions. |
+
+## Trade controls
+
+`social-trading-request.bin` (S2002, game 261) and
+`social-trading-closed.bin` (S2118, game 266) come from the Ruzoid
+services run. Both client messages use primary slot zero and address
+the same peer. Normalize that online ID to 4. Keep the final window
+closure ordinal in S2118. Neither fixture contains item data.

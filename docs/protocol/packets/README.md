@@ -1,0 +1,478 @@
+# Packet reference
+
+[Build 42.23.0](../VERSION.md) · [Capture guide](../CAPTURE.md) · [Fixture sources](../../../crates/protocol/tests/fixtures/README.md)
+
+Each page covers one ID across its observed directions and variants.
+The [observation index](#two-player-observations) also lists IDs without fixtures.
+A passing variant alone does not establish a playable session.
+
+[Game packets](#game-packets) · [RakNet messages](#raknet-messages) · [Framing](#framing) · [Evidence](#evidence-and-units)
+
+## Game packets
+
+Game IDs are decimal. The complete envelope starts with `86` and a big-endian
+u16 ordinal. Read multibyte game fields in big-endian order. UTF denotes a
+nonnegative i16 byte length followed by UTF-8. Frame labels such as A689
+refer to the [two reference joins](#evidence-and-units).
+
+| ID | Packet | Direction | Purpose |
+| --- | --- | --- | --- |
+| 1 | [Login](game-001-Login.md) | Client → server | Submit the game version and account credential after transport acceptance. |
+| 2 | [LoginQueueRequest](game-002-LoginQueueRequest.md) | Both directions | Ask for loading queue admission and allow the client to start loading. |
+| 3 | [LoginQueueDone](game-003-LoginQueueDone.md) | Both directions | Report elapsed loading time and confirm that the client may leave loading. |
+| 4 | [LoadPlayerProfile](game-004-LoadPlayerProfile.md) | Both directions | Look up a saved survivor by slot and stop scanning at the first empty slot. |
+| 5 | [CreatePlayer](game-005-CreatePlayer.md) | Both directions | Submit a survivor design and receive the player created by the server. |
+| 6 | [PlayerConnect](game-006-PlayerConnect.md) | Client → server | Request entry with a saved character and the client’s chunk grid width. |
+| 7 | [ConnectedPlayer](game-007-ConnectedPlayer.md) | Server → client | Initialize the local character or introduce another survivor to an observer. |
+| 13 | [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) | Both directions | Report the primary survivor's position and send validated motion to nearby observers. |
+| 15 | [PlayerDataRequest](game-015-PlayerDataRequest.md) | Client → server | Request a visible survivor's current appearance. |
+| 41 | [RequestZipList](game-041-RequestZipList.md) | Client → server | Request terrain chunks and report checksums for cached copies. |
+| 42 | [NotRequiredInZip](game-042-NotRequiredInZip.md) | Server → client | Resolve pending chunk requests without transferring chunk contents. |
+| 43 | [RequestData](game-043-RequestData.md) | Both directions | Transfer world settings and named loading resources, including multipart data. |
+| 100 | [TimeSync](game-100-TimeSync.md) | Both directions | Estimate the server clock offset from a timed round trip. |
+| 102 | [AccessDenied](game-102-AccessDenied.md) | Server → client | Explain why the server refused game admission before disconnecting. |
+| 105 | [PlayerTimeout](game-105-PlayerTimeout.md) | Server → client | Remove a departing survivor by online ID. |
+| 117 | [SpawnRegion](game-117-SpawnRegion.md) | Server → client | Supply a named spawn region and its profession-specific starting positions. |
+| 191 | [ClimateManagerPacket](game-191-ClimateManagerPacket.md) | Server → client | Supply light levels, visibility and other climate values. |
+| 194 | [IsoRegionClientRequestFullUpdate](game-194-IsoRegionClientRequestFullUpdate.md) | Client → server | Request the full indoor region state during map initialization. |
+| 209 | [SyncPerks](game-209-SyncPerks.md) | Both directions | Report Sneak, Strength and Fitness levels for remote players. |
+| 210 | [SyncEquippedRadioFreq](game-210-SyncEquippedRadioFreq.md) | Both directions | Report the frequencies of radios equipped by the local survivor. |
+| 218 | [FishingData](game-218-FishingData.md) | Both directions | Initialize fishing seeds and the lists of disabled and baited points. |
+| 269 | [InitPlayerChat](game-269-InitPlayerChat.md) | Server → client | Reset chat membership and declare the available tabs. |
+| 270 | [PlayerJoinChat](game-270-PlayerJoinChat.md) | Server → client | Join the server channel used for the welcome notice. |
+| 275 | [AddChatTab](game-275-AddChatTab.md) | Server → client | Enable a chat tab after joining its channel. |
+| 277 | [PlayerConnectedToChat](game-277-PlayerConnectedToChat.md) | Server → client | Mark chat initialization complete before the local player arrives. |
+| 294 | [RadioServerData](game-294-RadioServerData.md) | Both directions | Load the radio station directory and the radio silence flag. |
+
+## Two-player observations
+
+See the [complete registry audit](../REGISTRY.md) for all 306 game IDs.
+
+Two stock clients used Build 42.23.0 on IPv4 loopback with Steam disabled
+on 2026-12-22. M and N used the official dedicated server. M includes first
+joins and character replacement. N includes a reconnect, nearby movement,
+inventory, exercise, chat and group changes. L and R used Ruzoid during
+the earlier movement check, first together and then with a reconnect.
+M and N overlap in time. Their counts cannot be added as unique traffic.
+
+Each row links to one additional ID observed in these runs. This is an
+evidence index. Only passing [fixture tests](../VERSION.md#readme-packet-coverage)
+contribute to coverage. Counts use complete game messages after RakNet
+reassembly and reliable record deduplication per connection and direction.
+R means reliable unordered, U unreliable, RO reliable ordered, RS reliable
+sequenced and US unreliable sequenced. Suffixes are channel numbers.
+Frame numbers refer to the last fragment needed to read the message.
+
+S used two stock clients against Ruzoid during service verification. It
+adds two trading messages to the initial 115 observations.
+
+### Service run on Ruzoid
+
+Both clients acknowledged local entry and received each other's introductions.
+The observer saw both characters. Chat and animations were confirmed in the
+running clients. The [text messages](game-273-ChatMessageToPlayer.md) and
+[state transitions](game-087-State.md) have matching traffic. The clients
+also exchanged medical request and consent (35, 36). These observations
+do not establish a working health stream, trade or inventory transfer.
+
+One client exited during a window focus change with a failure in
+`glfw.dll`. The remaining client received [PlayerTimeout](game-105-PlayerTimeout.md)
+at S3006. Both positions in the final character records matched the SQLite
+columns. The database integrity check returned `ok`.
+
+The [timed unequip](game-122-NetTimedAction.md) and
+[floor transfer](game-120-ItemTransaction.md) changes followed S. The
+[server tests](../../../crates/server/tests/unit/udp/replication/items.rs)
+exercise storage, replies, cancellation and reload. Stock client rendering
+of these new item changes is **UNVERIFIED**.
+
+### Implementation boundaries
+
+The 117 rows below are observations. The [coverage catalog](../coverage.toml)
+tracks tested IDs. An ID may cover just one direction or one shape of a
+larger exchange. Passing an encoder test alone does not establish that the
+world simulates the corresponding mechanic.
+
+| Area | Checked game IDs | Current server behavior |
+| --- | --- | --- |
+| Player services | 87, 106, 177, 184, 187, 208, 304 | Verified membership, constrained visual transitions and cues, clock, online list, empty mod hook and ordinary role |
+| Chat and groups | 245, 246, 249, 252, 253, 255, 257, 272–274 | General, nearby, shouted and private text, persistent private tickets. Faction packets have codecs only |
+| Radio | 292, 293, 295, 297 | Empty and verified proximity routes. Device ownership, broadcasting and audio transport remain separate |
+| Cooperative play and safety | 8, 9, 23, 35, 36, 45, 51, 55, 57 | Consent exchange only. Slot replacement, PvP rules and zombie ownership need simulation |
+| Environment | 39, 118, 180, 183, 192, 216, 223 | Dry ground, validation of object-state requests. No disclosure of map markers or acceptance of client teleport commands |
+| Inventory and actions | 16–19, 120–122, 125, 126, 129, 149, 261, 266 | Server-owned garments, timed removal and inventory-to-floor placement. Trading has request and close codecs only |
+| Vitals | 27, 28, 167–172 | Server snapshots. A client cannot grant itself experience, health or traits |
+| Objects, vehicles and events | 21, 24, 68, 75, 76, 89, 94, 109, 110, 113, 132, 137, 195, 201, 205, 211, 214, 287 | Selected wire forms. No arbitrary commands, object creation, combat damage or remote medical data |
+
+Existing IDs 210 and 270 have additional radio and channel fixtures.
+See the [fixture provenance](../../../crates/protocol/tests/fixtures/README.md)
+and [server policies](../../SERVER.md#player-services).
+
+| ID | Packet | Observed directions | Runs |
+| --- | --- | --- | --- |
+| 0 | [Checksum](game-000-Checksum.md) | Both directions | M, N |
+| 8 | [ConnectCoop](game-008-ConnectCoop.md) | Client → server | M |
+| 9 | [ConnectedCoop](game-009-ConnectedCoop.md) | Server → client | M |
+| 16 | [HumanVisual](game-016-HumanVisual.md) | Both directions | M, N |
+| 17 | [SyncClothing](game-017-SyncClothing.md) | Both directions | M, N |
+| 18 | [SyncVisuals](game-018-SyncVisuals.md) | Both directions | M, N |
+| 19 | [Equip](game-019-Equip.md) | Both directions | M, N |
+| 21 | [HaloText](game-021-HaloText.md) | Server → client | N |
+| 22 | [PlayerDeath](game-022-PlayerDeath.md) | Server → client | M |
+| 23 | [ChangeSafety](game-023-ChangeSafety.md) | Both directions | N |
+| 24 | [BodyDamageUpdate](game-024-BodyDamageUpdate.md) | Both directions | N |
+| 27 | [SyncPlayerStats](game-027-SyncPlayerStats.md) | Server → client | N |
+| 28 | [SyncPlayerFields](game-028-SyncPlayerFields.md) | Server → client | N |
+| 35 | [RequestMedicalCheck](game-035-RequestMedicalCheck.md) | Both directions | N |
+| 36 | [AcceptMedicalCheck](game-036-AcceptMedicalCheck.md) | Both directions | N |
+| 39 | [ServerMap](game-039-ServerMap.md) | Server → client | M, N |
+| 40 | [SentChunk](game-040-SentChunk.md) | Server → client | M, N |
+| 45 | [ZombieList](game-045-ZombieList.md) | Server → client | M, N |
+| 46 | [ZombieSimulationUnreliable](game-046-ZombieSimulationUnreliable.md) | Client → server | M, N |
+| 47 | [ZombieSimulationReliable](game-047-ZombieSimulationReliable.md) | Client → server | M, N |
+| 48 | [ZombieSynchronizationUnreliable](game-048-ZombieSynchronizationUnreliable.md) | Server → client | M, N |
+| 49 | [ZombieSynchronizationReliable](game-049-ZombieSynchronizationReliable.md) | Server → client | M, N |
+| 51 | [ZombieRequest](game-051-ZombieRequest.md) | Client → server | M, N |
+| 52 | [ZombieStagger](game-052-ZombieStagger.md) | Both directions | M, N |
+| 53 | [ZombieDeath](game-053-ZombieDeath.md) | Server → client | N |
+| 55 | [ZombieControl](game-055-ZombieControl.md) | Server → client | M |
+| 56 | [Thump](game-056-Thump.md) | Both directions | M, N |
+| 57 | [ZombieFall](game-057-ZombieFall.md) | Client → server | M, N |
+| 61 | [AnimalUpdateReliable](game-061-AnimalUpdateReliable.md) | Both directions | M, N |
+| 62 | [AnimalUpdateUnreliable](game-062-AnimalUpdateUnreliable.md) | Server → client | M, N |
+| 67 | [ManageAnimalTrackOnWorldMap](game-067-ManageAnimalTrackOnWorldMap.md) | Server → client | N |
+| 68 | [VehicleRequest](game-068-VehicleRequest.md) | Client → server | M, N |
+| 69 | [VehicleFullUpdate](game-069-VehicleFullUpdate.md) | Server → client | M, N |
+| 70 | [VehicleUpdate](game-070-VehicleUpdate.md) | Server → client | M, N |
+| 75 | [VehicleTowingState](game-075-VehicleTowingState.md) | Server → client | M, N |
+| 76 | [VehicleRemove](game-076-VehicleRemove.md) | Server → client | M, N |
+| 87 | [State](game-087-State.md) | Both directions | L, M, N, R |
+| 89 | [SmashWindow](game-089-SmashWindow.md) | Both directions | M, N |
+| 90 | [EatFood](game-090-EatFood.md) | Server → client | N |
+| 94 | [AddBlood](game-094-AddBlood.md) | Server → client | M, N |
+| 97 | [EatBody](game-097-EatBody.md) | Both directions | M |
+| 106 | [SyncClock](game-106-SyncClock.md) | Server → client | M, N |
+| 107 | [SandboxOptions](game-107-SandboxOptions.md) | Both directions | N |
+| 109 | [MessageForAdmin](game-109-MessageForAdmin.md) | Server → client | N |
+| 110 | [MetaData](game-110-MetaData.md) | Server → client | M, N |
+| 113 | [ReceiveCommand](game-113-ReceiveCommand.md) | Client → server | N |
+| 114 | [ReloadOptions](game-114-ReloadOptions.md) | Server → client | N |
+| 118 | [WorldMapPlayerPosition](game-118-WorldMapPlayerPosition.md) | Both directions | N |
+| 120 | [ItemTransaction](game-120-ItemTransaction.md) | Both directions | M, N |
+| 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R |
+| 122 | [NetTimedAction](game-122-NetTimedAction.md) | Both directions | L, M, N, R |
+| 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) | Server → client | M, N |
+| 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) | Server → client | M, N |
+| 129 | [AddItemToMap](game-129-AddItemToMap.md) | Server → client | M, N |
+| 132 | [RemoveItemFromSquare](game-132-RemoveItemFromSquare.md) | Server → client | N |
+| 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) | Client → server | N |
+| 136 | [ItemStats](game-136-ItemStats.md) | Server → client | M, N |
+| 137 | [AddBrokenGlass](game-137-AddBrokenGlass.md) | Both directions | M, N |
+| 144 | [GlobalObjects](game-144-GlobalObjects.md) | Both directions | M, N |
+| 149 | [SyncItemFields](game-149-SyncItemFields.md) | Both directions | N |
+| 152 | [PlayerHit](game-152-PlayerHit.md) | Both directions | M, N |
+| 159 | [ZombieHitPlayer](game-159-ZombieHitPlayer.md) | Client → server | M |
+| 163 | [ZombieHitThumpable](game-163-ZombieHitThumpable.md) | Both directions | M, N |
+| 167 | [PlayerDamage](game-167-PlayerDamage.md) | Server → client | M, N |
+| 168 | [PlayerStats](game-168-PlayerStats.md) | Server → client | M, N |
+| 169 | [PlayerHealth](game-169-PlayerHealth.md) | Server → client | M, N |
+| 170 | [PlayerInjuries](game-170-PlayerInjuries.md) | Server → client | M, N |
+| 171 | [PlayerEffects](game-171-PlayerEffects.md) | Server → client | M, N |
+| 172 | [PlayerXp](game-172-PlayerXp.md) | Server → client | M, N |
+| 173 | [AttackCollisionCheckPacket](game-173-AttackCollisionCheckPacket.md) | Client → server | M, N |
+| 177 | [PlaySound](game-177-PlaySound.md) | Both directions | M, N, R |
+| 180 | [WorldSoundPacket](game-180-WorldSoundPacket.md) | Both directions | M, N |
+| 183 | [PlayWorldSound](game-183-PlayWorldSound.md) | Both directions | M, N |
+| 184 | [StopSound](game-184-StopSound.md) | Both directions | M, N, R |
+| 186 | [Statistics](game-186-Statistics.md) | Both directions | N |
+| 187 | [ScoreboardUpdate](game-187-ScoreboardUpdate.md) | Both directions | L, M, N, R |
+| 188 | [Weather](game-188-Weather.md) | Server → client | M, N |
+| 192 | [SyncPuddles](game-192-SyncPuddles.md) | Server → client | M, N |
+| 193 | [IsoRegionServerPacket](game-193-IsoRegionServerPacket.md) | Server → client | M, N |
+| 195 | [SyncNonPvpZone](game-195-SyncNonPvpZone.md) | Both directions | N |
+| 197 | [SyncIsoObject](game-197-SyncIsoObject.md) | Both directions | M, N |
+| 198 | [ClientCommand](game-198-ClientCommand.md) | Both directions | L, M, N, R |
+| 199 | [ObjectModData](game-199-ObjectModData.md) | Both directions | M, N |
+| 200 | [ObjectChange](game-200-ObjectChange.md) | Server → client | M, N |
+| 201 | [BloodSplatter](game-201-BloodSplatter.md) | Server → client | M, N |
+| 202 | [ZombieDescriptors](game-202-ZombieDescriptors.md) | Server → client | M |
+| 205 | [UpdateItemSprite](game-205-UpdateItemSprite.md) | Server → client | M |
+| 208 | [GetModData](game-208-GetModData.md) | Client → server | L, M, N, R |
+| 211 | [UpdateOverlaySprite](game-211-UpdateOverlaySprite.md) | Server → client | M |
+| 214 | [SyncCustomLightSettings](game-214-SyncCustomLightSettings.md) | Server → client | N |
+| 215 | [ChunkObjectStateResponse](game-215-ChunkObjectStateResponse.md) | Server → client | M, N |
+| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R |
+| 220 | [AddItemInInventory](game-220-AddItemInInventory.md) | Server → client | N |
+| 222 | [Cheats](game-222-Cheats.md) | Both directions | N |
+| 223 | [Teleport](game-223-Teleport.md) | Server → client | N |
+| 229 | [PVPEvents](game-229-PVPEvents.md) | Both directions | N |
+| 245 | [FactionInvite](game-245-FactionInvite.md) | Both directions | N |
+| 246 | [FactionAccept](game-246-FactionAccept.md) | Both directions | N |
+| 249 | [FactionChangeTag](game-249-FactionChangeTag.md) | Client → server | N |
+| 252 | [FactionCreate](game-252-FactionCreate.md) | Client → server | N |
+| 253 | [FactionSync](game-253-FactionSync.md) | Server → client | N |
+| 255 | [AddTicket](game-255-AddTicket.md) | Client → server | N |
+| 257 | [ViewTickets](game-257-ViewTickets.md) | Both directions | N |
+| 261 | [RequestTrading](game-261-RequestTrading.md) | Client → server | S |
+| 266 | [TradingUIUpdateState](game-266-TradingUIUpdateState.md) | Client → server | S |
+| 272 | [ChatMessageFromPlayer](game-272-ChatMessageFromPlayer.md) | Client → server | M, N |
+| 273 | [ChatMessageToPlayer](game-273-ChatMessageToPlayer.md) | Server → client | M, N |
+| 274 | [PlayerStartPMChat](game-274-PlayerStartPMChat.md) | Client → server | N |
+| 287 | [SafezoneClaim](game-287-SafezoneClaim.md) | Client → server | N |
+| 292 | [WaveSignal](game-292-WaveSignal.md) | Server → client | M, N |
+| 293 | [PlayerListensChannel](game-293-PlayerListensChannel.md) | Client → server | M, N |
+| 295 | [RadioDeviceDataState](game-295-RadioDeviceDataState.md) | Server → client | M, N |
+| 297 | [SyncRadioData](game-297-SyncRadioData.md) | Both directions | L, M, N, R |
+| 298 | [BodyPartSync](game-298-BodyPartSync.md) | Server → client | N |
+| 301 | [GameEntity](game-301-GameEntity.md) | Server → client | M |
+| 304 | [PlayerRole](game-304-PlayerRole.md) | Server → client | M, N |
+| 305 | [DebugRemoveItem](game-305-DebugRemoveItem.md) | Client → server | N |
+
+## RakNet messages
+
+IDs are hexadecimal. Offline messages start at UDP offset zero. Connected
+IDs appear inside records. In the direct IPv4 profile, an endpoint is `04`,
+four bitwise-complemented IPv4 octets and a BE u16 UDP port. GUIDs are
+opaque eight-byte values.
+
+The offline marker `M` is exactly `00 ff ff 00 fe fe fe fe fd fd fd fd 12 34 56 78`.
+
+| ID | Packet | Direction | Purpose |
+| --- | --- | --- | --- |
+| `0x00` | [Connected ping](raknet-00-ConnectedPing.md) | Both directions | Probe a connected peer and supply a token for the round trip. |
+| `0x01` | [Unconnected ping](raknet-01-UnconnectedPing.md) | Client → server | Probe a server without starting a connected session. |
+| `0x03` | [Connected pong](raknet-03-ConnectedPong.md) | Both directions | Return the connected ping token and a reading from the responding peer. |
+| `0x05` | [Open connection request 1](raknet-05-OpenConnectionRequest1.md) | Client → server | Probe an IPv4 path size and advertise the RakNet protocol byte. |
+| `0x06` | [Open connection reply 1](raknet-06-OpenConnectionReply1.md) | Server → client | Offer the server identifier and MTU for the second probe. |
+| `0x07` | [Open connection request 2](raknet-07-OpenConnectionRequest2.md) | Client → server | Confirm the target endpoint and MTU and supply the client GUID. |
+| `0x08` | [Open connection reply 2](raknet-08-OpenConnectionReply2.md) | Server → client | Confirm the observed client endpoint and finish offline negotiation. |
+| `0x09` | [Connection request](raknet-09-ConnectionRequest.md) | Client → server | Request connected transport admission and supply any transport password. |
+| `0x10` | [Connection accepted](raknet-10-ConnectionAccepted.md) | Server → client | Assign a transport index and confirm acceptance of the connection request. |
+| `0x11` | [Connection failed](raknet-11-ConnectionFailed.md) | Server → client | Signal a failed connection attempt to the native client. |
+| `0x12` | [Already connected](raknet-12-AlreadyConnected.md) | Server → client | Reject reuse of an already connected client GUID. |
+| `0x13` | [New incoming connection](raknet-13-NewIncomingConnection.md) | Client → server | Confirm transport acceptance by returning the server time token. |
+| `0x14` | [Server full](raknet-14-ServerFull.md) | Server → client | Refuse a new transport when the server has no free peer slots. |
+| `0x15` | [Disconnect](raknet-15-Disconnect.md) | Both directions | Close a transport explicitly on client exit or server kick. |
+| `0x17` | [Banned](raknet-17-Banned.md) | Server → client | Report a transport ban to the native client. |
+| `0x18` | [Invalid password](raknet-18-InvalidPassword.md) | Server → client | Reject an incorrect transport password before game login. |
+| `0x19` | [Incompatible protocol](raknet-19-IncompatibleProtocol.md) | Server → client | Reject a probe using an incompatible RakNet protocol version. |
+| `0x1c` | [Unconnected pong](raknet-1c-UnconnectedPong.md) | Server → client | Correlate an offline probe with the responding server. |
+| `0x2c` | [Voice request](raknet-2c-VoiceRequest.md) | Client → server | Request a voice channel during connection setup. |
+| `0x2d` | [Voice reply](raknet-2d-VoiceReply.md) | Server → client | Return the server’s voice channel settings to the requesting peer. |
+| `0x2e` | [Voice channel close](raknet-2e-VoiceChannelClose.md) | Client → server | Close the voice channel while keeping the transport connected. |
+
+## Framing
+
+[Data](raknet-Data.md) carries records. [ACK](raknet-ACK.md) and
+[NACK](raknet-NACK.md) report delivery. These outer datagrams do not count
+as message IDs. The game marker `86` introduces a separate ID space.
+
+## Message coverage
+
+The README counts distinct offline and connected message IDs in hex.
+The [two joins](#connection-timeline) account for `00 01 03 05 06 07 08 09 10 13 15 1c 2c 2d`.
+The [transport experiments](#reference-experiments) add
+`12 14 18 19` and client-tested refusals `11 17`. The [multi-peer
+experiment](#multi-peer-transport-and-voice) adds `2e`. All 21 have codecs.
+
+**UNVERIFIED** — The Build 42.23.0 Java binding in `RakNetPeerInterface`
+also names `1f 20 21` for remote disconnection, remote connection loss and
+a new remote connection. No wire layout for those three is established
+by these runs. The chart marks them in amber and excludes the observed
+local event `16`. The binding does not enumerate every native message,
+so the total number of RakNet packet types remains unknown.
+
+The `11` and `17` fixtures are synthetic inputs accepted by the stock client.
+Their emission by the official server remains **UNVERIFIED**. The coverage
+collector includes both in the RakNet count.
+
+## Evidence and units
+
+Two later loopback recordings on 2026-12-22 cover concurrent clients.
+M records admission and departure on the stock server. N records a
+reconnect and both directions of the movement relay. The
+[fixture table](../../../crates/protocol/tests/fixtures/README.md#two-simultaneous-survivors)
+lists the source frames and sanitization for each message.
+
+The official client and server completed two IPv4 loopback joins in
+`-nosteam` mode on 2026-12-21. The codec and the in-memory server session
+cover the observed transport subset. No Ruzoid server participated in these runs.
+
+| Label | Private run under `captures/nosteam/runs/` | Profile | UDP frames | C → S | S → C | UDP payload bytes |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| A | `20261221-220959-363-join` | New character | 1,678 | 518 | 1,160 | 824,635 |
+| B | `20261221-221633-566-join` | Same character after restart | 930 | 257 | 673 | 533,153 |
+
+Both `dumpcap.log` files report zero capture drops. All captured lengths equal
+their original frame lengths. This does not measure packet loss on other networks.
+Each run has `traffic.pcapng`, `client/` and `server/` logs. The corresponding
+`*_connections.txt` logs give the event times below. See [version evidence](../VERSION.md).
+
+Frame numbers start at one in each PCAPNG. Offsets start at zero in the UDP
+payload. Ranges include both ends. Wire bytes and RakNet IDs are hexadecimal.
+Sizes, counts and offsets are decimal. The `udp.length` field in `timing.tsv`
+includes the eight-byte UDP header. All payload lengths here exclude it.
+Times in the next table are milliseconds since each run's `05` datagram.
+BE and LE mean big-endian and little-endian.
+
+## Connection timeline
+
+| Direction | Payload bytes | Observed event | A frame | A ms | B frame | B ms |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| C → S | 1,464 | `05` Open Connection Request 1 | 1 | 0 | 3 | 0 |
+| S → C | 28 | `06` Open Connection Reply 1 | 2 | 0.581 | 4 | 0.152 |
+| C → S | 34 | `07` Open Connection Request 2 | 3 | 0.661 | 5 | 0.193 |
+| S → C | 35 | `08` Open Connection Reply 2 | 4 | 0.743 | 6 | 0.252 |
+| C → S | 28 | Data 0 carries `09` Connection Request | 5 | 1.125 | 7 | 0.329 |
+| S → C | 7 | `c0` acknowledges client data 0 | 6 | 1.175 | 8 | 0.385 |
+| S → C | 110 | Data 0 carries `10` Connection Request Accepted | 7 | 19.413 | 9 | 23.635 |
+| C → S | 219 | Data 1 carries `13`, `2c` and game Login | 8 | 29.465 | 11 | 34.286 |
+| C → S | 7 | `c0` acknowledges server data 0 | 10 | 29.537 | 10 | 34.193 |
+
+The last two rows swap order. A also sends data 2 before acknowledging
+server data 0. Do not prescribe a single interleaving from these traces.
+The first four IDs are at the UDP boundary. From data 0 onward the transport
+envelope precedes the inner ID. Looking for a top-level `10` would miss acceptance.
+
+## From login to disconnect
+
+The game envelope begins with `86` and a two-byte BE packet ordinal. Names
+below are specific to this build. A plus sign marks the start of a fragmented
+message. Multiple values in a cell denote separate messages.
+
+| Message | A client → server | A server → client | B client → server | B server → client |
+| --- | --- | --- | --- | --- |
+| `0001` Login | 8 | — | 11 | — |
+| `0004` LoadPlayerProfile | 304 | 306 | 236, 242 | 238+, 244 |
+| `0002` LoginQueueRequest | 316 | 318 | 246 | 248 |
+| `0000` Checksum | 351 | 353 | 285 | 287 |
+| `0005` CreatePlayer | 670 | 672+ | — | — |
+| `0003` LoginQueueDone | 680 | 682 | 575 | 576 |
+| `0064` TimeSync | 689 | 693 | 580 | 582 |
+| `00d1` SyncPerks | 689 | — | 580 | — |
+| `0006` [PlayerConnect](game-006-PlayerConnect.md) | 689 | — | 580 | — |
+| `00d2` SyncEquippedRadioFreq | 689 | — | 580 | — |
+| `010d`, `010e`, `0113`, `0115` [Server channel setup](game-269-InitPlayerChat.md) | — | 696 | — | 586 |
+| `0007` [ConnectedPlayer](game-007-ConnectedPlayer.md) | — | 697 | — | 586 |
+| `00bf` [ClimateManagerPacket](game-191-ClimateManagerPacket.md) | — | 698, 1277 | — | 588, 784 |
+| `000d` [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) | 710–1667 | — | 611–901 | — |
+
+The first fragmented `0075` SpawnRegion spans A21–33 and B23–35, with
+12 fragments and 16,778 reassembled body bytes in each. B238–240 reassemble
+a 4,028-byte profile message. A672–674 reassemble a 3,665-byte creation
+response. No `0005` message appears in B. The last client record is `15`
+in A1677/B929. A1678/B930 acknowledge the respective client data numbers
+220 and 105. Both client consoles record exiting `IngameState`.
+
+| Local log event | A | B |
+| --- | --- | --- |
+| Client accepts transport | 22:10:52.086 | 22:16:56.864 |
+| Client submits Login | 22:10:52.087 | 22:16:56.867 |
+| Server logs new incoming connection | 22:10:52.129 | 22:16:56.917 |
+| Server receives Login | 22:10:52.148 | 22:16:56.927 |
+| Server reports fully connected | 22:11:53.866 | 22:17:24.630 |
+| Server logs RakNet disconnection | 22:12:22.102 | 22:17:32.625 |
+
+Server receipt of Login to fully connected took 61.718 s in A and 27.703 s
+in B. These include user interaction and loading. **UNVERIFIED** — why the
+intervals differ, and whether either is typical. Use byte boundaries and logs
+together. Log emission and packet capture timestamps differ.
+
+## Reference experiments
+
+On IPv4 loopback the installed no-Steam Java binding drove the native library
+as client and server. A local UDP peer varied delivery, capacity, MTU and
+test-only credentials. No game login was involved. Numbers below are hex
+for bytes and decimal for counters. See also [the two joins](#evidence-and-units).
+The fixtures in `crates/protocol/tests/fixtures` replace GUIDs, endpoints,
+clock values and secrets. Synthetic message bodies use `86 00 2a` and a
+position byte. That prefix implies no game semantics.
+
+See [delivery under loss](raknet-Data.md#reference-experiments),
+[MTU probes](raknet-05-OpenConnectionRequest1.md), [password checks](raknet-09-ConnectionRequest.md) and
+[refusal fixtures](../../../crates/protocol/tests/fixtures/README.md#native-loopback-fixtures).
+
+### Multi-peer transport and voice
+
+On 2026-12-22 two headless IPv4 loopback experiments used the stock
+42.23.0 client and server native modules with Steam disabled. Each client
+had a separate local UDP relay. The relays inspected complete records
+before delivery. Java events were recorded independently. Neither game
+Login nor audio capture was involved.
+
+See [transport index allocation](raknet-10-ConnectionAccepted.md), [disabled voice settings](raknet-2d-VoiceReply.md)
+and [channel closure](raknet-2e-VoiceChannelClose.md) for the individual observations.
+
+In both experiments one client disconnected with `15` and another lost
+all traffic while a third stayed connected. The isolated endpoints
+reported local event `16`. Neither the relayed UDP messages nor the
+Java events included `1f`, `20` or `21`. The same IDs were absent from
+the two original joins and the earlier 236 lab samples. The event names
+in `RakNetPeerInterface` and handlers in `UdpEngine` alone cannot establish
+a packet layout.
+
+The same four stock network peers then connected directly to the Rust
+release server on loopback. Each opened and closed the voice channel
+twice and observed two disabled-voice replies without losing the
+transport. The second peer disconnected and rejoined. Ruzoid logged
+five connected transports and five releases without warnings or errors.
+No graphical client or audio stream was involved. The separate
+[capacity checks](../../SERVER.md#loopback-checks-on-2026-12-22) used
+synthetic clients.
+
+## Reproduction
+
+Use the private [capture directories](../CAPTURE.md). For each run check
+`capinfos` and the Dumpcap drop count. Export frame number, relative time,
+UDP ports and UDP length with TShark as in `tools/Start-PzCapture.ps1`.
+Use `udp.payload` only in private analysis memory. Identify direction by the
+verified server port. Check every declared boundary against the captured byte
+count. Compare ACK coverage to earlier data, count complete fragment groups,
+then classify game ordinals. Keep raw traffic and logs out of Git.
+
+Read-only local cross-checks under `.decompiled/zombie/`:
+
+- `core/raknet/RakNetPeerInterface.java` and `UdpEngine.java` distinguish native
+  receive processing from events delivered to Java. The latter handles acceptance,
+  incoming connections, disconnection, voice and game dispatch.
+- `network/PacketTypes.java` supplies the build-specific ordinal order and the
+  game envelope. `network/packets/connection/LoginPacket.java` explains the
+  version string and why the body must remain private.
+
+The archived [RakNet message names](https://github.com/facebookarchive/RakNet/blob/master/Source/MessageIdentifiers.h)
+and [protocol constant](https://github.com/facebookarchive/RakNet/blob/master/Source/RakNetVersion.h)
+provide terminology only. The offsets and supported values above come from
+the recorded traffic.
+
+### Offline verification
+
+Replaying the original captures in memory through `protocol` reproduced all
+2,608 datagrams byte for byte. Running the receive path separately for each
+direction released 1,926 and 792 game envelopes respectively. All 110 and
+50 complete control bodies also re-encoded byte for byte. This check covered
+framing, ordering and reassembly independently of the server state machine.
+
+## Live transport evidence
+
+On 2026-12-21 the unmodified Build 42.23.0 client joined the local
+historical test endpoint with Steam disabled. The following times are local.
+The source logs are the isolated client's `*_connections.txt` and Ruzoid's
+rolling log. No login body is needed to reproduce this comparison.
+
+| Time | Source | Milestone |
+| --- | --- | --- |
+| 22:46:11.956 | Ruzoid | First two offline requests processed |
+| 22:46:11.957 | Ruzoid | Acceptance sent, waiting for incoming confirmation |
+| 22:46:11.962 | Client | `connection-request-accepted` |
+| 22:46:11.964 | Client | `send-packet` for Login |
+| 22:46:11.968 | Ruzoid | Confirmed transport, sent ACK, reported 86-byte `86 00 01` envelope and exited successfully |
+| 22:46:21.973 | Client | `connection-lost` following process exit |
+
+This confirms the direct no-Steam handshake through the first Login envelope.
+The client remained on the connecting screen until the attempt was stopped.
+The [subsequent Login experiment](game-001-Login.md) covered the game response up to
+the first profile lookup. Later checks exercised [password admission](game-001-Login.md)
+and [both profile paths](game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22)
+through the client sending `PlayerConnect`. A RakNet acknowledgment of
+[ConnectedPlayer](game-007-ConnectedPlayer.md) proves delivery of that record. Evidence
+of interactive gameplay must come from the client itself.

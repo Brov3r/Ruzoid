@@ -18,16 +18,24 @@
 
 ## 🚧 Current Status
 
-Development is focused on **character creation and world loading**. The stock client
-has [signed in and received world settings](./docs/protocol/WORLD.md#generated-world-verification-on-2026-12-22)
-with Steam disabled. Entry into a playable world is still unverified.
+The stock no-Steam client [created and restored a character](./docs/protocol/packets/game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22)
+across a server restart. The client also [entered the world](./docs/protocol/packets/game-007-ConnectedPlayer.md#stock-client-verification)
+and returned to the last saved location after walking outside and restarting both processes.
+Ruzoid supports initial lighting and the welcome message.
+[Two stock clients](./docs/protocol/packets/game-007-ConnectedPlayer.md#two-stock-clients-on-ruzoid)
+saw [nearby survivors](./docs/SERVER.md#nearby-survivors) walk, leave
+and rejoin. Two players exchanged chat and animation events. Automated
+tests cover [garment removal and floor drops](./docs/SERVER.md#inventory-and-items-on-the-floor)
+through SQLite and RakNet. The updated item flow still needs a stock client check.
 
 ### 📊 Packet coverage
 
-<!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 20 covered, 4 unverified"><img width="88%" src="./assets/packet_coverage.svg" alt="Vanilla — 13 of 306 covered (4.2%), 293 remaining"></p>
+[Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
-<sub>🟩 At least one variant supported (20 RakNet, 13 vanilla) &nbsp; ⬜ Uncovered (293 vanilla) &nbsp; 🟨 [4 unverified RakNet IDs](./docs/protocol/RAKNET.md#message-coverage)</sub>
+<!-- packet-coverage:start -->
+<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 covered, 3 unverified"><img width="88%" src="./assets/packet_coverage.svg" alt="Vanilla — 102 of 306 covered (33.3%), 204 remaining"></p>
+
+<sub>🟩 At least one variant supported (21 RakNet, 102 vanilla) &nbsp; ⬜ Uncovered (204 vanilla) &nbsp; 🟨 [3 unverified RakNet IDs](./docs/protocol/packets/README.md#message-coverage)</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features
@@ -44,7 +52,7 @@ Run this command from the repository root.
 cargo run -p server
 ```
 
-[📚 Server Guide](./docs/SERVER.md) · [⚙️ Configuration](./server.example.toml) · [🔬 Protocol Notes](./docs/protocol/VERSION.md)
+[📚 Server Guide](./docs/SERVER.md) · [Server events](./docs/EVENTS.md) · [⚙️ Configuration](./server.example.toml) · [🔬 Protocol Notes](./docs/protocol/VERSION.md)
 
 ## ⚖️ License
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 836 130" width="836" height="130" role="img" aria-labelledby="title description">
     <title id="title">Vanilla packet coverage for Project Zomboid Build 42.23.0</title>
-    <desc id="description">13 packet types with at least one supported variant, 293 remaining.</desc>
+    <desc id="description">102 packet types with at least one supported variant, 204 remaining.</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
         <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
@@ -17,7 +17,7 @@
     </style>
     <path d="M1 -28V94" stroke="#9299a3" stroke-opacity=".4"/>
     <text x="22" y="-12">Vanilla</text>
-    <text x="834" y="-12" text-anchor="end" class="count">13 / 306 · 4.2%</text>
+    <text x="834" y="-12" text-anchor="end" class="count">102 / 306 · 33.3%</text>
     <g transform="translate(20)">
         <rect width="816" height="96" fill="url(#grid)"/>
         <rect y="96" width="0" height="16" fill="url(#grid)"/>
@@ -28,13 +28,102 @@
         <use href="#cell" x="68" y="0"><title>LoginQueueDone</title></use>
         <use href="#cell" x="84" y="0"><title>LoadPlayerProfile</title></use>
         <use href="#cell" x="100" y="0"><title>CreatePlayer</title></use>
+        <use href="#cell" x="116" y="0"><title>PlayerConnect</title></use>
+        <use href="#cell" x="132" y="0"><title>ConnectedPlayer</title></use>
+        <use href="#cell" x="148" y="0"><title>ConnectCoop</title></use>
+        <use href="#cell" x="164" y="0"><title>ConnectedCoop</title></use>
+        <use href="#cell" x="228" y="0"><title>PlayerUpdateReliable</title></use>
+        <use href="#cell" x="260" y="0"><title>PlayerDataRequest</title></use>
+        <use href="#cell" x="276" y="0"><title>HumanVisual</title></use>
+        <use href="#cell" x="292" y="0"><title>SyncClothing</title></use>
+        <use href="#cell" x="308" y="0"><title>SyncVisuals</title></use>
+        <use href="#cell" x="324" y="0"><title>Equip</title></use>
+        <use href="#cell" x="356" y="0"><title>HaloText</title></use>
+        <use href="#cell" x="388" y="0"><title>ChangeSafety</title></use>
+        <use href="#cell" x="404" y="0"><title>BodyDamageUpdate</title></use>
+        <use href="#cell" x="452" y="0"><title>SyncPlayerStats</title></use>
+        <use href="#cell" x="468" y="0"><title>SyncPlayerFields</title></use>
+        <use href="#cell" x="580" y="0"><title>RequestMedicalCheck</title></use>
+        <use href="#cell" x="596" y="0"><title>AcceptMedicalCheck</title></use>
+        <use href="#cell" x="644" y="0"><title>ServerMap</title></use>
         <use href="#cell" x="676" y="0"><title>RequestZipList</title></use>
         <use href="#cell" x="692" y="0"><title>NotRequiredInZip</title></use>
         <use href="#cell" x="708" y="0"><title>RequestData</title></use>
+        <use href="#cell" x="740" y="0"><title>ZombieList</title></use>
+        <use href="#cell" x="20" y="16"><title>ZombieRequest</title></use>
+        <use href="#cell" x="84" y="16"><title>ZombieControl</title></use>
+        <use href="#cell" x="116" y="16"><title>ZombieFall</title></use>
+        <use href="#cell" x="292" y="16"><title>VehicleRequest</title></use>
+        <use href="#cell" x="404" y="16"><title>VehicleTowingState</title></use>
+        <use href="#cell" x="420" y="16"><title>VehicleRemove</title></use>
+        <use href="#cell" x="596" y="16"><title>State</title></use>
+        <use href="#cell" x="628" y="16"><title>SmashWindow</title></use>
+        <use href="#cell" x="708" y="16"><title>AddBlood</title></use>
+        <use href="#cell" x="804" y="16"><title>TimeSync</title></use>
         <use href="#cell" x="20" y="32"><title>AccessDenied</title></use>
+        <use href="#cell" x="68" y="32"><title>PlayerTimeout</title></use>
+        <use href="#cell" x="84" y="32"><title>SyncClock</title></use>
+        <use href="#cell" x="132" y="32"><title>MessageForAdmin</title></use>
+        <use href="#cell" x="148" y="32"><title>MetaData</title></use>
+        <use href="#cell" x="196" y="32"><title>ReceiveCommand</title></use>
         <use href="#cell" x="260" y="32"><title>SpawnRegion</title></use>
+        <use href="#cell" x="276" y="32"><title>WorldMapPlayerPosition</title></use>
+        <use href="#cell" x="308" y="32"><title>ItemTransaction</title></use>
+        <use href="#cell" x="324" y="32"><title>GeneralAction</title></use>
+        <use href="#cell" x="340" y="32"><title>NetTimedAction</title></use>
+        <use href="#cell" x="388" y="32"><title>AddInventoryItemToContainer</title></use>
+        <use href="#cell" x="404" y="32"><title>RemoveInventoryItemFromContainer</title></use>
+        <use href="#cell" x="452" y="32"><title>AddItemToMap</title></use>
+        <use href="#cell" x="500" y="32"><title>RemoveItemFromSquare</title></use>
+        <use href="#cell" x="580" y="32"><title>AddBrokenGlass</title></use>
+        <use href="#cell" x="772" y="32"><title>SyncItemFields</title></use>
+        <use href="#cell" x="244" y="48"><title>PlayerDamage</title></use>
+        <use href="#cell" x="260" y="48"><title>PlayerStats</title></use>
+        <use href="#cell" x="276" y="48"><title>PlayerHealth</title></use>
+        <use href="#cell" x="292" y="48"><title>PlayerInjuries</title></use>
+        <use href="#cell" x="308" y="48"><title>PlayerEffects</title></use>
+        <use href="#cell" x="324" y="48"><title>PlayerXp</title></use>
+        <use href="#cell" x="404" y="48"><title>PlaySound</title></use>
+        <use href="#cell" x="452" y="48"><title>WorldSoundPacket</title></use>
+        <use href="#cell" x="500" y="48"><title>PlayWorldSound</title></use>
+        <use href="#cell" x="516" y="48"><title>StopSound</title></use>
+        <use href="#cell" x="564" y="48"><title>ScoreboardUpdate</title></use>
+        <use href="#cell" x="628" y="48"><title>ClimateManagerPacket</title></use>
+        <use href="#cell" x="644" y="48"><title>SyncPuddles</title></use>
         <use href="#cell" x="676" y="48"><title>IsoRegionClientRequestFullUpdate</title></use>
+        <use href="#cell" x="692" y="48"><title>SyncNonPvpZone</title></use>
+        <use href="#cell" x="788" y="48"><title>BloodSplatter</title></use>
+        <use href="#cell" x="36" y="64"><title>UpdateItemSprite</title></use>
+        <use href="#cell" x="84" y="64"><title>GetModData</title></use>
+        <use href="#cell" x="100" y="64"><title>SyncPerks</title></use>
+        <use href="#cell" x="116" y="64"><title>SyncEquippedRadioFreq</title></use>
+        <use href="#cell" x="132" y="64"><title>UpdateOverlaySprite</title></use>
+        <use href="#cell" x="180" y="64"><title>SyncCustomLightSettings</title></use>
+        <use href="#cell" x="212" y="64"><title>ChunkObjectStateRequest</title></use>
         <use href="#cell" x="244" y="64"><title>FishingData</title></use>
+        <use href="#cell" x="324" y="64"><title>Teleport</title></use>
+        <use href="#cell" x="676" y="64"><title>FactionInvite</title></use>
+        <use href="#cell" x="692" y="64"><title>FactionAccept</title></use>
+        <use href="#cell" x="740" y="64"><title>FactionChangeTag</title></use>
+        <use href="#cell" x="788" y="64"><title>FactionCreate</title></use>
+        <use href="#cell" x="804" y="64"><title>FactionSync</title></use>
+        <use href="#cell" x="20" y="80"><title>AddTicket</title></use>
+        <use href="#cell" x="52" y="80"><title>ViewTickets</title></use>
+        <use href="#cell" x="116" y="80"><title>RequestTrading</title></use>
+        <use href="#cell" x="196" y="80"><title>TradingUIUpdateState</title></use>
+        <use href="#cell" x="244" y="80"><title>InitPlayerChat</title></use>
+        <use href="#cell" x="260" y="80"><title>PlayerJoinChat</title></use>
+        <use href="#cell" x="292" y="80"><title>ChatMessageFromPlayer</title></use>
+        <use href="#cell" x="308" y="80"><title>ChatMessageToPlayer</title></use>
+        <use href="#cell" x="324" y="80"><title>PlayerStartPMChat</title></use>
+        <use href="#cell" x="340" y="80"><title>AddChatTab</title></use>
+        <use href="#cell" x="372" y="80"><title>PlayerConnectedToChat</title></use>
+        <use href="#cell" x="532" y="80"><title>SafezoneClaim</title></use>
+        <use href="#cell" x="612" y="80"><title>WaveSignal</title></use>
+        <use href="#cell" x="628" y="80"><title>PlayerListensChannel</title></use>
         <use href="#cell" x="644" y="80"><title>RadioServerData</title></use>
+        <use href="#cell" x="660" y="80"><title>RadioDeviceDataState</title></use>
+        <use href="#cell" x="692" y="80"><title>SyncRadioData</title></use>
+        <use href="#cell" x="804" y="80"><title>PlayerRole</title></use>
     </g>
 </svg>

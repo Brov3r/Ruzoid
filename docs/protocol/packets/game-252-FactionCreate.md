@@ -1,0 +1,28 @@
+# FactionCreate
+
+[Packet index](README.md#two-player-observations) · Game ID 252 · `86 00 fc` · **Client → server**
+
+## Build 42.23.0 evidence
+
+The first three bytes are the game marker and big-endian packet ID.
+Lengths below include those bytes and exclude transport headers.
+See [capture labels and delivery modes](README.md#two-player-observations).
+
+| Run | Sender | Count | Bytes | Distinct sizes | Delivery | First complete frame | Last complete frame |
+| --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
+| N | Client | 1 | 20 | 1 | R | 35968 | 35968 |
+
+Reference: `PacketTypes.PacketType.FactionCreate` and `FactionCreatePacket`. Observed sizes are samples, not protocol limits.
+
+## Creating a faction
+
+N35968 contains a title and an owner account, each UTF-8 with an i16
+byte length, 20 bytes in total. `FactionCreatePacket` requires a title
+of three through fifteen UTF-16 code units. The server must check the
+sender's identity, title availability, eligibility and current membership.
+
+N35975–35976 contain the initial [snapshot](game-253-FactionSync.md).
+The owner also receives [PlayerJoinChat](game-270-PlayerJoinChat.md)
+and [AddChatTab](game-275-AddChatTab.md) in N35975.
+
+[Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
