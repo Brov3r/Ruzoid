@@ -27,6 +27,15 @@ impl Transfer {
         }
     }
 
+    /// Reports which part of world setup is active when a connection ends.
+    pub(super) fn progress(&self) -> &'static str {
+        if self.sent {
+            self.join.progress()
+        } else {
+            "world_details"
+        }
+    }
+
     /// Appends one region or up to twelve details parts from `world` to `out`.
     ///
     /// The transport `session` owns retransmissions. Wait for region ACKs

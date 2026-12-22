@@ -51,6 +51,20 @@ struct Peer {
     span: tracing::Span,
 }
 
+/// Correlates transport and application progress without exposing client data.
+impl Peer {
+    /// Returns the last known admission stage even if the transport has closed.
+    fn progress(&self) -> &'static str {
+        match &self.admission {
+            Admission::Waiting if self.confirmation_rtt.is_none() => "handshake",
+            Admission::Waiting => "login",
+            Admission::Checking { .. } => "account_check",
+            Admission::Refusing(_) => "login_refused",
+            Admission::Authorized { transfer, .. } => transfer.progress(),
+        }
+    }
+}
+
 /// UDP listener state. The event loop is the only writer.
 struct Listener {
     /// Validated limits and admission policy.
@@ -79,6 +93,8 @@ struct Listener {
     next: u64,
     /// Earliest allowed client-triggered warning across this listener.
     warn_after: Instant,
+    /// Sessions whose local player delivery has been acknowledged.
+    online: usize,
     /// Remaining stateless response budget for the current second.
     available: u16,
     /// Time of next admission budget refill.
@@ -108,6 +124,7 @@ impl Listener {
             departing: HashMap::new(),
             next: 1,
             warn_after: now,
+            online: 0,
             available: 256,
             refill: now + Duration::from_secs(1),
         }
@@ -162,11 +179,32 @@ impl Listener {
             let phase = peer.session.phase();
             let elapsed = now.saturating_duration_since(peer.started);
             let mut out = peer.session.receive_at(payload, elapsed)?;
-            if let Admission::Authorized { transfer, .. } = &mut peer.admission {
-                transfer.join.entry.confirm(&mut peer.session)?;
+            if let Admission::Authorized {
+                transfer,
+                player,
+                username,
+                ..
+            } = &mut peer.admission
+                && transfer.join.entry.confirm(&mut peer.session)?
+            {
+                self.online += 1;
+                tracing::info!(
+                    player_id = player.0,
+                    username = ?username,
+                    online_id = i16::from(transfer.slot.0) * 4,
+                    returning = transfer.join.returning(),
+                    entry_ms = elapsed.as_millis(),
+                    online = self.online,
+                    capacity = self.settings.auth.max_players,
+                    "player entered world"
+                );
             }
-            if phase == Phase::Request && peer.session.phase() == Phase::Incoming {
-                peer.accepted_at = Some(now);
+            if phase == Phase::Request {
+                match peer.session.phase() {
+                    Phase::Incoming => peer.accepted_at = Some(now),
+                    Phase::Closing => tracing::debug!("transport password rejected"),
+                    _ => {}
+                }
             }
             if peer.session.phase() != Phase::Connected {
                 return Ok(out.replies);
@@ -178,7 +216,11 @@ impl Listener {
                     .map(|sent| now.saturating_duration_since(sent));
                 peer.login_deadline =
                     now + Duration::from_secs(self.settings.auth.login_timeout_secs);
-                tracing::info!("transport connected");
+                tracing::debug!(
+                    handshake_ms = elapsed.as_millis(),
+                    confirmation_us = peer.confirmation_rtt.map(|rtt| rtt.as_micros()),
+                    "transport connected"
+                );
             }
             if out.messages.iter().any(|body| body.first() == Some(&0x2c)) {
                 out.replies.extend(
@@ -233,7 +275,10 @@ impl Listener {
         payload: &[u8],
     ) -> Result<Option<Vec<u8>>, WireError> {
         let server = self.guid;
-        let reject = |reason| Datagram::Refused { reason, server }.encode().map(Some);
+        let reject = |reason| {
+            tracing::trace!(?reason, "offline request refused");
+            Datagram::Refused { reason, server }.encode().map(Some)
+        };
         let (packet, mtu) = match Datagram::decode_with_mtu(payload) {
             Err(WireError::UnsupportedProtocol) => return reject(Refusal::Incompatible),
             result => result?,
@@ -257,7 +302,7 @@ impl Listener {
                     .get(&address)
                     .is_some_and(|p| p.session.phase() == Phase::Closing)
                 {
-                    self.remove(address);
+                    self.remove(address, "replaced closing transport");
                 }
                 if let Some(peer) = self.peers.get(&address) {
                     if peer.session.client() != Some(client)
@@ -298,6 +343,7 @@ impl Listener {
                     .with_system_index(index)
                     .after_probe(mtu, &self.secret);
                 let span = tracing::info_span!("session", client_id = self.next);
+                tracing::debug!(parent: &span, system_index = index.0, mtu_bytes = mtu.bytes(), "handshake started");
                 let id = world::simulation::SessionId(self.next);
                 self.next = self.next.wrapping_add(1);
                 self.peers.insert(
@@ -321,11 +367,38 @@ impl Listener {
         }
     }
 
-    /// Removes `address` and releases its GUID and transport index exactly once.
+    /// Releases the peer at `address` once and logs the local `reason` and last stage.
     ///
     /// Returns the detached peer, or `None` if it was already gone.
-    fn remove(&mut self, address: SocketAddrV4) -> Option<Peer> {
+    fn remove(&mut self, address: SocketAddrV4, reason: impl std::fmt::Display) -> Option<Peer> {
         let mut peer = self.peers.remove(&address)?;
+        let stage = peer.progress();
+        if let Admission::Authorized {
+            player,
+            username,
+            transfer,
+            ..
+        } = &peer.admission
+        {
+            if matches!(
+                transfer.join.entry,
+                entry::Entry::InWorld { visit: None, .. }
+            ) {
+                self.online = self.online.saturating_sub(1);
+            }
+            tracing::info!(parent: &peer.span,
+                player_id = player.0,
+                username = ?username,
+                slot = transfer.slot.0,
+                stage, %reason,
+                session_ms = peer.started.elapsed().as_millis(),
+                online = self.online,
+                "player disconnected"
+            );
+        } else {
+            tracing::debug!(parent: &peer.span, stage, %reason,
+                session_ms = peer.started.elapsed().as_millis(), "session released");
+        }
         if let Admission::Authorized {
             player, transfer, ..
         } = &mut peer.admission
@@ -347,22 +420,24 @@ impl Listener {
         address: SocketAddrV4,
         result: Result<Vec<Vec<u8>>, SessionError>,
     ) -> Vec<Vec<u8>> {
-        if (result.is_err()
-            || self
-                .peers
-                .get(&address)
-                .is_some_and(|p| p.session.phase() == Phase::Closed))
-            && let Some(peer) = self.remove(address)
-        {
-            if let Some(id) = peer.player() {
-                tracing::info!(parent:&peer.span,player_id=id.0,"player disconnected");
-            }
-            tracing::debug!(parent:&peer.span,reason=?result.as_ref().err(),"session released");
-        }
         match result {
-            Ok(packets) => packets,
+            Ok(packets) => {
+                if let Some(peer) = self.peers.get(&address)
+                    && peer.session.phase() == Phase::Closed
+                {
+                    let reason = if peer.player().is_some() {
+                        "client disconnect"
+                    } else {
+                        "transport closed"
+                    };
+                    self.remove(address, reason);
+                }
+                packets
+            }
             Err(error) => {
-                if error != SessionError::Timeout {
+                let peer = self.remove(address, &error);
+                if error != SessionError::Timeout && peer.is_none_or(|peer| peer.player().is_none())
+                {
                     self.warning(error);
                 }
                 Vec::new()
@@ -454,6 +529,9 @@ impl Listener {
             });
             let packets = self.finish(address, result);
             self.send(socket, address, packets).await?;
+            if shutdown {
+                self.remove(address, "server shutdown");
+            }
         }
         Ok(())
     }
@@ -474,8 +552,12 @@ impl Listener {
             match socket.send_to(&packet, address).await {
                 Ok(size) => ensure!(size == packet.len(), "partial UDP send"),
                 Err(error) if peer_error(&error) => {
-                    self.remove(address);
-                    self.warning(error);
+                    if self
+                        .remove(address, error.kind())
+                        .is_none_or(|peer| peer.player().is_none())
+                    {
+                        self.warning(error);
+                    }
                     break;
                 }
                 Err(error) => return Err(error.into()),
@@ -589,8 +671,9 @@ async fn serve(mut listener: Listener, world: Prepared) -> anyhow::Result<()> {
         tokio::select! {
             result=&mut stop=>{
                 result?;
+                let sessions = listener.peers.len();
                 listener.tick(&socket,&mut addresses,&world,true).await?;
-                tracing::info!(sessions=listener.peers.len(),"UDP server stopped");
+                tracing::info!(sessions,"UDP server stopped");
                 return Ok(())
             }
             _=timer.tick()=>listener.tick(&socket,&mut addresses,&world,false).await?,

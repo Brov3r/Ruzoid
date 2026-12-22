@@ -387,11 +387,12 @@ impl Peer {
     pub(super) fn deny(&mut self, reason: Reject) -> Result<Vec<Vec<u8>>, SessionError> {
         let body = reason.encode().map_err(|_| SessionError::Unexpected)?;
         self.admission = Admission::Refusing(Instant::now() + Duration::from_millis(1500));
-        match &reason {
-            Reject::BannedReason(_) => tracing::debug!("login refused by account ban"),
-            Reject::Version(_) => tracing::debug!("login refused for game version"),
-            other => tracing::debug!(reason=?other,"login refused"),
-        }
+        // The public ban explanation and arbitrary client text stay out of logs.
+        let safe = match &reason {
+            Reject::BannedReason(_) => &Reject::Banned,
+            other => other,
+        };
+        tracing::debug!(reason = ?safe, elapsed_ms = self.started.elapsed().as_millis(), "login refused");
         self.session.send_with(&body, Mode::Reliable, Some(DENIAL))
     }
 
@@ -418,7 +419,10 @@ impl Peer {
                 }
             }
             Admission::Authorized { .. } => {}
-            _ if now >= self.login_deadline => return self.deny(Reject::Denied),
+            _ if now >= self.login_deadline => {
+                tracing::debug!(stage = self.progress(), "login deadline expired");
+                return self.deny(Reject::Denied);
+            }
             Admission::Checking {
                 username,
                 key,
@@ -426,17 +430,21 @@ impl Peer {
                 result,
             } => match result.try_recv() {
                 Ok(Ok(grant)) => {
+                    tracing::info!(
+                        player_id = grant.player.0,
+                        username = ?username,
+                        slot = slot.0,
+                        registered = grant.registered,
+                        elapsed_ms = self.started.elapsed().as_millis(),
+                        rtt_ms = self.session.rtt().or(self.confirmation_rtt).map(|d| d.as_millis()),
+                        "player authenticated"
+                    );
                     self.admission = Admission::Authorized {
                         username: std::mem::take(username),
                         key: std::mem::take(key),
                         player: grant.player,
                         transfer: Transfer::new(*slot),
                     };
-                    tracing::info!(
-                        player_id = grant.player.0,
-                        registered = grant.registered,
-                        "player authenticated"
-                    );
                 }
                 Ok(Err(reason)) => return self.deny(reason),
                 Err(oneshot::error::TryRecvError::Closed) => return self.deny(Reject::Denied),

@@ -79,6 +79,29 @@ pub(super) struct Join {
 
 /// Bounded transitions for an authenticated player.
 impl Join {
+    /// Returns a stable diagnostic label without inspecting packet data.
+    pub(super) fn progress(&self) -> &'static str {
+        match self.stage {
+            Stage::Primary | Stage::End => "profile",
+            Stage::Storage(_) => "character_storage",
+            Stage::Queue => "queue",
+            Stage::Loading(_) => "resources",
+            Stage::Terrain => "terrain_or_editor",
+            Stage::Created => "character_created",
+            Stage::Done => match &self.entry {
+                Entry::Ready => "player_connect",
+                Entry::Joining(_) => "world_admission",
+                Entry::InWorld { visit: Some(_), .. } => "entry_ack",
+                Entry::InWorld { visit: None, .. } => "in_world",
+            },
+        }
+    }
+
+    /// Reports whether the worker restored an existing primary character.
+    pub(super) fn returning(&self) -> bool {
+        self.returning
+    }
+
     /// Accepts one deframed `body` for processing on the next timer pass.
     ///
     /// # Errors
@@ -212,7 +235,7 @@ impl Join {
                 }
                 Answer::Created(packet) => {
                     self.stage = Stage::Created;
-                    tracing::info!(player_id = player.0, "returning newly saved character");
+                    tracing::debug!(player_id = player.0, "returning newly saved character");
                     packet
                 }
             };
@@ -245,7 +268,7 @@ impl Join {
                         .map_err(|_| SessionError::Unexpected)?;
                     out.extend(session.send(&allow, Some(Channel(0)))?);
                     self.stage = Stage::Loading(Resource::Outfits);
-                    tracing::info!(
+                    tracing::debug!(
                         player_id = player.0,
                         returning = self.returning,
                         "player admitted to world loading"
@@ -386,7 +409,7 @@ impl Join {
                     return Err(SessionError::Unexpected);
                 }
                 self.stage = Stage::Done;
-                tracing::info!(returning = self.returning, "client completed loading");
+                tracing::debug!(returning = self.returning, "client completed loading");
             }
             if request.chunks() && !self.terrain {
                 self.terrain = true;

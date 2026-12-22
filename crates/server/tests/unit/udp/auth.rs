@@ -175,6 +175,71 @@ fn reservations() {
     assert_eq!(next.player(), Some(PlayerId(5)));
 }
 
+/// Admission diagnostics identify the session without disclosing credentials or ban text.
+///
+/// # Panics
+///
+/// Fails on an unexpected admission phase, missing fields, leaked text or a broken log pipe.
+#[test]
+fn admission_diagnostics() {
+    use std::io::Read;
+    // Other tests can reach the same login callsites first on threads with no
+    // subscriber. Keep both dispatches registered so tracing resolves interest
+    // per thread instead of caching that thread's disabled state for all peers.
+    let _silent = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::sync::Mutex::new(writer))
+        .finish();
+    let bytes = sample();
+    tracing::subscriber::with_default(subscriber, || {
+        let _span = tracing::info_span!("session", client_id = 17).entered();
+        let mut current = peer();
+        assert_eq!(current.progress(), "handshake");
+        current.confirmation_rtt = Some(Duration::from_millis(40));
+        assert_eq!(current.progress(), "login");
+        let (mut gate, mut jobs) = Gate::new(Auth::default());
+        current.admission = gate
+            .start(&current, Ipv4Addr::LOCALHOST, &bytes, std::iter::empty())
+            .unwrap();
+        assert_eq!(current.progress(), "account_check");
+        login_job(&mut jobs)
+            .reply
+            .send(Ok(Grant {
+                player: PlayerId(81),
+                registered: true,
+            }))
+            .unwrap();
+        current.poll_login().unwrap();
+        assert_eq!(current.progress(), "world_details");
+        let mut refused = peer();
+        refused
+            .deny(Reject::BannedReason("private moderation context".into()))
+            .unwrap();
+        assert_eq!(refused.progress(), "login_refused");
+    });
+    let mut log = String::new();
+    reader.read_to_string(&mut log).unwrap();
+    for field in [
+        "client_id=17",
+        "player authenticated",
+        "player_id=81",
+        "registered=true",
+        "slot=0",
+        "elapsed_ms=",
+        "rtt_ms=40",
+        "login refused",
+        "reason=Banned",
+    ] {
+        assert!(log.contains(field), "missing {field}");
+    }
+    assert!(!log.contains("private moderation context"));
+    assert!(!log.contains(std::str::from_utf8(&bytes[13..73]).unwrap()));
+}
+
 /// A refusal is reliable unordered and precedes its ordered disconnect.
 ///
 /// # Panics
@@ -359,9 +424,15 @@ async fn world_visit_receipt() -> anyhow::Result<()> {
             listener.receive(address, &ack);
             assert!(listener.peers.contains_key(&address));
         }
+        assert_eq!(listener.online, usize::from(confirmed));
         // A dropped peer releases both the unconsumed visit permit and world membership.
-        drop(listener.remove(address).expect("missing world entry"));
+        drop(
+            listener
+                .remove(address, "test disconnect")
+                .expect("missing world entry"),
+        );
         listener.receive(address, &ack);
+        assert_eq!(listener.online, 0);
         assert!(jobs.is_empty());
         drop(listener.gate.reserve_visit()?);
         drop(listener);

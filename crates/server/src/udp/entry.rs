@@ -257,18 +257,20 @@ impl Entry {
         Ok(())
     }
 
-    /// Submits one visit after `session` acknowledges the complete player reply.
+    /// Submits one visit when `session` acknowledges the complete player reply.
+    ///
+    /// Returns true only on the first successful acknowledgment for this entry.
     ///
     /// # Errors
     ///
     /// A failed delivery ends the session without writing a visit.
-    pub(super) fn confirm(&mut self, session: &mut Session) -> Result<(), SessionError> {
+    pub(super) fn confirm(&mut self, session: &mut Session) -> Result<bool, SessionError> {
         let Self::InWorld {
             visit: pending @ Some(_),
             ..
         } = self
         else {
-            return Ok(());
+            return Ok(false);
         };
         for receipt in session.take_receipts() {
             if receipt.id == CONNECTED {
@@ -282,12 +284,12 @@ impl Entry {
                 }) = pending.take()
                 {
                     capacity.send(Work::Visit { player, ip });
-                    tracing::info!(player_id = player.0, "client acknowledged world entry");
+                    return Ok(true);
                 }
                 break;
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 

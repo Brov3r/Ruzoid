@@ -115,6 +115,23 @@ Lifecycle events use info, recoverable packet warnings are rate limited,
 and session diagnostics use debug. The file writer keeps the existing
 10 MiB rotation, ten active files per ZIP and 50-archive retention policy.
 
+Follow one connection by `client_id` within a server run. At info level,
+authentication records the account ID, escaped username, slot, registration
+result, elapsed time and available RTT. The first acknowledgment of world
+entry adds the online ID, returning-character flag, entry time and confirmed
+population against capacity. Disconnect records the last stage, reason,
+session duration and remaining online count. Times start at the second
+RakNet open request. An authenticated player still loading the map does
+not count as online.
+
+Use debug for handshake timing, MTU, login refusals, early transport exits,
+inventory commits and cancellations. Refusals omit free-form ban reasons.
+Packet diagnostics at trace include the ID and length without the payload.
+Startup reports counts and time spent verifying inventories. A full database
+queue delaying submissions by at least one second emits at most one warning
+per 30 seconds. A failed transaction reports the session, player, action,
+world reset and error at the worker.
+
 ## Account storage
 
 Startup initializes or migrates SQLite schema version 3 before opening UDP.
