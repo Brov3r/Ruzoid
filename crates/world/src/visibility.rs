@@ -4,7 +4,8 @@
 //! Each observer has an independent square of interest. Ruzoid uses accepted
 //! positions on both sides, excluding untrusted movement predictions. Changes describe only
 //! transitions across its boundary. Use [Index::observers] to distribute motion
-//! and periodic snapshots while a subject remains visible.
+//! and periodic snapshots while a subject remains visible. Use [Index::observers_at]
+//! for changes at a tile independent of the session that caused them.
 //!
 //! # Examples
 //!
@@ -136,6 +137,31 @@ impl Index {
                 (observer != id && subject.is_some_and(|other| view.sees(other)))
                     .then_some(observer)
             })
+    }
+
+    /// Yields each current session whose inclusive horizontal view contains `tile`.
+    ///
+    /// The coordinates are whole X and Y tile positions. This allocation-free
+    /// query includes sessions standing at the specified point on any floor.
+    /// It needs no subject and yields matches in unspecified order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use world::{simulation::SessionId, visibility::Index};
+    /// let mut index = Index::default();
+    /// index.upsert(SessionId(1), [100.0, 100.0, 0.0], 12);
+    /// index.upsert(SessionId(2), [128.0, 100.0, 1.0], 12);
+    /// index.remove(SessionId(1));
+    /// assert_eq!(index.observers_at([100, 100]).collect::<Vec<_>>(), [SessionId(2)]);
+    /// ```
+    pub fn observers_at(&self, tile: [u16; 2]) -> impl Iterator<Item = SessionId> + '_ {
+        let point = View {
+            xy: tile.map(f32::from),
+            radius: 0.0,
+        };
+        self.candidates(Some(point), None)
+            .filter_map(move |(observer, view)| view.sees(point).then_some(observer))
     }
 
     /// Returns whether `observer` sees `subject` using their current accepted positions.

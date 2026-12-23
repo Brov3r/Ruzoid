@@ -45,6 +45,50 @@ fn each_observer_has_its_own_radius() {
     }
 }
 
+/// A point query includes the tile itself and each observer's view boundary.
+///
+/// # Panics
+///
+/// Fails on an omitted corner, overflow at either world edge or a rounded position.
+#[test]
+fn observers_at_tile_boundaries() {
+    let mut index = Index::default();
+    let observer = SessionId(1);
+    index.upsert(observer, [-0.0, 0.0, -32.0], 12);
+    assert_eq!(index.observers_at([0, 0]).next(), Some(observer));
+    assert_eq!(index.observers_at([64, 64]).next(), Some(observer));
+    assert_eq!(index.observers_at([65, 64]).next(), None);
+    index.upsert(observer, [32.0, 32.0, 31.0], 20);
+    assert_eq!(index.observers_at([128, 128]).next(), Some(observer));
+    index.upsert(observer, [32.0, 31.75, 31.0], 20);
+    assert_eq!(index.observers_at([128, 128]).next(), None);
+    index.upsert(observer, [65535.5, 65535.5, 0.0], 12);
+    assert_eq!(index.observers_at([u16::MAX; 2]).next(), Some(observer));
+    assert_eq!(index.observers_at([0, 0]).next(), None);
+}
+
+/// A delayed floor update still reaches nearby observers after the actor leaves.
+///
+/// # Panics
+///
+/// Fails if the query duplicates a session or includes the actor or distant peers.
+#[test]
+fn observers_at_vacated_tile_in_sparse_world() {
+    let mut index = Index::default();
+    for id in 0..1024_u16 {
+        let x = f32::from(id % 32) * 128.0;
+        let y = f32::from(id / 32) * 128.0;
+        index.upsert(SessionId(u64::from(id)), [x, y, 0.0], 12);
+    }
+    let actor = SessionId(1024);
+    index.upsert(actor, [64.0, 64.0, 0.0], 12);
+    index.remove(actor);
+    assert_eq!(index.observers(actor).next(), None);
+    let mut ids: Vec<_> = index.observers_at([64, 64]).map(|id| id.0).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [0, 1, 32, 33]);
+}
+
 /// Changes in width and position affect both directions without duplicate edges.
 ///
 /// # Panics
