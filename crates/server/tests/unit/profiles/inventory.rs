@@ -59,6 +59,89 @@ fn creation(player: PlayerId, inventory: &Inventory) -> anyhow::Result<Job> {
     })
 }
 
+/// Checks dictionary-based outfit choice and the limits of dress exclusions.
+///
+/// # Errors
+///
+/// Propagates fixture, definition and garment errors.
+///
+/// # Panics
+///
+/// Fails on acceptance of a disguised incompatible layer or removal of a compatible layer.
+#[test]
+fn dress_exclusions() -> anyhow::Result<()> {
+    let (_, definitions, mut inventory) = packed_inventory()?;
+    let mut request = protocol::create::CreatePlayer::decode(include_bytes!(
+        "../../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    // Keep the supplied sock location. The server must see shorts plus a long skirt.
+    request.worn[2].kind = "Shorts_LongDenim";
+    assert!(protocol::character::initial(&request, [1.5, 1.5, 0.0], &definitions).is_err());
+    for (id, kind) in [
+        (4, "Trousers_DefaultTEXTURE_TINT"),
+        (5, "Skirt_Long"),
+        (6, "Shirt_FormalTINT"),
+        (7, "Tshirt_PoloTINT"),
+        (8, "Dress_Long"),
+    ] {
+        inventory.insert(Clothing::loot(ItemId(id), kind, &definitions)?)?;
+        if id == 8 {
+            assert_eq!(inventory.worn_items().count(), 4);
+        }
+        inventory.set_worn(ItemId(id), true)?;
+    }
+    assert_eq!(inventory.worn_items().count(), 2);
+    assert!(inventory.worn(ItemId(7)) && inventory.worn(ItemId(8)));
+    inventory.set_worn(ItemId(6), true)?;
+    assert!(!inventory.worn(ItemId(8)));
+    assert!(inventory.worn(ItemId(7)) && inventory.worn(ItemId(6)));
+    Ok(())
+}
+
+/// Checks startup repair of legacy W conflicts and the next conditional save.
+///
+/// # Errors
+///
+/// Propagates fixture, inventory and SQLite failures.
+///
+/// # Panics
+///
+/// Fails if repair removes an item, changes unrelated bytes or breaks future saves.
+#[test]
+fn restore_exclusive_layers() -> anyhow::Result<()> {
+    let (mut db, definitions, mut inventory) = packed_inventory()?;
+    let owner = PlayerId(1);
+    inventory.insert(Clothing::loot(ItemId(4), "Shorts_LongDenim", &definitions)?)?;
+    inventory.insert(Clothing::loot(ItemId(5), "Skirt_Long", &definitions)?)?;
+    inventory.set_worn(ItemId(4), true)?;
+    let mut legacy = inventory.to_character()?;
+    let shorts = b"\x01\x00\x0fbase:shortpants\x00\x01";
+    let start = legacy
+        .windows(shorts.len())
+        .position(|pair| pair == shorts)
+        .unwrap();
+    legacy[start] = 2;
+    let end = start + shorts.len();
+    legacy.splice(end..end, *b"\x00\x0ebase:longskirt\x00\x02");
+    assert!(Inventory::from_character(&legacy, &definitions).is_err());
+    db.execute(
+        "INSERT INTO characters(player_id,reset_id,slot,version,x,y,z,character)
+         VALUES(1,17,0,253,100.5,200.5,1,?1)",
+        [&legacy],
+    )?;
+    restore_inventory(&db, 17, &definitions)?;
+    inventory.set_worn(ItemId(4), false)?;
+    inventory.set_worn(ItemId(5), true)?;
+    let repaired = inventory.to_character()?;
+    assert_eq!(load_character(&db, owner, 17)?.unwrap().bytes, repaired);
+    restore_inventory(&db, 17, &definitions)?;
+    inventory.set_worn(ItemId(5), false)?;
+    let next = inventory.to_character()?;
+    save_inventory(&mut db, owner, 17, &repaired, &next, None)?;
+    assert_eq!(load_character(&db, owner, 17)?.unwrap().bytes, next);
+    Ok(())
+}
+
 /// Returns one first-on-square placement preserving the entire `item` tree.
 ///
 /// # Errors

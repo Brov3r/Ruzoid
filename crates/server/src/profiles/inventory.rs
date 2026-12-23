@@ -97,6 +97,7 @@ pub(super) fn reserve(db: &Connection, reset_id: i32, item: ItemId) -> anyhow::R
 /// nested items, against `definitions`. Returns each placement and its parsed item in
 /// insertion order, or an empty list for a world without floor items. Reserves
 /// stationary contents before generating explicitly configured one-time loot.
+/// Repairs conflicting legacy worn references in the same transaction.
 ///
 /// # Errors
 ///
@@ -112,6 +113,7 @@ pub(crate) fn restore_inventory(
     let mut carried = 0usize;
     let mut characters = 0usize;
     let mut items = 0usize;
+    let mut repairs = Vec::new();
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM temp.inventory_ids WHERE reset_id=?1",
@@ -126,8 +128,12 @@ pub(crate) fn restore_inventory(
         let mut rows = query.query([reset_id])?;
         while let Some(row) = rows.next()? {
             let owner: i64 = row.get(0)?;
-            let inventory = Inventory::from_character(row.get_ref(1)?.as_blob()?, definitions)
-                .with_context(|| format!("invalid inventory for player {owner}"))?;
+            let (inventory, displaced) =
+                Inventory::restore_character(row.get_ref(1)?.as_blob()?, definitions)
+                    .with_context(|| format!("invalid inventory for player {owner}"))?;
+            if displaced != 0 {
+                repairs.push(PlayerId(owner));
+            }
             for item in inventory.items() {
                 if let Some(sprite) = item.carton_sprite() {
                     let state = layout
@@ -152,6 +158,28 @@ pub(crate) fn restore_inventory(
         }
     }
     ensure!(carried == layout.carried_count(), "missing carried carton");
+    // Finish the SQLite scan before updating its source table. Keep only
+    // affected IDs in memory, never a backlog of serialized characters.
+    for &owner in &repairs {
+        let stored = load_character(&tx, owner, reset_id)?.context("missing outfit owner")?;
+        let (inventory, displaced) = Inventory::restore_character(&stored.bytes, definitions)?;
+        let changed = tx.execute(
+            "UPDATE characters SET character=?1 WHERE player_id=?2 AND reset_id=?3
+             AND slot=0 AND version=253 AND character=?4",
+            params![inventory.to_character()?, owner.0, reset_id, stored.bytes],
+        )?;
+        ensure!(
+            changed == 1,
+            "outfit repair conflict for player {}",
+            owner.0
+        );
+        tracing::debug!(
+            player_id = owner.0,
+            reset_id,
+            displaced,
+            "staged legacy outfit repair"
+        );
+    }
     let mut placed = Vec::new();
     let mut floor_items = 0usize;
     let mut indices = HashMap::new();
@@ -181,6 +209,7 @@ pub(crate) fn restore_inventory(
     tracing::info!(
         reset_id,
         characters,
+        repaired_outfits = repairs.len(),
         inventory_items = items,
         floor_items,
         floor_placements = placed.len(),
