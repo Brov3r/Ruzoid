@@ -27,6 +27,8 @@ use crate::{
     world::Writer,
 };
 
+/// Source-derived empty furniture placements for game ID 129.
+pub mod furniture;
 pub mod inspection;
 mod transfer;
 /// Single-item transfers involving carried bags, dropped bags or loose world objects.
@@ -120,7 +122,7 @@ impl VehicleRequest {
 }
 
 /// A tile location within the supported world. See [the example](crate::objects).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Square {
     /// Horizontal X coordinate, zero through 65535.
     pub x: i32,
@@ -247,9 +249,10 @@ pub fn reindex_floor(body: &mut [u8], index: i32) -> Result<(), Error> {
 
 /// Resolves the target of a primary player's container request (game ID 134).
 ///
-/// The complete client `body` identifies a dead body by its square and
-/// static moving object index. The caller must validate the live target,
-/// reach and access before generating or sharing any contents.
+/// The complete client `body` identifies either a corpse in the square's
+/// static moving object list or an indexed container of a stationary
+/// object. The latter form is source-derived. The caller must validate
+/// the live target, reach and access before sharing any contents.
 ///
 /// # Errors
 ///
@@ -266,21 +269,35 @@ pub fn reindex_floor(body: &mut [u8], index: i32) -> Result<(), Error> {
 /// ```
 pub fn requested_container(body: &[u8]) -> Result<Container, Error> {
     let mut fields = Reader(
-        body.strip_prefix(&[0x86, 0, 134, 0, 0, 1])
+        body.strip_prefix(&[0x86, 0, 134, 0, 0])
             .ok_or(Error::Message)?,
     );
+    let [kind] = take(&mut fields.0)?;
     let Square { x, y, z } = Square::read(&mut fields)?;
+    let square = [x, y, i32::from(z)];
     let index = i16::from_be_bytes(take(&mut fields.0)?);
     if index < 0 {
         return Err(Error::Index);
     }
+    let target = match kind {
+        1 => Container::Body { square, index },
+        4 => {
+            let slot = i16::from_be_bytes(take(&mut fields.0)?);
+            if slot < 0 {
+                return Err(Error::Index);
+            }
+            Container::Object {
+                square,
+                object: index,
+                index: slot,
+            }
+        }
+        _ => return Err(Error::Message),
+    };
     if !fields.0.is_empty() {
         return Err(Error::Length);
     }
-    Ok(Container::Body {
-        square: [x, y, i32::from(z)],
-        index,
-    })
+    Ok(target)
 }
 
 /// Common square coordinates shared by object messages.

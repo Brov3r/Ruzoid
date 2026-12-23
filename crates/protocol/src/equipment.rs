@@ -145,6 +145,44 @@ pub struct Equip {
     pub hand: Hand,
 }
 
+/// Target of a furniture cursor action. See [Furniture::decode].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FurnitureMode {
+    /// Convert a stationary object to a carried item.
+    Pickup(
+        /// Nonnegative index in the source square's object list.
+        i16,
+    ),
+    /// Change the facing of a stationary object.
+    Rotate(
+        /// Nonnegative index in the source square's object list.
+        i16,
+    ),
+    /// Create a stationary object from a carried item.
+    Place(
+        /// Instance in the requesting player's root inventory.
+        ItemId,
+    ),
+}
+
+/// Source-derived `ISMoveablesAction` cursor request. See [Self::decode].
+///
+/// The sprite and facing borrow the input. Matching the original object or
+/// item, checking reach and ensuring containers are empty require server state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Furniture<'a> {
+    /// Nonzero session reference for the timed exchange.
+    pub action: ActionId,
+    /// Source tile for pickup or rotation, destination for placement, in X, Y, Z order.
+    pub square: [i32; 3],
+    /// Requested operation with the corresponding object or item identity.
+    pub mode: FurnitureMode,
+    /// Original sprite key before the client's choice of facing.
+    pub sprite: &'a str,
+    /// Requested cardinal face, absent when the cursor found no matching face.
+    pub direction: Option<&'a str>,
+}
+
 /// Both directions of ID 19 including repeated hand-item visuals.
 ///
 /// Identical primary and secondary values represent one shared item.
@@ -361,7 +399,8 @@ pub enum Packet<'a> {
     Add {
         /// Destination container.
         target: Container,
-        /// Bounded groups of dictionary-backed item records.
+        /// Bounded groups of dictionary-backed item records. Only a stationary
+        /// object may receive zero groups, which leaves existing items intact.
         groups: Vec<Group<'a>>,
     },
     /// Single-item removal by the server, ID 126.

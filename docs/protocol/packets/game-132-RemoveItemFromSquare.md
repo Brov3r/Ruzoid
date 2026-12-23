@@ -42,3 +42,50 @@ inventory record is private to the actor.
 **UNVERIFIED** — out-of-date object indices and unloaded squares.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/objects.rs)
+
+## Stationary furniture
+
+The same server notification can remove a stationary object before a separate
+[placement](game-129-AddItemToMap.md#single-tile-furniture-with-one-empty-container).
+Its 14 bytes contain the envelope, X at offset 3, Y at 7, Z at 11 and the
+signed short index at 12. This index selects the object before removal. It
+does not identify a container slot. There is no sprite, instance ID, expected
+class, revision, destination or success acknowledgment. The existing
+`Response::RemoveItem` encoder covers this layout. Ruzoid does not currently
+send it for moving furniture.
+
+`RemoveItemFromSquarePacket.processClient` returns immediately without a
+current cell. Otherwise the delay and bounds behavior above applies.
+`IsoGridSquare.RemoveTileObject` removes ordinary furniture from the world
+and square, updates subsequent object references and recalculates properties,
+visibility, collision and pathfinding. Removing a table surface can change
+the rendering offsets of later objects. The packet handler raises
+`OnContainerUpdate` for an object with a primary container. Multi-tile doors
+have separate removal behavior. The N removals do not establish which class
+was at a given index.
+
+For safe movement, a sender needs the source and destination object lists
+as seen by each observer, including all earlier loose-item insertions and
+removals. A stale but in-range index can remove unrelated furniture or terrain.
+An address from the base map alone is insufficient. A repeated 132 can remove
+the next object and a repeated 129 can insert a duplicate.
+
+### Rejoining and reloading
+
+`IsoChunk.Save(boolean)` bypasses normal chunk saving on the multiplayer
+client. `IsoChunk.LoadOrCreate` can load a server buffer, cached chunk or local
+base terrain. [42](game-042-NotRequiredInZip.md) with `SameOnServer` preserves
+an existing cache. A server needs a durable world change and a known starting
+state for each recipient before reconstructing removals and insertions.
+[40](game-040-SentChunk.md) can supply an authoritative chunk. An incremental
+replay would also need to track which edits were already incorporated.
+
+`IsoChunk.doLoadGridsquare` queues coordinates after preparing squares.
+`GameClient` batches them into [216](game-216-ChunkObjectStateRequest.md).
+This can inform scheduling, but conveys no object-list revision, cache content
+or acknowledgment of previous edits. `IsoObject.saveState` is empty for the
+base class, so [215](game-215-ChunkObjectStateResponse.md) cannot reconstruct
+these placements by itself.
+
+**UNVERIFIED** — paired furniture movement, client-side handling of the new
+class-0 placement subset, and reconciliation after reconnect or chunk reload.

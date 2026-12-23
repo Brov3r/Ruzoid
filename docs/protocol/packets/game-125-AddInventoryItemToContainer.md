@@ -32,6 +32,122 @@ counts, length boundaries and the additional ID. The rest of each
 item is a bounded opaque version-253 record. It requires the corresponding
 game definition to interpret it. No client item body is accepted on this ID.
 
+## Stationary object contents
+
+The N7794 fixture carries kind 4, one group of one instance and a 120-byte
+item record. Its square and both indices match the
+[deposit request](game-120-ItemTransaction.md#object-containers).
+The container key occupies 14 bytes, including the kind.
+
+In the Build 42.23.0 source, `RequestItemsForContainerPacket.processServer`
+sends the resulting list even when the initial fill produced no items.
+`AddInventoryItemToContainerPacket.write` uses `CompressIdenticalItems.save`,
+which writes an i16 zero count for the empty list. The corresponding
+reader consumes that count and no group bytes. Ruzoid accepts this
+19-byte empty form only for kind 4. It represents zero additions.
+
+`processClient` sets the explored flag inside the new-item branch. An
+empty addition neither marks the container explored nor clears existing
+contents. The [requesting UI](game-134-RequestItemsForContainer.md#stationary-object-contents)
+can already have marked it explored locally. A complete replacement
+of previously known contents cannot be inferred from this message.
+**UNVERIFIED** — empty kind-4 replies on the wire and the behavior of
+an observer that did not request the contents.
+
+## Server-generated clothing
+
+The server can populate a container with an unequipped item from its own
+dictionary. The generator takes a reserved instance ID and short type key.
+It uses the [pristine garment writer](game-005-CreatePlayer.md) or the
+[empty schoolbag record](#owned-schoolbags), then exposes the same item
+for grouping on ID 125. No character, editor request or extra equipment
+entry is created.
+
+Ruzoid chooses neutral white tint and zero hue for garments. The belt uses
+base texture 0 as in A672. Other garments leave the two texture indices
+unspecified. `ItemVisual.save` omits each index whose value is −1.
+The [loot tests](../../../crates/protocol/tests/loot.rs) compare the belt
+with the sanitized A672 group after substituting its identity and tint.
+This tests item serialization only. Loot distribution and rendering of
+these variants in the stock client remain **UNVERIFIED**.
+
+## Plain household items
+
+The Build 42.23.0 `generated/items/normal.txt` definitions and `ItemKey`
+identify these ten nonwearable items. They have no fluid component or
+food, weapon or drainable payload. Ruzoid assigns the following local
+dictionary indices after the schoolbag. They are independent of instance
+IDs and of any official server's dictionary.
+
+| Index | Short type | Unequipped weight |
+| ---: | --- | ---: |
+| 44 | Comb | 0.2 |
+| 45 | Toothbrush | 0.2 |
+| 46 | Toothpaste | 0.3 |
+| 47 | Mirror | 1.0 |
+| 48 | Razor | 0.2 |
+| 49 | Sponge | 0.1 |
+| 50 | BottleOpener | 0.2 |
+| 51 | Corkscrew | 0.2 |
+| 52 | Spatula | 0.6 |
+| 53 | TinOpener | 0.6 |
+
+`Item.InstanceItem` creates a `ComboItem`, which inherits
+`InventoryItem.save` without appending subtype fields. The supported
+pristine form has one use, maximum condition, default weight, no
+`ItemVisual` and no entity components. The script's default wet cooldown
+is zero. `InventoryItem.initialiseItem` marks the item initialized.
+The resulting 16-byte record uses the seven-byte identity above, flag
+byte 40 hex for an extension, i32 mask 02002000 hex for initialization
+and wet cooldown, then f32 zero. This uses the same item boundary for
+[hand state](game-019-Equip.md), [placement](game-129-AddItemToMap.md)
+and nested single-instance groups.
+
+The dictionary supplies the type because no visual carries a type string.
+The editor and worn indices cannot assign a body slot to these items.
+The [synthetic tests](../../../crates/protocol/tests/household.rs) do not
+count as captured evidence. **UNVERIFIED** — these exact records on the
+wire, client rendering, altered condition, custom fields and item use.
+
+## Carried cardboard boxes
+
+On the single-tile [furniture pickup](game-122-NetTimedAction.md) path,
+`ISMoveableSpriteProps.pickUpMoveableInternal` adds a new item to the
+actor's root inventory and sends ID 125 before [removal](game-132-RemoveItemFromSquare.md).
+The actor receives a kind-7 inventory address with the i16 OnlineID,
+one group of one instance, and a length-prefixed item. The complete
+envelope for the subset below is 71 bytes. The client resolves the type
+from its world dictionary and reads the sprite when loading the item.
+
+Build 42.23.0 tile definitions give sprites 95248 through 95251 the keys
+`furniture_storage_02_16` through `furniture_storage_02_19`, pickup weight
+20 tenths, name `Cartbox` and no custom item, grid or light. The Lua
+factory passes a dynamic sprite name under `Moveables`. The item factory
+resolves the generic script via `ScriptManager.FindItem`. The script is
+`Base.Moveable` in `generated/items/moveable.txt`. Ruzoid assigns it
+dictionary ID 54 after household loot. `Base.Mov_CardboardBox` instead
+refers to `trashcontainers_01_24`, a different box.
+
+For a pristine, empty box, `Item.InstanceItem`, `InventoryItem.save`
+and `Moveable.ReadFromWorldSprite`, `save` and `load` imply this 55-byte
+version-253 record. Offsets exclude the i32 length.
+
+| Offset | Type | Field |
+| ---: | --- | --- |
+| 0 | i16, u8, i32 | Dictionary ID, FF marker and new positive item ID |
+| 7 | u8, u32 | 0x40, then 0x02002088 for initialized state, name, custom weight and wet cooldown |
+| 12 | UTF | Seven-byte name `Cartbox` with i16 length |
+| 21 | f32, f32 | Weight 2.0 and zero wet cooldown |
+| 29 | UTF | 23-byte world sprite key with i16 length |
+| 54 | u8 | Zero, no light data |
+
+This same record persists in a character inventory. It has no item visual
+or nested contents. Ruzoid restricts these items to the inventory root,
+excluding the editor, clothing, hands and bags. [Placement consumes the ID](game-126-RemoveInventoryItemFromContainer.md#placing-a-carried-box).
+**UNVERIFIED** — exact live bytes and client behavior for these boxes.
+The [source-derived tests](../../../crates/protocol/tests/cartons.rs)
+do not contribute to capture coverage.
+
 ## Receiving additions
 
 The server sends a new inventory entry to its owner or a world-container

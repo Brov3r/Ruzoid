@@ -155,6 +155,27 @@ T1135–1145 confirms the actor's sequence in isolation for an object
 to inventory transfer. The object and its capacity, access and contents
 must be known before allowing writes.
 
+Ruzoid accepts the single root routes only after [disclosure](game-134-RequestItemsForContainer.md)
+of a disclosed object slot. The actor receives Accepted, removal, addition
+and Done on ordered channel 1. Only the stationary endpoint update is
+shared with prior authorized viewers. Both changes use the same inventory
+transaction. The 1000 ms default is local policy. Client interaction with
+these registrations and the original duration remain **UNVERIFIED**.
+
+The [fixture checks](../../../crates/protocol/tests/container_request.rs)
+compare the kind-4 endpoint in both requests with the public N7794
+[addition](game-125-AddInventoryItemToContainer.md#stationary-object-contents)
+and N7889 [removal](game-126-RemoveInventoryItemFromContainer.md).
+The private N7795 removal uses the OnlineID in the deposit confirmations.
+The [sanitization](../../../crates/protocol/tests/fixtures/README.md#equipment-and-actions)
+reuses replacement item and transaction IDs across the two operations.
+The two deposit replies both contain 100 ms **after sanitization**.
+The saved data does not include N7855 or N7890. The private addition
+fixture N9649 belongs to a different exchange. The actual durations and
+the retrieval reply bytes remain **UNVERIFIED**. The reference
+`Transaction.setTimeData` derives a duration from the current action
+via `getDuration`, including item weight and container-dependent factors.
+
 T7747–7754, T7807–7813, U1991–1997 and U2047–2055 transfer from
 a vehicle part to the actor's root inventory. The source kind is 6.
 `ContainerID.findObject` resolves a vehicle and its part instead of

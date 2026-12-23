@@ -167,6 +167,82 @@ attached items and weapon types are outside the starter item subset.
 **UNVERIFIED** — both flags true, non-null lighting options and a
 wearable item used as a hand item.
 
+## Moving stationary furniture
+
+The Build 42.23.0 furniture cursor queues `ISMoveablesAction` after
+walking into reach and preparing any tools. Picking up and placing are
+separate timed actions. Rotation uses one reference. The furniture
+operation itself does not use [ItemTransaction](game-120-ItemTransaction.md).
+The client sends a state-1 request with an empty name and eight ordered
+string keys. `NetTimedAction.set` reads the constructor parameters in
+order, substituting tag 27 for absent values.
+
+| Key | Tag | Value for the ordinary single-tile cursor path |
+| --- | ---: | --- |
+| `character` | 8 | Authenticated OnlineID and local slot zero |
+| `square` | 13 | Source tile for pickup or rotation, destination for placement |
+| `mode` | 1 | `pickup`, `rotate` or `place` |
+| `origSpriteName` | 1 | Original sprite key before choosing the target facing |
+| `object` | 7 or 27 | Type 1, nonnegative i16 square object index and matching tile for pickup or rotation. Null for placement |
+| `direction` | 1 or 27 | Selected sprite face (`N`, `W`, `S` or `E`), null without a matching face |
+| `item` | 6 or 27 | Primary inventory instance for placement. Null for pickup or rotation |
+| `moveCursor` | 3 | Client cursor state in an ordinary table. Validate its bounds and discard it |
+
+The [sanitized samples](../../../crates/protocol/tests/fixtures/README.md)
+`equipment/object.bin` (N39079) and `equipment/inventory.bin` (N39861)
+retain matching lengths, tags and field order, including a 48-entry
+cursor table in each. Their type, keys, mode, sprite and direction text
+were replaced. A six-byte mode cannot distinguish pickup from rotation.
+The [source-derived tests](../../../crates/protocol/tests/moveables.rs)
+exercise these structures without additional coverage credit.
+Ruzoid's `Furniture::decode` limits sprite keys to 1–256 ASCII letters,
+digits or underscores. It requires a cardinal face for rotation and
+discards the bounded cursor table. These are local restrictions.
+The base duration before time adjustments is 50 units for rotation
+and 100 for pickup or placement without a tool definition. Tools,
+weight and skill can alter the latter. One unit represents 20 ms.
+
+For ordinary furniture, require reach on the same floor, permission,
+an eligible sprite, the actual object at that index and all relevant
+tool, skill, capacity and placement checks. `IsoObject.isObjectNoContainerOrEmpty`
+rejects an unexplored compartment even if its item list is empty. Every
+compartment must be explored and empty, and components must also report
+empty. The cursor checks this for pickup and sprite-face rotation.
+The rotation helper internally forces removal and placement, so recheck
+these conditions before committing. Placement looks up a matching
+`Moveable` in the inventory root outside both hands. Bind the item ID
+and sprite to the same owned instance. Never infer ownership, inventory
+contents or a valid destination from cursor data.
+
+After Accept, the ordinary successful, unbroken single-tile path calls
+the following senders during completion. This is source order, with
+no guarantee across delivery channels.
+
+* Pickup creates the carried item, sends [125](game-125-AddInventoryItemToContainer.md)
+  to the actor and removes the world object with [132](game-132-RemoveItemFromSquare.md)
+  for nearby clients.
+* Placement creates the faced object and marks its newly created
+  containers explored. It sends [129](game-129-AddItemToMap.md) for
+  the complete object to nearby clients and [126](game-126-RemoveInventoryItemFromContainer.md)
+  for the consumed item to the actor.
+* Rotation runs pickup then placement on the same tile, skipping the
+  break test. The temporary item belongs to that one operation.
+
+`ActionManager.update` sends Done after successful completion. The
+reference Lua wrapper can return success even when an inner operation
+did nothing. An unsupported operation must receive a rejection instead
+of a false success. The carried item can include custom container names,
+condition and component state. An ordinary `Moveable` saves its world
+sprite and a light flag after common item data. The placed object is
+distinct from the loose floor item variant of ID 129.
+
+Sources include `ISMoveableCursor`, `ISMoveablesAction`,
+`ISMoveableSpriteProps`, `PZNetKahluaTableImpl`, `Moveable.save`,
+`GameServer.RemoveItemFromMap` and `IsoObject.transmitCompleteItemToClients`.
+**UNVERIFIED** — literal furniture requests and responses on the wire,
+multi-tile pieces, breakage, custom items, complete placed object records,
+and persistence of moved containers across client chunk reloads.
+
 ## Crafting observation
 
 T4842 is a 339-byte `ISHandcraftAction` request for `Base.RipClothing`.

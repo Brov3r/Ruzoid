@@ -23,8 +23,39 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-/// Owned items and mutable equipment from a verified player save. See [Inventory].
+/// Owned items and mutable equipment from a validated player save. See [Inventory].
 pub use crate::connected::appearance::{Clothing, Inventory};
+
+/// Plain nonwearable loot in dictionary order, with weight in tenths of a unit.
+///
+/// Each pair contains the short item key and unequipped weight. Append new
+/// entries to preserve saved registry indices. See [`Clothing::loot`].
+///
+/// # Examples
+///
+/// ```
+/// use protocol::character::HOUSEHOLD_ITEMS;
+/// assert!(HOUSEHOLD_ITEMS.contains(&("Comb", 2)));
+/// ```
+pub const HOUSEHOLD_ITEMS: &[(&str, u16)] = &[
+    ("Comb", 2),
+    ("Toothbrush", 2),
+    ("Toothpaste", 3),
+    ("Mirror", 10),
+    ("Razor", 2),
+    ("Sponge", 1),
+    ("BottleOpener", 2),
+    ("Corkscrew", 2),
+    ("Spatula", 6),
+    ("TinOpener", 6),
+];
+
+/// Returns the weight in tenths of a unit for a supported plain item `kind`.
+pub(super) fn household_weight(kind: &str) -> Option<u16> {
+    HOUSEHOLD_ITEMS
+        .iter()
+        .find_map(|&(key, weight)| (key == kind).then_some(weight))
+}
 
 /// Maximum record fitting 64 reliable fragments with the profile wrapper.
 pub(super) const MAX_SAVE: usize = 32768;
@@ -41,10 +72,11 @@ pub struct Benefits {
     pub recipes: Vec<String>,
 }
 
-/// Trusted build metadata used to interpret an editor request. See [initial].
+/// Trusted build metadata used for editor requests and saved items. See [initial].
 #[derive(Default)]
 pub struct Definitions {
     /// Short item type to dictionary ID, clothing visual name and canonical body location.
+    /// Both strings are empty for [`HOUSEHOLD_ITEMS`] and [cartons](Clothing::carton).
     pub clothing: HashMap<String, (i16, String, String)>,
     /// Profession definitions keyed by namespaced resource location.
     pub professions: HashMap<String, Benefits>,
@@ -298,12 +330,22 @@ fn tint(channel: f32) -> Result<u8, Error> {
         .ok_or(Error::Field)
 }
 
-/// Encodes one pristine `item` using server `id`, `registry` ID and `asset` name.
+/// Encodes pristine clothing of short type `kind` with instance `id`.
+///
+/// The dictionary supplies `registry` and `asset`. The two `textures` are the
+/// base and alternate indices. The visual uses the RGB channels of `color`.
 ///
 /// # Errors
 ///
 /// Rejects invalid dictionary IDs, visual fields, texture variants or string lengths.
-fn garment(item: &WornItem<'_>, id: i32, registry: i16, asset: &str) -> Result<Vec<u8>, Error> {
+pub(super) fn garment(
+    kind: &str,
+    id: i32,
+    registry: i16,
+    asset: &str,
+    textures: [i32; 2],
+    color: [f32; 4],
+) -> Result<Vec<u8>, Error> {
     if registry < 0 || asset.is_empty() {
         return Err(Error::Field);
     }
@@ -313,19 +355,20 @@ fn garment(item: &WornItem<'_>, id: i32, registry: i16, asset: &str) -> Result<V
     save.int(id);
     save.0.push(0x48);
     let mut flags = 1 | 8;
-    if item.base_texture != -1 {
+    let [base, choice] = textures;
+    if base != -1 {
         flags |= 2;
     }
-    if item.texture_choice != -1 {
+    if choice != -1 {
         flags |= 4;
     }
     save.0.push(flags);
-    save.utf(&format!("Base.{}", item.kind))?;
+    save.utf(&format!("Base.{kind}"))?;
     save.utf("")?;
     save.utf(asset)?;
-    let [red, green, blue, _] = item.tint;
+    let [red, green, blue, _] = color;
     save.0.extend([tint(red)?, tint(green)?, tint(blue)?]);
-    for index in [item.base_texture, item.texture_choice] {
+    for index in textures {
         if index != -1 {
             if !(0..=127).contains(&index) {
                 return Err(Error::Field);
@@ -373,7 +416,14 @@ fn inventory<'a>(
         }
         locations.push(location.as_str());
         let id = base + i32::try_from(index).map_err(|_| Error::Length)? + 1;
-        let record = garment(item, id, *registry, asset)?;
+        let record = garment(
+            item.kind,
+            id,
+            *registry,
+            asset,
+            [item.base_texture, item.texture_choice],
+            item.tint,
+        )?;
         save.int(1);
         save.count(record.len())?;
         save.0.extend(record);
@@ -531,7 +581,8 @@ pub(super) fn verified_xp(
     for _ in 0..count {
         let location = list.text()?;
         let index = usize::from(u16::from_be_bytes(crate::login::take(&mut list.0)?));
-        if locations.get(index) != Some(&location)
+        if location.is_empty()
+            || locations.get(index) != Some(&location)
             || hands.contains(&Some(index))
             || worn.last().is_some_and(|last| *last >= index)
             || !occupied.insert(location)
@@ -573,8 +624,8 @@ pub(super) fn verified_xp(
 /// # Errors
 ///
 /// Rejects unknown definitions, unsupported slots, invalid coordinates,
-/// unrepresentable fields, conflicting equipment, a schoolbag requested as
-/// starter clothing or a save larger than 32 KiB.
+/// unrepresentable fields, conflicting equipment, schoolbags, furniture or
+/// household items requested as starter clothing and saves larger than 32 KiB.
 pub fn initial(
     request: &CreatePlayer<'_>,
     position: [f32; 3],
@@ -583,7 +634,9 @@ pub fn initial(
     if request.slot != PlayerSlot(0) {
         return Err(Error::Index);
     }
-    if request.worn.iter().any(|item| item.kind == "Bag_Schoolbag") {
+    if request.worn.iter().any(|item| {
+        matches!(item.kind, "Bag_Schoolbag" | "Moveable") || household_weight(item.kind).is_some()
+    }) {
         return Err(Error::Field);
     }
     let [x, y, z] = position;

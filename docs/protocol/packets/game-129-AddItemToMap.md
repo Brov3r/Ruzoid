@@ -107,3 +107,114 @@ insert a duplicate object. This combination is **UNVERIFIED** on stock clients.
 object classes and persistent world-object reconciliation.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/floor_item.rs)
+
+## Single-tile furniture with one empty container
+
+**UNVERIFIED** on the wire. N identifies class 0 (`IsoObject`) and class 18
+(`IsoThumpable`). Neither observation establishes the specific class-0 variant
+below. The [synthetic tests](../../../crates/protocol/tests/furniture.rs) exercise
+only the source-derived layout. The server does not send this variant.
+
+The server can announce a new ordinary square object to observers on reliable
+ordered channel 1. This is a placement notification. It does not authorize
+picking up furniture, create an inventory instance or complete a timed action.
+The [sprite-name packet](game-130-AddObjectToMap.md) has different handling.
+
+`AddItemToMapPacket`, `WorldItemTypes.createFromBuffer` and the class factory
+in `IsoObject` select the object's save format. For a plain object with no
+attachments, names, color, overlay, entity data or other extensions, the
+following layout follows from `IsoObject.save/load`, `ItemContainer.save/load`,
+`GameWindow.StringUTF`, `CompressIdenticalItems` and the remote buffer methods.
+Numbers are big-endian. Offsets include the game envelope. The version is
+implicitly 253. Total length is 41 + N bytes.
+
+| Offset | Type | Field |
+| ---: | --- | --- |
+| 3 | u8, u8 | Serialized object flag 1 and class 0 |
+| 5 | i32 | Sprite ID for this orientation and appearance |
+| 9 | u8 | `0x60` enables mouseover outline and the extended flags |
+| 10 | u16 | `0x0002` selects container records only |
+| 12 | u8 | One container, the primary slot at index zero |
+| 13 | i16 | N, positive byte length of the container type |
+| 15 | N bytes | UTF-8 container type |
+| 15 + N | boolean | Explored, true in this subset |
+| 16 + N | i16 | Zero compressed item groups, an empty container |
+| 18 + N | boolean | Whether the container has previously been looted |
+| 19 + N | i32 | Capacity in game container units |
+| 23 + N | 4 × i32 | Tile X, tile Y, signed floor Z, complete object-list insertion index |
+| 39 + N | 2 × boolean | Neither special-object nor loose world-item membership |
+
+The codec accepts only the following sprite, container and capacity combinations.
+The client uses a numeric sprite lookup in `IsoSprite.getSprite`. For the base
+definition file, `IsoWorld.getSpriteID` assigns 1,024 indices per one-based
+tileset, starting at zero. Read-only inspection of Build 42.23.0 tile properties
+found these movable single-square sprites without a grid position. The numbers
+do not refer to inventory dictionary IDs or local loot profiles.
+
+| Tileset | Tile ordinals | Sprite IDs | Container type | Capacity |
+| ---: | ---: | ---: | --- | ---: |
+| 94 | 16–19 | 95248–95251 | `cardboardbox` | 25 |
+| 39 | 16–17 | 38928–38929 | `filingcabinet` | 15 |
+
+`CellLoader.DoTileObjectCreation` and `IsoObject.createContainersFromSpriteProperties`
+explain ordinary map objects. Remote loading instead reads the container record
+and binds its parent and source square during `IsoObject.loadFromRemoteBuffer`.
+The 32-bit index is restricted locally to 0–32767 for compatibility with
+[removal](game-132-RemoveItemFromSquare.md#stationary-furniture). The receiver
+inserts or appends as described above. If it cannot resolve the destination
+square after preparing neighboring squares, placement stops. On success
+`AddItemToMapPacket.processClient` refreshes neighboring properties, roof,
+visibility, lighting, collision and pathfinding, then notifies the container
+and object listeners.
+
+Stacked boxes, occupied surfaces, multiple tiles or compartments, specialized
+classes, nonempty contents and movement rules remain **UNVERIFIED**. A validated
+record alone cannot establish that the square is loaded or the index is correct.
+See [stationary removal and replay](game-132-RemoveItemFromSquare.md#stationary-furniture).
+
+## Replacing an undamaged cardboard box
+
+**UNVERIFIED** on the wire. This separate server-to-client placement uses
+class 18, even when the box originally came from a class-0 map object.
+In Build 42.23.0, `ISMoveableSpriteProps.placeMoveableInternal` treats the four
+box sprites as solid obstructions. Each has `solidtrans` and `IsTable` but no
+`IsTableTop`. The placement path creates an `IsoThumpable`, explores the new
+compartment, adds the object through `IsoGridSquare.AddSpecialObject` and
+calls `IsoObject.transmitCompleteItemToClients` for nearby observers.
+
+The [source-derived codec](../../../crates/protocol/src/objects/furniture.rs)
+supports only first placement of an intact generic moveable with no inherited
+custom data, components, surface offset or damage. The first 35 bytes match
+the cardboard box layout above except for class 18 at offset 4. The new
+container has the looted flag clear and contains zero item groups.
+`IsoThumpable.save/load` then contributes 97 bytes before the square address.
+
+| Offset | Type | Field |
+| ---: | --- | --- |
+| 35 | u64 | `0x0000004001c000a8` selects maximum health, closed sprite, hit threshold, object data, full-square blocking, thumpable behavior and sound |
+| 43 | i32 | Maximum health 20, current health defaults to the same value |
+| 47 | i32 | Closed sprite ID, identical to the ID at offset 5 |
+| 51 | i32 | One attacker required to deal damage |
+| 55 | 57 bytes | One object-data entry mapping `itemCondition` to a two-entry table with `value` and `max` both 10 |
+| 112 | UTF | Signed short byte length 18 and sound key `ZombieThumpGeneric` |
+| 132 | 4 × i32 | X, Y, Z and insertion index, as above |
+| 148 | 2 × boolean | Special-object membership true, loose world-item membership false |
+
+The total length is 150 bytes. `getObjectHealth` uses raw pickup weight 20
+and the default material multiplier of one from `ISMoveableDefinitions`.
+`InventoryItemFactory` uses the generic moveable definition for these sprite
+names. `Item.InstanceItem` initializes both condition fields to 10 for this
+definition. Placement records this item condition separately from object
+health. `KahluaTableImpl.save/load` uses i32 pair counts, tag 0 before UTF
+keys, tag 2 before a nested table and tag 1 before each f64 value. The codec
+writes `value` before `max` and accepts either key order.
+
+The normal sound key from `SoundKey.ZOMBIE_THUMP_GENERIC` differs by one
+letter from the omission check in `IsoThumpable.save`, so the sound is
+present. The class-specific crate flag is independent of the primary
+container created from sprite properties and remains clear here.
+
+Picking up an already moved object can attach additional data through
+`saveThumpableParameters`. That variant, customized objects and reconstruction
+of live object order remain **UNVERIFIED**. The synthetic layout checks do
+not establish which placement was observed in N.

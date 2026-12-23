@@ -413,15 +413,15 @@ fn transfer<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error>
 ///
 /// # Errors
 ///
-/// Rejects unsupported containers, missing groups, excessive counts,
-/// malformed items and repeated identities.
+/// Rejects unsupported containers, empty lists outside stationary objects,
+/// excessive counts, malformed items and repeated identities.
 fn additions<'a>(r: &mut Reader<'a>) -> Result<Packet<'a>, Error> {
     let target = container(r, Source::Server)?;
     if matches!(target, Container::Floor(_)) {
         return Err(Error::Unsupported);
     }
     let count = r.count(LIST_LIMIT)?;
-    if count == 0 || count > r.0.len() / 16 {
+    if (count == 0 && !matches!(target, Container::Object { .. })) || count > r.0.len() / 16 {
         return Err(Error::Length);
     }
     let mut groups = Vec::with_capacity(count);
@@ -588,6 +588,108 @@ impl Equip {
         argument(&mut r, "alwaysTurnOn", 27)?;
         check(r.0.is_empty())?;
         Ok(Self { action, item, hand })
+    }
+}
+
+/// Restricts source-derived furniture requests to the primary player's cursor path.
+impl<'a> Furniture<'a> {
+    /// Decodes a complete ID 122 `body` for the authenticated `player`.
+    ///
+    /// The returned request borrows text from `body`. The client cursor table
+    /// is checked structurally and discarded. Its contents cannot authorize
+    /// movement. Literal action and argument names remain UNVERIFIED on wire.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid actors, references, argument order, sprite identifiers,
+    /// facing or target combinations, inconsistent tiles, unsupported tables,
+    /// incomplete or trailing data and envelopes over 16 KiB.
+    ///
+    /// # Examples
+    ///
+    /// The sanitized object sample retains the table structure but redacts
+    /// the action and key names. It cannot authorize a furniture request.
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::{Furniture, Packet, Source}};
+    /// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+    ///     "/tests/fixtures/equipment/object.bin"));
+    /// assert!(matches!(Packet::decode(body, Source::Client)?, Packet::TimedRequest { .. }));
+    /// assert!(Furniture::decode(body, OnlineId(4)).is_err());
+    /// # Ok::<(), protocol::equipment::Error>(())
+    /// ```
+    pub fn decode(body: &'a [u8], player: OnlineId) -> Result<Self, Error> {
+        if !body.starts_with(&[0x86, 0, 122]) {
+            return Err(Error::Message);
+        }
+        let Packet::TimedRequest {
+            action,
+            kind: "ISMoveablesAction",
+            arguments,
+            ..
+        } = Packet::decode(body, Source::Client)?
+        else {
+            return Err(Error::Unsupported);
+        };
+        let mut r = Reader(arguments);
+        check(r.int()? == 8)?;
+        argument(&mut r, "character", 8)?;
+        check(short(&mut r)? == player.0 && byte(&mut r)? == 0)?;
+        argument(&mut r, "square", 13)?;
+        let tile = square(&mut r)?;
+        argument(&mut r, "mode", 1)?;
+        let operation = r.text()?;
+        argument(&mut r, "origSpriteName", 1)?;
+        let sprite = r.text()?;
+        check(
+            !sprite.is_empty()
+                && sprite
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        )?;
+        let mut object = || {
+            argument(&mut r, "object", 7)?;
+            check(byte(&mut r)? == 1)?;
+            let id = index(&mut r)?;
+            check(square(&mut r)? == tile)?;
+            Ok::<_, Error>(id)
+        };
+        let target = match operation {
+            "pickup" => Some(FurnitureMode::Pickup(object()?)),
+            "rotate" => Some(FurnitureMode::Rotate(object()?)),
+            "place" => {
+                argument(&mut r, "object", 27)?;
+                None
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        check(byte(&mut r)? == 1 && r.text()? == "direction")?;
+        let direction = match byte(&mut r)? {
+            1 => {
+                let face = r.text()?;
+                check(matches!(face, "N" | "W" | "S" | "E"))?;
+                Some(face)
+            }
+            27 if operation != "rotate" => None,
+            _ => return Err(Error::Unsupported),
+        };
+        let mode = if let Some(target) = target {
+            argument(&mut r, "item", 27)?;
+            target
+        } else {
+            argument(&mut r, "item", 6)?;
+            check(container(&mut r, Source::Client)? == Container::Inventory(Actor::Primary))?;
+            FurnitureMode::Place(item_id(&mut r)?)
+        };
+        // Packet::decode already consumed the entire eighth value as a bounded table.
+        argument(&mut r, "moveCursor", 3)?;
+        Ok(Self {
+            action,
+            square: tile,
+            mode,
+            sprite,
+            direction,
+        })
     }
 }
 

@@ -114,7 +114,7 @@ world simulates the corresponding mechanic.
 | Radio | 292, 293, 295, 297 | Empty and verified proximity routes. Device ownership, broadcasting and audio transport remain separate |
 | Cooperative play and safety | 8, 9, 23, 35, 36, 45, 51, 55, 57 | Consent exchange only. Slot replacement, PvP rules and zombie ownership need simulation |
 | Environment | 39, 118, 180, 183, 192, 216, 223 | Dry ground, validation of object-state requests and a bounded standalone window sound. No disclosure of map markers or acceptance of client teleport commands |
-| Inventory and actions | 16–19, 120–122, 125, 126, 129, 132, 134, 149, 261, 266 | Saved visual refresh, private layer and hand corrections, server-owned clothing, drop, pickup and schoolbag moves. Direct access to a bag on the ground is source-derived. Corpse requests and trading have codecs only |
+| Inventory and actions | 16–19, 120–122, 125, 126, 129, 132, 134, 149, 261, 266 | Saved visuals, equipment, drop, pickup, schoolbags, automatically discovered object containers and [empty cartons](../../CARTONS.md). The [object request](game-134-RequestItemsForContainer.md) and direct ground bag access are source-derived. Corpse requests and trading have codecs only |
 | Vitals | 27, 28, 167–172 | Server snapshots. A client cannot grant itself experience, health or traits |
 | Objects, vehicles and events | 21, 24, 68, 75, 76, 89, 94, 109, 110, 132, 137, 195, 201, 205, 211, 214, 287 | Selected wire forms. No arbitrary commands, object creation, combat damage or remote medical data |
 

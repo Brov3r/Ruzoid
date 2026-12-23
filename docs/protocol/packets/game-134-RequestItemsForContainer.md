@@ -34,8 +34,51 @@ nearby clients. N30289 has the same target and seven item groups.
 [132](game-132-RemoveItemFromSquare.md).
 
 The [decoder test](../../../crates/protocol/tests/container_request.rs)
-checks this pair. Ruzoid has no authoritative corpse or loot state.
+checks this pair. Ruzoid rejects this target because it has no authoritative corpse state.
 Decoding alone grants no access and creates no open or close event.
 
-**UNVERIFIED** — Other target kinds for this request, the relationship
-between opening a UI and sending 134, and a close notification.
+## Stationary object contents
+
+The Build 42.23.0 `RequestItemsForContainerPacket.write` sends the
+connection-local player followed by `ContainerID.write`. For an indexed
+container on a stationary object this yields a 19-byte envelope. The
+supported client form uses i16 slot 0, u8 kind 4, i32 X and Y in tiles,
+signed byte floor Z, i16 square object index and i16 container index
+within that object. Both indices must be nonnegative. The first selects
+the square's ordinary object list, distinct from the static moving
+objects used by kind 1. `ContainerID.findObject` resolves the second
+index on that exact object. Neither number establishes that a container
+exists or authorizes creating one.
+
+The stock `ItemContainer.requestServerItemsForContainer` requires a parent
+on a square. The client's `ISInventoryPage.lua` marks an unexplored
+container explored locally just after requesting it. The server checks its
+own exploration state independently. A first request may produce an
+[empty addition](game-125-AddInventoryItemToContainer.md#stationary-object-contents)
+after filling. The request carries no open or close state.
+
+The [source-derived tests](../../../crates/protocol/tests/container_request.rs)
+check kind 4 separately from the captured corpse pair. **UNVERIFIED** —
+stationary ID 134 traffic, all other target kinds, repeated UI requests
+after a missed reply and any close notification.
+
+## Ruzoid policy
+
+Only a [server-known stationary slot](../../SERVER.md#stationary-containers)
+in the active world can be disclosed. The generation must have entered
+the world with a character and be at most one tile away on both axes
+on the same floor. The first permitted request queues one private 125 on
+ordered channel 1, including for an empty container. Duplicate requests
+on this generation do not repeat disclosure or initialize loot. Unknown,
+unauthorized and distant requests have no disclosure or mutation.
+
+Automatic lookup compares both indices and all three tile coordinates
+against the server's Build 42.23.0 address catalog. Clients cannot supply
+capacity, storage class, contents, seed or a substitute index. For a cold
+slot, the tick validates access before scheduling a bounded SQLite lookup.
+Requests for the same key share one load. The first successful transaction
+persists the initial roll even when it produced zero items. A response
+requires the original session still in range after the worker finishes.
+Reopening uses the stored inventory without another roll. Resolving native
+object order from base tiles and the stock UI sequence are **UNVERIFIED**
+until checked against a live client.

@@ -2,7 +2,7 @@
 
 use super::{Appearance, OnlineId};
 use crate::{
-    character::{Body, Definitions, MAX_SAVE, verified_xp},
+    character::{Body, Definitions, MAX_SAVE, household_weight, verified_xp},
     create::{Descriptor, Reader},
     equipment::{self, Actor, Garment, Hand, Hands, Item, ItemId, Packet},
     login::{Error, take},
@@ -11,8 +11,12 @@ use crate::{
 use std::sync::Arc;
 
 mod bags;
+mod cartons;
 
-/// One immutable, verified starter item shared by saved and staged views.
+/// Version-253 ComboItem header, initialization and wet cooldown mask, and f32 zero.
+const HOUSEHOLD_FIELDS: [u8; 9] = [0x40, 0x02, 0, 0x20, 0, 0, 0, 0, 0];
+
+/// One immutable item shared by saved and staged views.
 struct Record {
     /// Registry index in this world's dictionary.
     registry: i16,
@@ -26,7 +30,7 @@ struct Record {
     visual_len: usize,
     /// Base-qualified definition name.
     kind: String,
-    /// Canonical location from the server definition.
+    /// Canonical location from the server definition, empty for nonwearable items.
     location: String,
     /// Base and alternate texture indices in save order.
     textures: [i32; 2],
@@ -36,7 +40,7 @@ struct Record {
     bag: Option<Box<bags::Bag>>,
 }
 
-/// One verified clothing instance. See [`Inventory`].
+/// A validated garment, schoolbag, household item or carried carton. See [`Inventory`].
 ///
 /// Cloning shares immutable data for staging changes. Only the server
 /// may authorize transfer of an item between inventories.
@@ -48,8 +52,106 @@ pub struct Clothing {
     equipped: bool,
 }
 
-/// Access to trusted starter records and their public wire projections.
+/// Access to trusted item records and their public wire projections.
 impl Clothing {
+    /// Builds one unequipped loot item of short type `kind` using trusted `definitions`.
+    ///
+    /// Reserve a positive instance `id` across the world before publishing the
+    /// record. A schoolbag starts empty. Other clothing uses a white tint and
+    /// leaves texture selection to the client except for the belt's base texture.
+    /// [Household items](crate::character::HOUSEHOLD_ITEMS) have no visual or slot.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a nonpositive ID, malformed or unknown key, incompatible dictionary
+    /// entry or an unrepresentable version-253 record. No inventory is changed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Clothing, Definitions}, equipment::ItemId};
+    /// let mut definitions = Definitions::default();
+    /// definitions.clothing.insert("Belt2".into(), (0, "Belt".into(), "base:belt".into()));
+    /// let belt = Clothing::loot(ItemId(100), "Belt2", &definitions)?;
+    /// assert_eq!(belt.garment().kind, "Base.Belt2");
+    /// assert_eq!(belt.item().id, ItemId(100));
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn loot(id: ItemId, kind: &str, definitions: &Definitions) -> Result<Self, Error> {
+        if id.0 <= 0
+            || kind == cartons::KEY
+            || kind.is_empty()
+            || kind.len() > 256 - "Base.".len()
+            || !kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(Error::Field);
+        }
+        if kind == bags::KEY {
+            return Self::schoolbag(id, definitions);
+        }
+        let (registry, asset, _) = definitions.clothing.get(kind).ok_or(Error::Field)?;
+        if household_weight(kind).is_some() {
+            return Self::plain(id, *registry, &HOUSEHOLD_FIELDS, definitions);
+        }
+        let base = if kind == "Belt2" { 0 } else { -1 };
+        let record = crate::character::garment(kind, id.0, *registry, asset, [base, -1], [1.0; 4])?;
+        Self::from_record(&record, definitions)
+    }
+
+    /// Builds a nonwearable `id` with `fields` for one `registry` entry in `definitions`.
+    ///
+    /// The record carries no type string, so ambiguous indices cannot be resolved.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid IDs, unknown or ambiguous types, mismatched fields and clothing metadata.
+    fn plain(
+        id: ItemId,
+        registry: i16,
+        fields: &[u8],
+        definitions: &Definitions,
+    ) -> Result<Self, Error> {
+        let mut entries = definitions
+            .clothing
+            .iter()
+            .filter(|(_, entry)| entry.0 == registry);
+        let (kind, (_, asset, location)) = entries.next().ok_or(Error::Field)?;
+        let valid = if kind == cartons::KEY {
+            cartons::sprite(fields).is_some()
+        } else {
+            household_weight(kind).is_some() && fields == HOUSEHOLD_FIELDS
+        };
+        if id.0 <= 0
+            || registry < 0
+            || entries.next().is_some()
+            || !asset.is_empty()
+            || !location.is_empty()
+            || !valid
+        {
+            return Err(Error::Field);
+        }
+        let mut bytes = Vec::with_capacity(7 + fields.len());
+        bytes.extend(registry.to_be_bytes());
+        bytes.push(0xff);
+        bytes.extend(id.0.to_be_bytes());
+        bytes.extend_from_slice(fields);
+        Ok(Self {
+            record: Arc::new(Record {
+                registry,
+                id,
+                bytes,
+                fields: fields.to_vec(),
+                visual_len: 0,
+                kind: format!("Base.{kind}"),
+                location: String::new(),
+                textures: [-1; 2],
+                rgb: [255; 3],
+                bag: None,
+            }),
+            equipped: false,
+        })
+    }
+
     /// Parses one unframed item `record` using this world's `definitions`. See [`Inventory`].
     ///
     /// Call only for server-owned data. Parsing never grants ownership.
@@ -57,7 +159,7 @@ impl Clothing {
     /// # Errors
     ///
     /// Rejects records over 4096 bytes, invalid identities, mismatched dictionary
-    /// entries, unsupported condition or textures and incomplete or trailing fields.
+    /// entries, unsupported states or textures and incomplete or trailing fields.
     pub fn from_record(record: &[u8], definitions: &Definitions) -> Result<Self, Error> {
         Self::parse(record, definitions, 0)
     }
@@ -77,6 +179,17 @@ impl Clothing {
             return Err(Error::Field);
         }
         let id = ItemId(item.int()?);
+        if id.0 <= 0 {
+            return Err(Error::Field);
+        }
+        if item.0 == HOUSEHOLD_FIELDS
+            || definitions
+                .clothing
+                .get(cartons::KEY)
+                .is_some_and(|entry| entry.0 == registry)
+        {
+            return Self::plain(id, registry, item.0, definitions);
+        }
         if definitions
             .clothing
             .get(bags::KEY)
@@ -85,7 +198,7 @@ impl Clothing {
             return bags::decode(record, id, definitions, depth);
         }
         let fields = item.0;
-        if id.0 <= 0 || item.bytes(1)? != [0x48] {
+        if item.bytes(1)? != [0x48] {
             return Err(Error::Field);
         }
         let start = item.0;
@@ -93,7 +206,8 @@ impl Clothing {
         let kind = item.text()?;
         let key = kind.strip_prefix("Base.").ok_or(Error::Field)?;
         let (expected, asset, location) = definitions.clothing.get(key).ok_or(Error::Field)?;
-        if key == bags::KEY
+        if matches!(key, bags::KEY | cartons::KEY)
+            || household_weight(key).is_some()
             || flags & !6 != 9
             || registry != *expected
             || !item.text()?.is_empty()
@@ -164,7 +278,10 @@ impl Clothing {
         }
     }
 
-    /// Borrows the item fields sent in a clothing update. See [`Inventory`].
+    /// Borrows appearance metadata for a clothing update. See [`Inventory`].
+    ///
+    /// An empty location denotes a nonwearable item. It has no visual and
+    /// must never enter a clothing update.
     pub fn garment(&self) -> Garment<'_> {
         let [base, texture] = self.record.textures;
         let [r, g, b] = self.record.rgb.map(|n| f32::from(n) / 255.0);
@@ -330,7 +447,11 @@ impl Inventory {
         let mut hands = [None; 2];
         for (hand, index) in hands.iter_mut().zip(indices) {
             if let Some(index) = index {
-                *hand = Some(items.get(index).ok_or(Error::Index)?.id());
+                let item = items.get(index).ok_or(Error::Index)?;
+                if item.carton_sprite().is_some() {
+                    return Err(Error::Field);
+                }
+                *hand = Some(item.id());
             }
         }
         for index in body.worn.drain(..) {
@@ -399,13 +520,16 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged if `id` is absent from the root inventory.
+    /// Leaves the inventory unchanged if `id` is missing from the root or identifies a carton.
     pub fn equip(&mut self, id: ItemId, hand: Hand) -> Result<bool, Error> {
         let item = self
             .items
             .iter_mut()
             .find(|item| item.id() == id)
             .ok_or(Error::Index)?;
+        if item.carton_sprite().is_some() {
+            return Err(Error::Field);
+        }
         let [primary, secondary] = self.hands;
         let other = |slot: Option<ItemId>| slot.filter(|&old| old != id && primary != secondary);
         let next = match hand {
@@ -460,7 +584,7 @@ impl Inventory {
 
     /// Returns whether `id` can become a new worn layer without displacing another.
     ///
-    /// An absent, held or already worn item, an occupied slot or a save that
+    /// An absent, nonwearable, held or worn item, an occupied slot or a save that
     /// would exceed the size bound returns false. Use this before policy
     /// dispatch and [`Self::set_worn`] to apply the validated decision.
     /// See [`Inventory`].
@@ -473,9 +597,10 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Rejects a held item, occupied location or insufficient space for its index.
+    /// Rejects a nonwearable or held item, occupied location or insufficient space.
     fn check_wear(&self, item: &Clothing) -> Result<(), Error> {
-        if self.held(item.id())
+        if item.record.location.is_empty()
+            || self.held(item.id())
             || self
                 .worn_items()
                 .any(|other| other.record.location == item.record.location)

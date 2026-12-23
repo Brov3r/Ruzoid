@@ -26,6 +26,14 @@ count one. N7795 uses a player inventory, taking 12 bytes. N7889 and
 N7890 use an object container, taking 23 bytes. This notification carries
 no serialized item body. The client must already know the container.
 
+The [stationary transfer fixtures](../../../crates/protocol/tests/container_request.rs)
+match N7795 to the depositing player's inventory and N7889 to the kind-4
+source in N7850 by square, object and container indices. The removal ID
+is the child instance, independent of both indices.
+`RemoveInventoryItemFromContainerPacket.processClient` removes the
+identified item and marks the resolved container explored. **UNVERIFIED**
+— resynchronizing an observer that missed the initial disclosure.
+
 At T640 a player inventory removal precedes placement of the same
 instance on the floor. T1145 removes one object-container item before
 an [inventory addition](game-125-AddInventoryItemToContainer.md).
@@ -58,6 +66,18 @@ For a transfer between two carried bags the private removal identifies only
 the source bag and the direct child. It precedes the destination addition,
 as derived from [Transaction.updateItem](game-120-ItemTransaction.md#direct-deposits-and-rejection).
 This combination is **UNVERIFIED** in captures.
+
+## Placing a carried box
+
+For the ordinary [furniture placement](game-122-NetTimedAction.md)
+path, `ISMoveableSpriteProps.placeMoveable` removes the carried item
+after placing the object. The server sends ID 126 to the actor. The
+12-byte envelope has kind 7, i16 OnlineID, i16 count one and the i32
+instance ID from the [pickup](game-125-AddInventoryItemToContainer.md#carried-cardboard-boxes).
+The client removes that inventory instance. Neither a dictionary index
+nor a sprite ID identifies the consumed item. **UNVERIFIED** for this
+placement in captures. [Synthetic checks](../../../crates/protocol/tests/cartons.rs)
+cover the inventory side only.
 
 ## Bags on the ground
 

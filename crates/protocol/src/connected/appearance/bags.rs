@@ -161,7 +161,7 @@ pub(super) fn decode(
 ///
 /// # Errors
 ///
-/// Rejects duplicates, equipped children and excessive weight, depth, count or size.
+/// Rejects duplicates, equipped children, cartons and excessive weight, depth, count or size.
 fn assemble(
     id: ItemId,
     registry: i16,
@@ -179,7 +179,7 @@ fn assemble(
             .to_be_bytes(),
     );
     for child in &children {
-        if child.equipped {
+        if child.equipped || child.carton_sprite().is_some() {
             return Err(Error::Field);
         }
         weight += child.weight();
@@ -276,7 +276,7 @@ impl Clothing {
         }
     }
 
-    /// Returns unequipped weight in tenths using the starter scripts and Item default.
+    /// Returns unequipped weight in tenths from the supported scripts and Item default.
     fn weight(&self) -> u16 {
         if let Some(bag) = &self.record.bag {
             return bag.weight;
@@ -293,7 +293,10 @@ impl Clothing {
             | "Base.Hat_BaseballCapTINT"
             | "Base.Hat_BucketHat"
             | "Base.Hat_Fedora" => 5,
-            _ => 10,
+            other => other
+                .strip_prefix("Base.")
+                .and_then(super::household_weight)
+                .unwrap_or(10),
         }
     }
 
@@ -394,7 +397,7 @@ impl Inventory {
     /// # Errors
     ///
     /// Leaves the inventory unchanged for a missing endpoint, an equipped
-    /// source, a cycle, excessive nesting or an overfull container.
+    /// source, a carton, a cycle, excessive nesting or an overfull container.
     ///
     /// # Examples
     ///
@@ -455,7 +458,7 @@ impl Inventory {
     /// # Errors
     ///
     /// Leaves the inventory unchanged on an unknown bag, a duplicate ID,
-    /// an equipped item or any exceeded size, count, weight or depth bound.
+    /// an equipped item, a carton or any exceeded size, count, weight or depth bound.
     pub fn insert_into_bag(&mut self, bag: ItemId, item: Clothing) -> Result<(), Error> {
         validate(self.ids().chain(item.ids()))?;
         if self.size() + 8 + item.record().len() > MAX_SAVE {
@@ -492,8 +495,8 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves both owners unchanged on a missing, worn or held source, a worn
-    /// or invalid destination, shared IDs or a bag exceeding its size, count,
+    /// Leaves both owners unchanged on a missing, worn or held source, a carton,
+    /// a worn or invalid destination, shared IDs or a bag exceeding its size, count,
     /// depth or weight limit.
     ///
     /// # Examples
