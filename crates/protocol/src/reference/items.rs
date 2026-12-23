@@ -275,7 +275,7 @@ fn food_stats(c: &mut Cursor<'_>) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// Rejects invalid targets, fluid payloads and malformed property fields.
+/// Rejects invalid targets, unsupported fluid components and malformed properties.
 fn stats(c: &mut Cursor<'_>, direction: Direction) -> Result<(), Error> {
     container(c, direction)?;
     item(c)?;
@@ -283,7 +283,13 @@ fn stats(c: &mut Cursor<'_>, direction: Direction) -> Result<(), Error> {
     c.i32()?;
     c.f32()?;
     if c.boolean()? {
-        return Err(Error::Unsupported);
+        let (_, tail) =
+            crate::fluids::FluidContainer::prefix(c.rest).map_err(|error| match error {
+                crate::fluids::Error::Length => Error::Length,
+                crate::fluids::Error::Field => Error::Field,
+                crate::fluids::Error::Unsupported => Error::Unsupported,
+            })?;
+        c.bytes(c.remaining() - tail.len())?;
     }
     c.f32()?;
     if c.boolean()? {

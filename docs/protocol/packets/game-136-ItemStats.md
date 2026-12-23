@@ -19,7 +19,7 @@ Reference: `PacketTypes.PacketType.ItemStats` and `ItemStatsPacket`. Observed si
 
 Update mutable item statistics. Container identity and item ID precede i32 condition and uses, f32 remaining fraction and conditional fluid and food state. The client applies the changes to the resolved item.
 
-**UNVERIFIED** — Per-type food and fluid layouts.
+**UNVERIFIED** — Food and fluid blocks in live traffic.
 
 ## Source-derived layout
 
@@ -29,8 +29,9 @@ server also implements forwarding. The client direction is UNVERIFIED in traffic
 Fields after the three-byte envelope are big-endian.
 
 [Container reference](game-127-ReplaceInventoryItemInContainer.md), i32 instance ID, i32
-condition, i32 uses, f32 remaining fraction, bool fluid (false in this subset), f32 heat and
-bool food. If food is set, read an i32 mask with fields in increasing bit order.
+condition, i32 uses, f32 remaining fraction, bool fluid, optional
+[fluid component](#fluid-component), f32 heat and bool food. If food is set,
+read an i32 mask with fields in increasing bit order.
 
 * Bits 0–3 flag frozen, tainted, cooked and burnt. Bits 4–7 add f32 cooking time, minutes to
   cook, minutes to burn and hunger change. Bit 8 adds four f32 values for calories, protein, fat
@@ -43,10 +44,54 @@ bool food. If food is set, read an i32 mask with fields in increasing bit order.
 * UTF name and f32 actual weight finish the food block.
 
 The final bool wet selects an optional f32 wet cooldown. Heat, weight and cooldown use
-game-internal scales. Fluid payloads remain unsupported.
+game-internal scales.
 
 UTF uses a u16 byte count and UTF-8 data.
 
 Build 42.23.0 sources include `PacketTypes.PacketType.ItemStats`, `ItemStatsPacket`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
 Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+
+## Fluid component
+
+`ItemStatsPacket.write` and `parse` place the component directly after a
+true fluid flag. The next float is heat. There is no intervening length
+or version field. The reader supplies save version 253. The stock receiver
+sets capacity and copies the fluid contents onto the resolved item's
+existing component. Ruzoid checks framing only. These values do not
+authorize a change in inventory, water supply or fuel.
+
+`Component.save` and `load` have no base fields here. The following layout
+comes from `FluidContainer.save` and `load`, `FluidInstance.save` and
+`load`, `FluidType`, `FluidUtil` and `Color.saveCompactNoAlpha`. A big-endian
+u16 mask controls fields in this order.
+
+| Mask | Stored value and interpretation |
+| --- | --- |
+| `0x001` | f32 capacity in litres when different from the default 1.0 |
+| `0x002` | Contents follow. Without this bit the container is empty. |
+| `0x004` | Exactly one portion, omitting the count. Otherwise nonempty contents start with an i8 portion count. |
+| `0x008`, `0x010` | Optional whitelist and blacklist. Outside this codec. |
+| `0x020`, `0x040` | Input locked and player allowed to empty. No payload bytes. |
+| `0x080` | Custom container name. Outside this codec. |
+| `0x100` | Hidden amount. No payload bytes. |
+| `0x200` | Positive f32 rain catcher setting in game units. |
+
+Each portion starts with u8 flags. This subset accepts `01` for a built-in
+fluid and `05` for a built-in fluid with a packed colour override. An i8
+type follows, with Water 1, Petrol 2 and TaintedWater 4. The optional
+three bytes preserve packed red, green and blue in order. A big-endian f32
+amount in litres ends each portion. Preserve the order of the portions.
+
+The [component codec](../../../crates/protocol/src/fluids.rs) requires
+finite quantities, at least 0.05 L capacity, distinct supported types and
+positive portions whose total fits the capacity. This restricts mixtures
+to three portions even though the game supports up to eight distinct
+fluids. These are local validation limits. The reference codec exposes
+one validated byte slice for the entire component, separate from the
+presence flag and heat.
+
+**UNVERIFIED** — No local capture establishes a fluid-bearing 136 or 149.
+The [synthetic component and envelope checks](../../../crates/protocol/tests/fluids.rs)
+do not count as fixture coverage. See [fluid ownership](../../FLUIDS.md)
+for the remaining gameplay requirements.

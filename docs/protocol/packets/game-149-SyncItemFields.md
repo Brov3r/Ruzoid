@@ -57,4 +57,21 @@ are separate messages with their own validation requirements.
 **UNVERIFIED** — sharpness, custom names, fluids, maps, patch records
 and other mod-data layouts.
 
+## Source-derived fluid variant
+
+For either sender, `SyncItemFieldsPacket.write` and `parse` put a boolean
+immediately after the two attachment strings. A true value inserts the
+version-253 [fluid component](game-136-ItemStats.md#fluid-component)
+before any definition-dependent sharpness and the mod-data flag. The
+stock reader resolves the item and requires a matching fluid component
+to consume the block. The independent tainted-water flag near the start
+of the message does not select this layout.
+
+Ruzoid validates the component within the existing non-sharpenable
+inventory variant and retains the original item fields. Mod data can be
+absent on this variant. The codec grants no ownership or authority
+to replace a balance. **UNVERIFIED** on the wire. The [synthetic
+tests](../../../crates/protocol/tests/fluids.rs) are excluded from captured
+coverage. All three original fixtures keep their false fluid flag.
+
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

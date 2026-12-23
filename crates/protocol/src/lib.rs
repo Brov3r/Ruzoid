@@ -31,6 +31,7 @@ pub mod cooperative;
 pub mod create;
 pub mod environment;
 pub mod equipment;
+pub mod fluids;
 pub mod loading;
 pub mod login;
 pub mod movement;

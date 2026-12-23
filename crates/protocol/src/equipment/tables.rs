@@ -174,7 +174,8 @@ fn surface(r: &mut Reader<'_>) -> Result<(), Error> {
 /// Reads a non-sharpenable inventory item's field block from `r` for `source`.
 ///
 /// The item definition determines whether a sharpness value exists. The
-/// supported form omits it and has no fluids or custom item name.
+/// supported form omits it and has no custom item name. Fluid-bearing
+/// records use the source-derived version-253 component subset.
 ///
 /// # Errors
 ///
@@ -205,8 +206,21 @@ pub(super) fn fields<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a
     r.int()?;
     r.text()?;
     r.text()?;
-    check(!flag(r)? && flag(r)?)?;
-    ordinary(r, 0)?;
+    let fluid = flag(r)?;
+    if fluid {
+        let (_, tail) =
+            crate::fluids::FluidContainer::prefix(r.0).map_err(|error| match error {
+                crate::fluids::Error::Length => Error::Length,
+                crate::fluids::Error::Field => Error::Field,
+                crate::fluids::Error::Unsupported => Error::Unsupported,
+            })?;
+        r.0 = tail;
+    }
+    if flag(r)? {
+        ordinary(r, 0)?;
+    } else {
+        check(fluid)?;
+    }
     flag(r)?;
     surface(r)?;
     Ok(Packet::ItemFields {
