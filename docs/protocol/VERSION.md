@@ -90,8 +90,12 @@ import `mod reference_support;` in the separate synthetic test. Call
 passes. Test a nested strike through ID 152 before recording the nested ID.
 Reference tests never call `coverage::record`. A passing captured test
 takes precedence over a reference marker. For RakNet, update `raknet_used`
-in [the catalog](coverage.toml) when a transport path changes. Native
-messages with unknown wire layouts stay gray. Two historical RakNet
+in [the catalog](coverage.toml) when a transport path changes. The
+[native tests](../../crates/protocol/tests/reference_remote.rs) write separate
+`native-<decimal ID>` markers after checking local notification prefixes.
+Their blue outlines indicate offline binding tests only. They contribute
+nothing to transport totals. A verified wire test takes precedence if both
+markers are present. Two historical RakNet
 cases use [stock client experiments](packets/README.md#message-coverage).
 
 The [reference codec](../../crates/protocol/src/reference.rs) decodes

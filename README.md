@@ -38,9 +38,9 @@ The two-player item exchange still needs a stock client check on Ruzoid.
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 covered, 3 unverified"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 53 tested and used, 50 tested but unused."></p>
+<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 56 tested and used, 47 tested but unused."></p>
 
-<sub>One square per ID. **53/306 (17.3%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) is counted separately with 21/24 tested.</sub>
+<sub>One square per ID. **56/306 (18.3%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features

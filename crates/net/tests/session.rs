@@ -109,6 +109,35 @@ fn connected() -> Session {
     session
 }
 
+/// A native peer notice cannot enter either direction of a connected transport.
+///
+/// # Panics
+///
+/// Fails if a local notice can be sent, a forged control reaches the game,
+/// or the invalid control fails to close its sender's session.
+#[test]
+fn native_notices_are_not_peer_controls() {
+    use protocol::raknet::WireError;
+    for kind in [0x1f, 0x20, 0x21] {
+        let mut session = connected();
+        let prefix = [kind, 1];
+        let pending = session.pending_count();
+        assert!(matches!(
+            session.send_with(&prefix, net::Mode::Reliable, None),
+            Err(SessionError::Unexpected)
+        ));
+        assert_eq!(session.pending_count(), pending);
+        assert_eq!(session.phase(), Phase::Connected);
+        let input = packet(2, vec![reliable(2, &[0x86, 0, 187]), reliable(3, &prefix)]);
+        assert!(matches!(
+            session.receive(&input, NOW),
+            Err(SessionError::Wire(WireError::UnexpectedId))
+        ));
+        assert_eq!(session.phase(), Phase::Closed);
+        assert_eq!(session.pending_count(), 0);
+    }
+}
+
 /// Reproduces A8's batching with a synthetic game envelope and checks duplicate ACKs.
 ///
 /// # Panics

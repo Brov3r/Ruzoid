@@ -25,11 +25,11 @@ def collect():
             ["cargo", "test", "--locked", "-p", "protocol", "--tests"],
             cwd=ROOT, env=dict(os.environ, RUZOID_PACKET_COVERAGE=output), check=True,
         )
-        ids = {"game": set(), "raknet": set(), "reference": set()}
+        ids = {"game": set(), "raknet": set(), "reference": set(), "native": set()}
         for marker in Path(output).iterdir():
             kind, number = marker.name.split("-")
             ids[kind].add(int(number))
-        return ids["game"], ids["raknet"], ids["reference"]
+        return ids["game"], ids["raknet"], ids["reference"], ids["native"]
 
 
 def cells(entries, columns, left, style):
@@ -87,13 +87,13 @@ def server_ids(registry, total):
     return {i for i, used in rows.items() if used}
 
 
-def render(readme, catalog, game, raknet, reference=frozenset(), used=frozenset()):
+def render(readme, catalog, game, raknet, reference=frozenset(), used=frozenset(), native=frozenset()):
     """Render the two grids and replace only the marked README section."""
     version = catalog["version"]
     total = catalog["game_count"]
     if not game or not raknet:
         raise ValueError("Missing game or RakNet test results")
-    if not (game | reference | used) <= set(range(total)) or not raknet <= set(range(256)):
+    if not (game | reference | used) <= set(range(total)) or not (raknet | native) <= set(range(256)):
         raise ValueError("Packet ID outside the target build")
     if readme.count(START) != 1 or readme.count(END) != 1 or readme.index(END) < readme.index(START):
         raise ValueError("Expected one ordered pair of README coverage markers")
@@ -142,8 +142,12 @@ def render(readme, catalog, game, raknet, reference=frozenset(), used=frozenset(
     pending = {int(k, 16): v for k, v in catalog["unverified"].items()}
     if names.keys() & pending.keys():
         raise ValueError("Conflicting RakNet ID categories")
+    # A transport fixture supersedes local binding evidence without double counting.
+    native_only = native - raknet
+    if not native_only <= pending.keys():
+        raise ValueError("Unknown native notification prefix")
     missing = names.keys() - raknet
-    unknown = pending.keys() - raknet
+    unknown = pending.keys() - raknet - native_only
     names.update(pending)
     columns = max(4, (len(names.keys() | raknet) + 5) // 6)
     rak_width = columns * 16 + 50
@@ -151,29 +155,36 @@ def render(readme, catalog, game, raknet, reference=frozenset(), used=frozenset(
     offset = 0
     rak_used = {int(k, 16) for k in catalog.get("raknet_used", [])}
     for style, ids in ((ACTIVE, raknet & rak_used), (TESTED, raknet - rak_used),
-                       (UNIMPLEMENTED, missing | unknown)):
+                       (SOURCE, native_only), (UNIMPLEMENTED, missing | unknown)):
         if ids:
             entries = [(i, f"{n:02x} {names.get(n, 'RakNet message')}") for i, n in enumerate(sorted(ids), offset)]
             groups.append(cells(entries, columns, 16, style))
             offset += len(ids)
+    center = 16 + columns * 8
     rak_summary = f"{len(raknet)} covered, {len(unknown)} unverified"
+    rak_note = f"{len(raknet)} transport-tested {'ID' if len(raknet) == 1 else 'IDs'}"
+    if native_only:
+        unit = "prefix" if len(native_only) == 1 else "prefixes"
+        rak_summary = f"{rak_note}, {len(native_only)} native-only {unit}"
+        rak_note = f"{rak_summary}. Blue outlines in the RakNet grid indicate offline prefix tests only"
+        if unknown:
+            rak_summary += f", {len(unknown)} unverified"
     if missing:
         rak_summary += f", {len(missing)} uncovered"
     rak_svg = chart(
         f"RakNet message coverage for Project Zomboid Build {version}",
         rak_summary + ".",
         rak_width,
-        f'    <text x="{16 + columns * 8}" y="-12" text-anchor="middle">RakNet</text>\n'
-        f'    <text x="{16 + columns * 8}" y="122" text-anchor="middle" class="count">{len(raknet)}/{len(names.keys() | raknet)}</text>\n'
+        f'    <text x="{center}" y="-12" text-anchor="middle">RakNet</text>\n'
+        f'    <text x="{center}" y="122" text-anchor="middle" class="count">{len(raknet)} tested</text>\n'
         + "\n".join(groups),
     )
 
     left = round(100 * rak_width / (width + rak_width), 3)
-    rak_total = len(names.keys() | raknet)
     section = f'''{START}
 <p><img width="{left:g}%" src="./assets/raknet_coverage.svg" alt="RakNet — {rak_summary}"><img width="{100-left:g}%" src="./assets/packet_coverage.svg" alt="Game packets — {summary}. {len(active)} tested and used, {len(tested)} tested but unused."></p>
 
-<sub>One square per ID. **{len(active)}/{total} ({len(active) / total:.1%})** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) is counted separately with {len(raknet)}/{rak_total} tested.</sub>
+<sub>One square per ID. **{len(active)}/{total} ({len(active) / total:.1%})** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · {rak_note}.</sub>
 {END}'''
     return {
         "assets/packet_coverage.svg": game_svg,
@@ -190,10 +201,10 @@ def main():
     version = re.search(r"\*\*Build (\d+\.\d+\.\d+)\*\*", target)
     if not version or version[1] != catalog["version"]:
         raise ValueError("Review the packet catalog for the target game version")
-    game, raknet, reference = collect()
+    game, raknet, reference, native = collect()
     registry = (ROOT / "docs/protocol/REGISTRY.md").read_text(encoding="utf-8")
     used = server_ids(registry, catalog["game_count"])
-    files = render((ROOT / "README.md").read_text(encoding="utf-8"), catalog, game, raknet, reference, used)
+    files = render((ROOT / "README.md").read_text(encoding="utf-8"), catalog, game, raknet, reference, used, native)
     for name, content in files.items():
         path = ROOT / name
         if not path.exists() or path.read_text(encoding="utf-8") != content:

@@ -4,6 +4,7 @@ import runpy
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 script = runpy.run_path(str(Path(__file__).parents[1] / "packet_coverage.py"))
 render = script["render"]
@@ -100,6 +101,71 @@ class CoverageTests(unittest.TestCase):
             (script["GRAY"], script["GREEN"]): ["03 RakNet message"],
             (script["GRAY"], None): ["02 Pending"],
         })
+
+    def test_native_collection(self):
+        """Native markers never enter RakNet, reference or captured game sets."""
+        def mark_tests(command, *, cwd, env, check):
+            """Produce distinct marker directories without executing Cargo."""
+            self.assertEqual(command[:2], ["cargo", "test"])
+            self.assertEqual(cwd, script["ROOT"])
+            self.assertTrue(check)
+            root = Path(env["RUZOID_PACKET_COVERAGE"])
+            for name in ("game-31", "raknet-1", "reference-32", "native-31", "native-32", "native-33"):
+                (root / name).mkdir()
+
+        with patch("subprocess.run", side_effect=mark_tests):
+            self.assertEqual(script["collect"](), ({31}, {1}, {32}, {31, 32, 33}))
+
+    def test_native_prefixes(self):
+        """Only passing native tests earn blue outlines, irrespective of server use."""
+        catalog = dict(CATALOG, raknet_used=["01", "02"], unverified={"02": "Pending", "03": "Other"})
+        output = render(README, catalog, {1}, {1}, native={2, 3})
+        report = output["README.md"]
+        self.assertIn("1 transport-tested ID, 2 native-only prefixes", report)
+        self.assertIn("offline prefix tests only", report)
+        svg = ET.fromstring(output["assets/raknet_coverage.svg"])
+        self.assertEqual(by_style(svg), {
+            (script["GREEN"], None): ["01 Known"],
+            (script["GRAY"], script["BLUE"]): ["02 Pending", "03 Other"],
+        })
+        self.assertNotIn("1/3", output["assets/raknet_coverage.svg"])
+        empty = render(report, catalog, {1}, {1})
+        self.assertNotIn("native-only", empty["README.md"])
+        self.assertNotIn("offline prefix", empty["README.md"])
+        svg = ET.fromstring(empty["assets/raknet_coverage.svg"])
+        self.assertEqual(by_style(svg)[script["GRAY"], None], ["02 Pending", "03 Other"])
+        self.assertEqual(empty["assets/packet_coverage.svg"], output["assets/packet_coverage.svg"])
+
+    def test_caption_clearance(self):
+        """Align the single transport count with the game legend below six rows."""
+        output = render(README, CATALOG, {1}, set(range(3, 24)), native={2})
+        svg = ET.fromstring(output["assets/raknet_coverage.svg"])
+        game = ET.fromstring(output["assets/packet_coverage.svg"])
+        self.assertEqual(svg.get("height"), game.get("height"))
+        bottom = max(int(node.get("y")) + 16 for node in svg.findall("{*}g/{*}use"))
+        captions = svg.findall("{*}text[@class='count']")
+        self.assertEqual([node.text for node in captions], ["21 tested"])
+        baseline = int(captions[0].get("y"))
+        self.assertEqual(baseline, int(game.findall("{*}text[@class='count']")[-1].get("y")))
+        _, top, _, height = map(int, svg.get("viewBox").split())
+        self.assertGreaterEqual(baseline - 16 - bottom, 8)
+        self.assertGreaterEqual(top + height - baseline, 8)
+
+    def test_native_overlap(self):
+        """A transport result supersedes a matching prefix without counting it twice."""
+        catalog = dict(CATALOG, raknet_used=["01"], unverified={"02": "Promoted", "03": "Other"})
+        output = render(README, catalog, {1}, {1, 2}, native={2, 3})
+        self.assertEqual(output, render(README, catalog, {1}, {1, 2}, native={3}))
+        self.assertIn("2 transport-tested IDs, 1 native-only prefix", output["README.md"])
+        svg = ET.fromstring(output["assets/raknet_coverage.svg"])
+        self.assertEqual(by_style(svg), {
+            (script["GREEN"], None): ["01 Known"],
+            (script["GRAY"], script["GREEN"]): ["02 Promoted"],
+            (script["GRAY"], script["BLUE"]): ["03 Other"],
+        })
+        for invalid in [{-1}, {256}, {4}]:
+            with self.assertRaises(ValueError):
+                render(README, catalog, {1}, {1}, native=invalid)
 
     def test_invalid_inputs(self):
         """Reject missing results, bad IDs and unsafe README boundaries."""

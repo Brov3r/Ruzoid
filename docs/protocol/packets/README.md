@@ -470,10 +470,24 @@ experiment](#multi-peer-transport-and-voice) adds `2e`. All 21 have codecs.
 **UNVERIFIED** — The Build 42.23.0 Java binding in `RakNetPeerInterface`
 also names `1f 20 21` for remote disconnection, remote connection loss and
 a new remote connection. The [binding prefix](raknet-1f-RemoteDisconnection.md)
-is readable in an offline diagnostic buffer. No wire layout for those three is established
-by these runs. The chart marks them in gray and excludes the observed
+can be read and written in an offline diagnostic buffer without interpreting
+its suffix. Only [remote loss](raknet-20-RemoteConnectionLost.md) queues a
+client failure. Neither disconnection nor [remote arrival](raknet-21-RemoteNewIncomingConnection.md)
+changes the binding's connection table. No wire layout for those three is established
+by these runs. The chart gives their offline prefix tests a blue outline
+and excludes the observed
 local event `16`. The binding does not enumerate every native message,
 so the total number of RakNet packet types remains unknown.
+
+The [session tests](../../../crates/net/tests/session.rs) verify that a
+diagnostic prefix cannot be sent as a control or injected alongside a
+game message. To establish a network layout, correlate a native log entry
+with complete reassembled records from the same reference session. Keep
+the sender, ordering mode and boundaries separate from the local peer index.
+The [accepted connection](raknet-10-ConnectionAccepted.md) illustrates
+the distinction. The IPv4 family byte on the wire is 4 even for connection
+index 0. A single-byte disconnect on the network also has no space for
+the peer index consumed by Java.
 
 The `11` and `17` fixtures are synthetic inputs accepted by the stock client.
 Their emission by the official server remains **UNVERIFIED**. The coverage

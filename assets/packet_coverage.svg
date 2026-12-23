@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 836 164" width="836" height="164" role="img" aria-labelledby="title description">
     <title id="title">Vanilla packet coverage for Project Zomboid Build 42.23.0</title>
-    <desc id="description">103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 53 tested and used, 50 tested but unused.</desc>
+    <desc id="description">103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 56 tested and used, 47 tested but unused.</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
         <rect id="outlined" x="3" y="3" width="10" height="10" rx="1"/>
@@ -224,7 +224,6 @@
     <g fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2">
         <use href="#outlined" x="148" y="0"><title>ConnectCoop</title></use>
         <use href="#outlined" x="164" y="0"><title>ConnectedCoop</title></use>
-        <use href="#outlined" x="276" y="0"><title>HumanVisual</title></use>
         <use href="#outlined" x="356" y="0"><title>HaloText</title></use>
         <use href="#outlined" x="388" y="0"><title>ChangeSafety</title></use>
         <use href="#outlined" x="404" y="0"><title>BodyDamageUpdate</title></use>
@@ -242,7 +241,6 @@
         <use href="#outlined" x="708" y="16"><title>AddBlood</title></use>
         <use href="#outlined" x="132" y="32"><title>MessageForAdmin</title></use>
         <use href="#outlined" x="148" y="32"><title>MetaData</title></use>
-        <use href="#outlined" x="196" y="32"><title>ReceiveCommand</title></use>
         <use href="#outlined" x="276" y="32"><title>WorldMapPlayerPosition</title></use>
         <use href="#outlined" x="532" y="32"><title>RequestItemsForContainer</title></use>
         <use href="#outlined" x="580" y="32"><title>AddBrokenGlass</title></use>
@@ -254,7 +252,6 @@
         <use href="#outlined" x="308" y="48"><title>PlayerEffects</title></use>
         <use href="#outlined" x="324" y="48"><title>PlayerXp</title></use>
         <use href="#outlined" x="452" y="48"><title>WorldSoundPacket</title></use>
-        <use href="#outlined" x="500" y="48"><title>PlayWorldSound</title></use>
         <use href="#outlined" x="692" y="48"><title>SyncNonPvpZone</title></use>
         <use href="#outlined" x="788" y="48"><title>BloodSplatter</title></use>
         <use href="#outlined" x="36" y="64"><title>UpdateItemSprite</title></use>
@@ -283,6 +280,7 @@
         <use href="#cell" x="132" y="0"><title>ConnectedPlayer</title></use>
         <use href="#cell" x="228" y="0"><title>PlayerUpdateReliable</title></use>
         <use href="#cell" x="260" y="0"><title>PlayerDataRequest</title></use>
+        <use href="#cell" x="276" y="0"><title>HumanVisual</title></use>
         <use href="#cell" x="292" y="0"><title>SyncClothing</title></use>
         <use href="#cell" x="308" y="0"><title>SyncVisuals</title></use>
         <use href="#cell" x="324" y="0"><title>Equip</title></use>
@@ -296,6 +294,7 @@
         <use href="#cell" x="20" y="32"><title>AccessDenied</title></use>
         <use href="#cell" x="68" y="32"><title>PlayerTimeout</title></use>
         <use href="#cell" x="84" y="32"><title>SyncClock</title></use>
+        <use href="#cell" x="196" y="32"><title>ReceiveCommand</title></use>
         <use href="#cell" x="260" y="32"><title>SpawnRegion</title></use>
         <use href="#cell" x="308" y="32"><title>ItemTransaction</title></use>
         <use href="#cell" x="324" y="32"><title>GeneralAction</title></use>
@@ -305,6 +304,7 @@
         <use href="#cell" x="452" y="32"><title>AddItemToMap</title></use>
         <use href="#cell" x="500" y="32"><title>RemoveItemFromSquare</title></use>
         <use href="#cell" x="404" y="48"><title>PlaySound</title></use>
+        <use href="#cell" x="500" y="48"><title>PlayWorldSound</title></use>
         <use href="#cell" x="516" y="48"><title>StopSound</title></use>
         <use href="#cell" x="564" y="48"><title>ScoreboardUpdate</title></use>
         <use href="#cell" x="628" y="48"><title>ClimateManagerPacket</title></use>
@@ -333,7 +333,7 @@
     <use href="#outlined" x="244" y="108" fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2"/>
     <text class="count" x="266" y="122">Source only · 203</text>
     <use href="#outlined" x="432" y="108" fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2"/>
-    <text class="count" x="454" y="122">Tested, unused · 50</text>
+    <text class="count" x="454" y="122">Tested, unused · 47</text>
     <use href="#cell" x="636" y="108" fill="#26a641"/>
-    <text class="count" x="658" y="122">Tested and used · 53</text>
+    <text class="count" x="658" y="122">Tested and used · 56</text>
 </svg>
