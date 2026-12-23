@@ -48,6 +48,14 @@ T946 restore five layers (1157 bytes) after wearing a garment. Each
 follows ID 17 and precedes [Done](game-122-NetTimedAction.md).
 The client rejects a count different from its current list.
 
+W826 and W919 complete split Ruzoid messages with nine layers in 2065
+bytes. Client log frames 3686 and 4154 report eight current layers.
+The preceding [clothing lists](game-017-SyncClothing.md) W824 and W917
+contained incompatible items. W732 and W862 carry seven garments and
+one schoolbag in 1835 bytes. Ruzoid resolves exclusions before producing
+either list, so the count and the ordered condition records both describe
+the surviving layers. These Ruzoid outputs do not establish wire coverage.
+
 In T2372 a sixth item is a schoolbag. T2374 has 1375 bytes. The last
 layer retains the region data and empty patch count but has a false
 clothing flag and omits the final 12 bytes for levels and condition.

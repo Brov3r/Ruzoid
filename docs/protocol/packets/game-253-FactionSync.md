@@ -31,3 +31,8 @@ The two recipients receive the same membership state. The snapshot does
 not carry invitation history. Larger member lists are **UNVERIFIED**.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
+
+Ruzoid sends this owner-only group state to each admitted client after
+the creation transaction and on later joins. The owner separately receives
+the private channel membership and activation observed in N35975. Live
+reconnection ordering on Ruzoid remains **UNVERIFIED**.

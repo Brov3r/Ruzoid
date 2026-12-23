@@ -88,6 +88,65 @@ fn inventory_notifications() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Checks saved crate names, weights, keys and identity through a character reload.
+///
+/// # Errors
+///
+/// Propagates valid inventory or record failures.
+///
+/// # Panics
+///
+/// Fails on mismatched metadata, a substituted weight or a lost inventory owner.
+#[test]
+fn crate_records() -> Result<(), Error> {
+    let (mut owner, defs) = player()?;
+    let id = ItemId(707);
+    for (sprite, name, weight, key) in [
+        (54307, "Small Crate", 2.0_f32, "location_shop_greenes_01_35"),
+        (95260, "Small Chest", 3.0, "furniture_storage_02_28"),
+        (5136, "Crate", 7.5, "carpentry_01_16"),
+        (5139, "Crate", 7.5, "carpentry_01_19"),
+        (
+            193536,
+            "Military Crate",
+            7.5,
+            "location_military_generic_01_0",
+        ),
+        (
+            193537,
+            "Military Crate",
+            7.5,
+            "location_military_generic_01_1",
+        ),
+        (
+            193544,
+            "Military Crate",
+            7.5,
+            "location_military_generic_01_8",
+        ),
+        (
+            193545,
+            "Military Crate",
+            7.5,
+            "location_military_generic_01_9",
+        ),
+    ] {
+        let item = Clothing::carton(id, sprite, &defs)?;
+        let record = item.record();
+        let offset = 14 + name.len();
+        assert_eq!(&record[14..offset], name.as_bytes());
+        assert_eq!(&record[offset..offset + 4], &weight.to_be_bytes());
+        assert_eq!(&record[offset + 10..record.len() - 1], key.as_bytes());
+        let mut tampered = record.to_vec();
+        tampered[offset] ^= 1;
+        assert!(Clothing::from_record(&tampered, &defs).is_err());
+        owner.insert(item)?;
+        owner = Inventory::from_character(&owner.to_character()?, &defs)?;
+        assert_eq!(owner.take(id)?.carton_sprite(), Some(sprite));
+    }
+    Ok(())
+}
+
 /// Requires canonical sprite keys, intact fields and an unambiguous script ID.
 ///
 /// # Errors

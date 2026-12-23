@@ -5,7 +5,7 @@ use protocol::{
     character::{Benefits, Clothing, Definitions, Inventory, initial},
     connected::{BareHandsId, OnlineId, RemotePlayer},
     create::CreatePlayer,
-    equipment::{Actor, ItemId, Packet, Source, Unequip},
+    equipment::{ActionId, Actor, ItemId, Packet, Source, Unequip, Wear},
     login::Error,
 };
 
@@ -52,6 +52,80 @@ fn starter() -> Result<(Vec<u8>, Definitions), Error> {
         &include_bytes!("fixtures/created-stats.bin")[..5]
     );
     Ok((save, defs))
+}
+
+/// Replays W814 and W907 against an eight-layer outfit including a schoolbag.
+///
+/// # Errors
+///
+/// Propagates fixture, inventory, projection and save errors.
+///
+/// # Panics
+///
+/// Fails if a displaced garment is lost, still worn or projected as a ninth layer.
+#[test]
+fn exclusive_wear() -> Result<(), Box<dyn std::error::Error>> {
+    let (save, mut definitions) = starter()?;
+    let mut inventory = Inventory::from_character(&save, &definitions)?;
+    inventory.take(ItemId(704))?;
+    for (id, kind, slot) in [
+        (705, "Skirt_Long", "base:longskirt"),
+        (706, "Shorts_LongDenim", "base:shortpants"),
+        (707, "Hat_BucketHat", "base:hat"),
+        (708, "Vest_DefaultTEXTURE_TINT", "base:tanktop"),
+        (709, "Bag_Schoolbag", "base:back"),
+    ] {
+        let asset = if id == 709 { "Bag_SchoolBag" } else { kind };
+        definitions
+            .clothing
+            .insert(kind.into(), (i16::try_from(id)?, asset.into(), slot.into()));
+        inventory.insert(Clothing::loot(ItemId(id), kind, &definitions)?)?;
+        if id != 705 {
+            inventory.set_worn(ItemId(id), true)?;
+        }
+    }
+    let actor = OnlineId(0);
+    for (request, action, wear, remove) in [
+        (
+            include_bytes!("fixtures/equipment/wear-w814.bin"),
+            2,
+            705,
+            706,
+        ),
+        (
+            include_bytes!("fixtures/equipment/wear-w907.bin"),
+            3,
+            706,
+            705,
+        ),
+    ] {
+        let command = Wear::decode(request, actor)?;
+        assert_eq!(command.action, ActionId(action));
+        assert_eq!(command.item, ItemId(wear));
+        assert!(inventory.worn(ItemId(remove)));
+        assert!(inventory.can_wear(command.item));
+        let mut staged = inventory.clone();
+        assert!(staged.set_worn(command.item, true)?);
+        assert!(inventory.worn(ItemId(remove)));
+        inventory = Inventory::from_character(&staged.to_character()?, &definitions)?;
+        assert_eq!(inventory.items().len(), 9);
+        assert!(inventory.worn(command.item));
+        assert!(inventory.get(ItemId(remove)).is_some());
+        assert!(!inventory.worn(ItemId(remove)));
+        let clothing = inventory.sync_clothing(actor)?;
+        let Packet::Clothing { items, .. } = Packet::decode(&clothing, Source::Server)? else {
+            panic!("expected clothing");
+        };
+        assert_eq!(items.len(), 8);
+        assert_eq!(items[6].id, command.item);
+        assert_eq!(items[7].id, ItemId(709));
+        let visuals = inventory.sync_visuals(actor)?;
+        assert_eq!(visuals[5], 8);
+        assert_eq!(visuals.len(), 7 + 7 * 230 + 218);
+        assert!(inventory.matches_worn_report(&visuals)?);
+        coverage::record(request);
+    }
+    Ok(())
 }
 
 /// Returns the full observer introduction for `inventory`.

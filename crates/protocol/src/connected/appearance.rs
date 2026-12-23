@@ -2,7 +2,7 @@
 
 use super::{Appearance, OnlineId};
 use crate::{
-    character::{Body, Definitions, MAX_SAVE, household_weight, verified_xp},
+    character::{Body, Definitions, MAX_SAVE, exclusive, household_weight, verified_xp},
     create::{Descriptor, Reader},
     equipment::{self, Actor, Garment, Hand, Hands, Item, ItemId, Packet},
     login::{Error, take},
@@ -407,8 +407,41 @@ impl Inventory {
     /// # Errors
     ///
     /// Rejects saves over 32 KiB, unsupported player data, duplicate identities,
-    /// invalid dictionary or equipment references, malformed fields and trailing data.
+    /// invalid dictionary or equipment references, incompatible layers, malformed
+    /// fields and trailing data. Use [Self::restore_character] for older saves.
     pub fn from_character(character: &[u8], definitions: &Definitions) -> Result<Self, Error> {
+        let (inventory, displaced) = Self::restore_character(character, definitions)?;
+        if displaced != 0 {
+            return Err(Error::Field);
+        }
+        Ok(inventory)
+    }
+
+    /// Recovers a saved `character` against trusted `definitions` in worn-table order.
+    ///
+    /// Returns the inventory and the number of conflicting references removed.
+    /// Older Ruzoid versions could equip mutually exclusive locations together.
+    /// The last conflicting layer wins and all item records remain owned.
+    /// Persist the corrected save before allowing conditional inventory writes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the same malformed data as [Self::from_character] except for
+    /// conflicting references to distinct, otherwise valid locations.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Definitions, Inventory}, login::Error};
+    /// fn repair(save: &[u8], defs: &Definitions) -> Result<Option<Vec<u8>>, Error> {
+    ///     let (inventory, count) = Inventory::restore_character(save, defs)?;
+    ///     (count != 0).then(|| inventory.to_character()).transpose()
+    /// }
+    /// ```
+    pub fn restore_character(
+        character: &[u8],
+        definitions: &Definitions,
+    ) -> Result<(Self, usize), Error> {
         if character.len() > MAX_SAVE {
             return Err(Error::Length);
         }
@@ -454,19 +487,26 @@ impl Inventory {
                 *hand = Some(item.id());
             }
         }
+        let mut displaced = 0;
         for index in body.worn.drain(..) {
-            items.get_mut(index).ok_or(Error::Index)?.equipped = true;
+            let (earlier, rest) = items.split_at_mut_checked(index).ok_or(Error::Index)?;
+            let layer = rest.first_mut().ok_or(Error::Index)?;
+            displaced += Self::displace(earlier, &layer.record.location);
+            layer.equipped = true;
         }
-        Ok(Self {
-            original: Arc::new(Original {
-                prefix,
-                visuals,
-                human_start,
-                body,
-            }),
-            items,
-            hands,
-        })
+        Ok((
+            Self {
+                original: Arc::new(Original {
+                    prefix,
+                    visuals,
+                    human_start,
+                    body,
+                }),
+                items,
+                hands,
+            },
+            displaced,
+        ))
     }
 
     /// Borrows root items in inventory order, excluding bag contents. See [`Inventory`].
@@ -582,7 +622,7 @@ impl Inventory {
             + self.worn_items().map(Clothing::worn_size).sum::<usize>()
     }
 
-    /// Returns whether `id` can become a new worn layer without displacing another.
+    /// Returns whether `id` can be worn, displacing incompatible locations if needed.
     ///
     /// An absent, nonwearable, held or worn item, an occupied slot or a save that
     /// would exceed the size bound returns false. Use this before policy
@@ -607,15 +647,33 @@ impl Inventory {
         {
             return Err(Error::Field);
         }
-        if self.size() + item.worn_size() > MAX_SAVE {
+        let released = self
+            .worn_items()
+            .filter(|other| exclusive(&other.record.location, &item.record.location))
+            .map(Clothing::worn_size)
+            .sum::<usize>();
+        if self.size() - released + item.worn_size() > MAX_SAVE {
             return Err(Error::Length);
         }
         Ok(())
     }
 
+    /// Unmarks worn `items` incompatible with `location` and returns their count.
+    fn displace(items: &mut [Clothing], location: &str) -> usize {
+        let mut count = 0;
+        for other in items {
+            if other.equipped && exclusive(&other.record.location, location) {
+                other.equipped = false;
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Sets the worn state of `id` to `worn` and reports whether it changed.
     ///
-    /// Removing a layer leaves its inventory identity intact. See [`Inventory`].
+    /// Wearing removes incompatible layers in other slots. All affected
+    /// garments keep their inventory identities. See [`Inventory`].
     ///
     /// # Errors
     ///
@@ -628,6 +686,8 @@ impl Inventory {
         }
         if worn {
             self.check_wear(item)?;
+            let record = Arc::clone(&item.record);
+            Self::displace(&mut self.items, &record.location);
         }
         self.items
             .iter_mut()

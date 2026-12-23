@@ -51,4 +51,9 @@ S1894 supplies the UTF value `ChewNails` for `ext` and an empty-valued
 `EventEmote` and enter stage. The substate exits with the name still
 set at S2829. S2830 clears the name and exits the outer state. The key
 types agree with `PlayerExtState` and `PlayerEmoteState`. Other emote
-names remain **UNVERIFIED**.
+names other than the wave below remain **UNVERIFIED**.
+
+The stock client sent `wavehi` in V2040 (outer enter), V2041 (nested
+enter) and V2050 (nested exit), followed by an empty name in V2051.
+Only that literal is added to the existing gesture policy. The name
+does not grant movement, action or inventory authority.

@@ -231,3 +231,38 @@ fn stationary_disclosure() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+/// Checks both stationary queries sent before the following movement update in V.
+///
+/// # Errors
+///
+/// Propagates an unexpected packet decoding failure.
+///
+/// # Panics
+///
+/// Fails on a wrong address, slot or accepted malformed envelope.
+#[test]
+fn yard_requests() -> Result<(), Box<dyn std::error::Error>> {
+    for (body, y) in [
+        (include_bytes!("fixtures/equipment/station-v202.bin"), 2908),
+        (include_bytes!("fixtures/equipment/station-v946.bin"), 2907),
+    ] {
+        assert_eq!(
+            requested_container(body)?,
+            Container::Object {
+                square: [15443, y, 0],
+                object: 1,
+                index: 0
+            }
+        );
+        coverage::record(body);
+        for end in 0..body.len() {
+            assert!(requested_container(&body[..end]).is_err());
+        }
+        let mut other = *body;
+        other[4] = 1;
+        assert!(requested_container(&other).is_err());
+        assert!(requested_container(&[body.as_slice(), &[0]].concat()).is_err());
+    }
+    Ok(())
+}

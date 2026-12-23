@@ -128,6 +128,13 @@ There is no cross-channel ordering guarantee. The client does not send
 a new clothing list to request the change. The server must resolve the
 item from its own inventory before applying a wear change.
 
+In W814 and W907 the primary player (OnlineID 0) requested a long skirt
+and then denim shorts with references 2 and 3. Both use the same two-key
+layout. The server resolves [exclusive locations](game-017-SyncClothing.md)
+in the staged inventory before committing the action. Cancellation
+leaves the previous outfit intact. The [regression test](../../../crates/protocol/tests/inventory.rs)
+uses the captured requests with replacement instance IDs.
+
 ## Equipping a hand item
 
 N9656 and N9910 are 129-byte `ISEquipWeaponAction` requests. The same
@@ -195,6 +202,24 @@ cursor table in each. Their type, keys, mode, sprite and direction text
 were replaced. A six-byte mode cannot distinguish pickup from rotation.
 The [source-derived tests](../../../crates/protocol/tests/moveables.rs)
 exercise these structures without additional coverage credit.
+
+V600 and V1158 are 956-byte pickup requests from the stock client to
+Ruzoid. Both use local slot and OnlineID zero, object index 1 and null
+direction and item arguments. V600 selects `furniture_storage_02_17`
+at (15438, 2908, 0) with reference 9. V1158 selects
+`furniture_storage_02_19` at (15443, 2907, 0) with reference 12.
+Both tiles have a road marking attached to the floor, which consumes
+no object index. The test server declined both requests (V604, V1160).
+These samples establish the request format only. They do not prove
+either box was empty or that the client accepted a move.
+
+W978 is a 959-byte pickup from the same unmodified client. It targets
+`furniture_storage_02_28` at (15443, 2908, 0), object 1, reference 4.
+The direction has tag 1 and a one-byte UTF value `S`. For the four
+small chests Ruzoid requires the exact original orientation on both
+pickup and placement. A selected rotation cannot replace the original
+object identity. The other three faces are **UNVERIFIED** on the wire.
+
 Ruzoid's `Furniture::decode` limits sprite keys to 1–256 ASCII letters,
 digits or underscores. It requires a cardinal face for rotation and
 discards the bounded cursor table. These are local restrictions.
@@ -239,7 +264,8 @@ distinct from the loose floor item variant of ID 129.
 Sources include `ISMoveableCursor`, `ISMoveablesAction`,
 `ISMoveableSpriteProps`, `PZNetKahluaTableImpl`, `Moveable.save`,
 `GameServer.RemoveItemFromMap` and `IsoObject.transmitCompleteItemToClients`.
-**UNVERIFIED** — literal furniture requests and responses on the wire,
+**UNVERIFIED** — literal placement and rotation requests, successful
+furniture responses on the wire,
 multi-tile pieces, breakage, custom items, complete placed object records,
 and persistence of moved containers across client chunk reloads.
 

@@ -53,6 +53,76 @@ fn first_carton_placement_includes_thumpable_state() -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks the source-derived crate capacities, health and repeated sprite identity.
+///
+/// # Errors
+///
+/// Propagates failure to encode or decode a valid placement.
+///
+/// # Panics
+///
+/// Fails on incorrect attributes or acceptance of a changed health value.
+#[test]
+fn pristine_crate_placement() -> Result<(), Error> {
+    for (id, kind, capacity, health) in [
+        (54307_i32, "smallcrate", 25_i32, 30_i32),
+        (5136, "crate", 60, 112),
+        (5139, "crate", 40, 112),
+        (193536, "militarycrate", 50, 75),
+        (193537, "militarycrate", 50, 75),
+        (193544, "militarycrate", 50, 75),
+        (193545, "militarycrate", 50, 75),
+    ] {
+        let mut entry = Placement::decode_moved_carton(MOVED)?;
+        entry.sprite = SpriteId(id);
+        let mut body = entry.encode_moved_carton()?;
+        let extension = 23 + kind.len();
+        assert_eq!(&body[15..15 + kind.len()], kind.as_bytes());
+        assert_eq!(&body[extension - 4..extension], &capacity.to_be_bytes());
+        assert_eq!(&body[extension + 8..extension + 12], &health.to_be_bytes());
+        assert_eq!(&body[extension + 12..extension + 16], &id.to_be_bytes());
+        assert!(Placement::decode_moved_carton(&body)? == entry);
+        body[extension + 11] ^= 1;
+        assert!(Placement::decode_moved_carton(&body).is_err());
+    }
+    Ok(())
+}
+
+/// Checks a W978-style chest on bare floor, with base condition and no thumpable data.
+///
+/// # Errors
+///
+/// Propagates rejection of a supported face or complete condition table.
+///
+/// # Panics
+///
+/// Fails on an unexpected class, capacity, flags, length or accepted damaged data.
+#[test]
+fn placed_chest_has_only_base_condition() -> Result<(), Error> {
+    let mut entry = Placement::decode_moved_carton(MOVED)?;
+    for (id, face) in [(95260, "S"), (95261, "E"), (95262, "N"), (95263, "W")] {
+        entry.sprite = SpriteId(id);
+        assert_eq!(
+            protocol::objects::furniture::chest_face(entry.sprite),
+            Some(face)
+        );
+        let mut body = entry.encode_moved_carton()?;
+        assert_eq!(body.len(), 104);
+        assert_eq!(body[4], 0);
+        assert_eq!(
+            &body[9..29],
+            b"\x60\0\x06\x01\0\x06locker\x01\0\0\0\0\0\0\x0a"
+        );
+        assert_eq!(&body[29..86], &MOVED[55..112]);
+        assert_eq!(&body[86..], &MOVED[132..]);
+        assert!(Placement::decode_moved_carton(&body)? == entry);
+        assert!(Placement::decode(&body).is_err());
+        body[85] ^= 1;
+        assert!(Placement::decode_moved_carton(&body).is_err());
+    }
+    Ok(())
+}
+
 /// Rejects truncation, excess data, altered extensions and ambiguous list membership.
 #[test]
 fn moved_carton_is_a_strict_subset() {

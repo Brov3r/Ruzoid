@@ -64,10 +64,24 @@ save. The saved worn table references the item's existing group index.
 The actor's current state supplies every field in the outgoing list.
 An incoming snapshot alone cannot complete a timed operation.
 
-`WornItems.setItem` also consults group-specific exclusivity, ordering
-and multi-item rules. Ruzoid currently enforces one item per canonical
-location in saved inventory order. **UNVERIFIED** — interactions between
-different exclusive locations after a transfer.
+`WornItems.setItem` removes incompatible items even when their locations
+have different names. The human rules in Build 42.23.0 `BodyLocations`
+are symmetric (`BodyLocationGroup.setExclusive`). Among the supported
+locations all distinct pairs of trousers, shorts, skirts and dresses
+exclude each other except skinny trousers and a long skirt. Either
+dress location also excludes both shirt locations, but not a T-shirt
+or tank top. The server derives these locations from its dictionary.
+It rejects a second item in the same slot and removes conflicting
+references in other slots as part of the authorized wear operation.
+The displaced items stay in their owner's root inventory.
+
+W824 and W917 are **faulty Ruzoid responses** after the stock client
+requested a long skirt and then denim shorts. They list both under
+`base:longskirt` and `base:shortpants`. The client retained eight of
+nine layers and rejected the subsequent [visuals](game-018-SyncVisuals.md).
+These server responses are negative evidence only. **UNVERIFIED** —
+live delivery after the correction and stock-server handling of the
+other conflicting pairs.
 
 T629 and T849 supply four worn layers after removing a garment. T745
 and T944 restore the five-layer list after [wear](game-122-NetTimedAction.md).

@@ -25,8 +25,25 @@ Update a square object. Three i32 tile coordinates select a square. Byte fields 
 
 ## Build 42.23.0 reference layout
 
-Both directions. Three i32 tile coordinates and four bytes for square object index, presence, state and class identify the update. Only the fixed form without extra class state is supported. GameServer.receiveSyncIsoObject checks the square, object and synchronization setting. The client updates the matching object. Class-specific suffixes are unsupported.
+Both directions. Three i32 tile coordinates and four bytes for square object index, presence, state and class identify the update. GameServer.receiveSyncIsoObject checks the square, object and synchronization setting. The client updates the matching object.
 
 Source: `PacketTypes.PacketType.SyncIsoObject` and `GameServer::receiveSyncIsoObject, GameClient::receiveSyncIsoObject`.
 
-**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.
+## Door report
+
+V721 and eight more client frames have class 17 (`IsoObject` factory
+`Door`), object index 2, presence 1 and state 0. For an ordinary door
+`IsoDoor.syncIsoObjectSend` appends five boolean bytes (open, locked,
+key-locked, attempted a locked toggle, attempted a barricaded toggle),
+i32 health, i16 last player OnlineID and a boolean indicating further
+garage door parts. V721 describes a closed and locked door, a failed
+locked toggle, 500 health, player 0 and no garage parts.
+
+The [reference codec](../../../crates/protocol/src/reference/simulation.rs)
+checks this suffix, including that the parts flag is false. Ruzoid has
+no authoritative door record at that address. The live server discards
+these reports before dispatch, without trusting claimed health, changing
+locks, broadcasting or issuing a success reply.
+
+**UNVERIFIED** on the wire here are garage-door parts, recipient
+handling and other class-specific suffixes.

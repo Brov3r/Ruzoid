@@ -57,10 +57,14 @@ own exploration state independently. A first request may produce an
 [empty addition](game-125-AddInventoryItemToContainer.md#stationary-object-contents)
 after filling. The request carries no open or close state.
 
-The [source-derived tests](../../../crates/protocol/tests/container_request.rs)
-check kind 4 separately from the captured corpse pair. **UNVERIFIED** —
-stationary ID 134 traffic, all other target kinds, repeated UI requests
-after a missed reply and any close notification.
+In [V](README.md#yard-session-v), V202 and V946 each carry a 19-byte
+kind-4 request for object 1, compartment 0. The last accepted tile can
+lag behind the inventory panel. The next movement samples V206 and V948
+reach the respective targets 56 and 287 ms later. No second request for
+either target appears in V. The stock inventory panel marks a slot explored
+when sending the request. See the [fixture tests](../../../crates/protocol/tests/container_request.rs).
+Other target kinds except the corpse, UI retries and a close notification
+remain **UNVERIFIED**.
 
 ## Ruzoid policy
 
@@ -81,4 +85,14 @@ persists the initial roll even when it produced zero items. A response
 requires the original session still in range after the worker finishes.
 Reopening uses the stored inventory without another roll. Resolving native
 object order from base tiles and the stock UI sequence are **UNVERIFIED**
-until checked against a live client.
+outside the observed slots.
+
+The join queue can retain a validated stationary query until publication.
+The tick may remember up to eight distinct catalog requests one tile
+beyond reach for one second. This conveys no authority. Only an accepted
+position within normal reach on the same floor can start the decision.
+The resolved object revision must still match. Departure drops all interest.
+
+In W182, two early queries preceded W189's initial chunk window.
+W220 and W221 carried a populated slot and an empty slot. The player
+confirmed visible contents at spawn and transfers through the inventory.

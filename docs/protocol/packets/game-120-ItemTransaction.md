@@ -155,8 +155,8 @@ T1135–1145 confirms the actor's sequence in isolation for an object
 to inventory transfer. The object and its capacity, access and contents
 must be known before allowing writes.
 
-Ruzoid accepts the single root routes only after [disclosure](game-134-RequestItemsForContainer.md)
-of a disclosed object slot. The actor receives Accepted, removal, addition
+Ruzoid accepts single-item routes only after [disclosure](game-134-RequestItemsForContainer.md)
+of the exact object slot. The actor receives Accepted, removal, addition
 and Done on ordered channel 1. Only the stationary endpoint update is
 shared with prior authorized viewers. Both changes use the same inventory
 transaction. The 1000 ms default is local policy. Client interaction with
@@ -236,6 +236,51 @@ to every ancestor before the modified path replaces the original. A bag can
 contain a second bag, but no third bag may appear on the same path. This is a
 local safety policy. Nested transfers on a stock client remain **UNVERIFIED**.
 
+### Direct transfers involving stationary storage
+
+The stock client sent **W617** and **W643** to move the same direct child
+between adjacent stationary slots. Both 44-byte requests have one entry,
+an item instance ID, two kind-4 addresses and zero flags. The references
+are 2 and 3. This was a retry after rejection. **W1061**, **W1147** and
+**W1177** each request a direct drop of another item with a kind-9
+single-square target and 41 bytes. The two endpoints
+must be distinct. Ruzoid requires an authorized disclosure of every named
+stationary slot for the current session.
+
+`ItemTransactionPacket.write`, `ContainerID.write` and
+`Transaction.updateItem` retain both endpoints in Accept and Done.
+The server replaces the local actor with the OnlineID and adds eight
+duration bytes. Between phases it sends the slot removal (126) first,
+then the addition (125) or floor placement (129). Other players receive
+changes only for endpoints they can see. **UNVERIFIED** — successful
+server replies for both routes.
+
+The Build 42.23.0 client produced the following requests against Ruzoid.
+V236 used the bag's **item** ID and a separate child ID. V386, V404 and
+V418 used entry −1 and identified a loose item by its world endpoint.
+All requests contain one entry, primary slot zero and no option bits.
+V404 repeated V386 with a new transaction reference. V418 changed the
+destination. The first server build rejected each request.
+
+| Route | Request bytes | Accept bytes | Changes before Done | Done bytes |
+| --- | ---: | ---: | --- | ---: |
+| Carried bag → stationary (8 → 4) | 37 | 45 | Private 126, stationary 125 | 45 |
+| Stationary → carried bag (4 → 8) | 37 | 45 | Stationary 126, private 125 | 45 |
+| Loose item → stationary (2 → 4) | 44 | 52 | Square 132, stationary 125 | 39 |
+
+According to `ItemTransactionPacket.write`, `ContainerID.write` and
+`Transaction.updateItem`, each bag endpoint in a reply uses the actor's
+OnlineID. A consumed world object becomes kind 0 only for Done and the
+entry remains −1. The source and destination must both be reachable when
+accepting the move and when committing it. A bag move requires direct
+membership in the authoritative tree. A loose item must already be visible
+to the actor and still occupy its reserved square. Server policy never
+infers authorization from a rejected contents request.
+
+**UNVERIFIED** on the wire — the reverse bag request, successful replies
+and their durations. The [capture tests](../../../crates/protocol/tests/station_transfer.rs)
+count only the two sanitized client requests.
+
 The inventory layer can stage a direct transfer between distinct bags or add a
 server-owned item to a bag after an authorized pickup. These operations apply
 the same bounds to the final tree. They do not establish which wire variants
@@ -244,7 +289,8 @@ a stock client uses for those routes.
 ### Direct deposits and rejection
 
 Ruzoid consumes the authenticated session's transfer reference on a
-policy veto as well as on commit. Replaying a vetoed request cannot run
+policy veto or acceptance. A later client cancellation, loss of reach or
+failed commit cannot reopen that reference. Replaying a vetoed request cannot run
 the decision again or generate another refusal for that reference while
 it is current. The timed-action counter is independent.
 

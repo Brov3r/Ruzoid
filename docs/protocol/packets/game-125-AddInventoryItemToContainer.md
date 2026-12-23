@@ -109,6 +109,34 @@ The [synthetic tests](../../../crates/protocol/tests/household.rs) do not
 count as captured evidence. **UNVERIFIED** — these exact records on the
 wire, client rendering, altered condition, custom fields and item use.
 
+## Carried crates
+
+The same single-item path as [cardboard boxes](#carried-cardboard-boxes)
+supports the following pristine, empty crates. `IsoWorld.getSpriteID`
+maps the first tile-definition file's sheets and indices to the IDs below.
+`ISMoveableSpriteProps.instanceItem` selects a dynamic item because the
+verified base sprites have no custom item, grid, actor tool or light.
+`InventoryItemFactory.createItemInternal` resolves that path through
+`Moveables.Moveable`. `Moveable.ReadFromWorldSprite` combines any group
+name with the custom name and divides the raw pickup weight by ten.
+
+| Sprite ID | World sprite | Name | Weight |
+| ---: | --- | --- | ---: |
+| 5136, 5139 | `carpentry_01_16`, `carpentry_01_19` | Crate | 7.5 |
+| 54307 | `location_shop_greenes_01_35` | Small Crate | 2.0 |
+| 193536, 193537, 193544, 193545 | `location_military_generic_01_0`, `_1`, `_8`, `_9` | Military Crate | 7.5 |
+| 95260–95263 | `furniture_storage_02_28` through `_31` | Small Chest | 3.0 |
+
+Both strings use big-endian i16 byte lengths. The zero wet cooldown and
+zero light flag remain unchanged. The server requires the complete record
+to match one recognized sprite, including the name and weight. Pickup
+and replacement still require the same unique source and empty contents.
+The [placement fields](game-129-AddItemToMap.md#placing-a-crate) differ by material.
+**UNVERIFIED** on the wire. V600 and V1158 exercised cardboard requests
+and W978 requested a south-facing small chest. Neither establishes the
+carried server reply. The dynamic sprite path is distinct from directly
+spawning a `Mov_SmallChest` item.
+
 ## Carried cardboard boxes
 
 On the single-tile [furniture pickup](game-122-NetTimedAction.md) path,

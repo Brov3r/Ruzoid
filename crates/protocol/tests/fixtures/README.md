@@ -473,3 +473,24 @@ original values by design.
 services run. Both client messages use primary slot zero and address
 the same peer. Normalize that online ID to 4. Keep the final window
 closure ordinal in S2118. Neither fixture contains item data.
+
+## Storage yard sessions V and W
+
+Stock 42.23.0 client requests to a local Ruzoid test world. File suffixes
+refer to capture frames. Only complete game envelopes are retained.
+An intent provides no evidence that the client accepted the eventual result.
+
+| Files | Frames and sanitization |
+| --- | --- |
+| `equipment/station-v{202,946}.bin` | Unchanged 19-byte stationary object queries. |
+| `environment/216-v936.bin`, `environment/216-w189.bin` | Original public map chunk coordinates, including the 225-entry window. |
+| `equipment/bag-station.bin`, `equipment/floor-station.bin` | V236 and V386, references 9 and 12. Child 700 of bag 701 or item 702 at (1200,3401,0) enters object 1, slot 0 at (1200,3400,0). |
+| `equipment/station-w{617,643}.bin` | References 2 and 3. Item 700 goes from (1201,3400,0) to (1200,3400,0), both object 1, slot 0. |
+| `equipment/station-drop-w{1061,1147,1177}.bin` | References 8, 11 and 12. Item 701 goes from object 1, slot 0 at (1201,3400,0) to (1202,3401,0). |
+| `equipment/carton-v{600,1158}.bin`, `equipment/chest-w978.bin` | References 9, 12 and 4. Online ID at offsets 45–46 changed to 4. Retain player slot zero, sprite, map address and cursor direction. |
+| `equipment/wear-w{814,907}.bin` | Actor zero, replacement item IDs 705 and 706. |
+| `services/177-v{78,96,144,156,224,354,2107,2262,2296}.bin` | Unchanged sound requests. |
+| `services/87-v{2040,2041,2050}.bin`, `services/180-v2107.bin`, `services/297-v1460.bin` | Coordinates normalized to (100,100), radio to (100,103). |
+| `services/146-v2320.bin`, `services/197-v721.bin` | Coordinates (100,100), label Box01 for 146. |
+| `services/199-v{54,151,317}.bin` | Hotbar data without account or network identifiers. |
+| `social-faction-v1557.bin` | Same-length title Oak and account ForestOwner. |

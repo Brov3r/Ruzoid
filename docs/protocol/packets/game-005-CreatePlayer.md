@@ -212,6 +212,12 @@ inventory. Removing a garment from the worn list preserves ownership.
 Removing an inventory entry also requires rebuilding the remaining
 indices.
 
+The server rejects [incompatible locations](game-017-SyncClothing.md)
+in a new outfit using the dictionary locations. On startup it replays
+earlier Ruzoid saves in worn-table order. A later conflicting layer
+displaces an earlier one without deleting the garment. This deterministic
+repair preserves the items even when their original wear times are unknown.
+
 ### Persisted hand references
 
 `IsoGameCharacter.save` places two signed i32 indices into the root inventory

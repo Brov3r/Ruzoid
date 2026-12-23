@@ -1,7 +1,9 @@
-//! Source-derived furniture requests using the sanitized N39079 and N39861 layouts.
+//! Captured storage pickups and source-derived furniture requests.
 //!
-//! The fixtures preserve structure but omit the original strings. Substituting
-//! names from the reference code cannot establish live compatibility.
+//! V600, V1158 and W978 retain their action keys. The N39079 and N39861 layouts
+//! omit the original strings and do not establish live compatibility.
+
+mod coverage;
 
 use protocol::{
     connected::OnlineId,
@@ -16,6 +18,55 @@ const INVENTORY: &[u8] = include_bytes!("fixtures/equipment/inventory.bin");
 
 /// Synthetic sprite identifier matching both samples' original byte count.
 const SPRITE: &str = "fixture_1234567890123456789012";
+
+/// Checks captured street pickup requests against the addressed tiles and actor.
+///
+/// # Errors
+///
+/// Propagates an unexpected decode failure on a complete client message.
+///
+/// # Panics
+///
+/// Fails on wrong action details, a foreign actor or accepted invalid lengths.
+#[test]
+fn street_carton_pickups() -> Result<(), Error> {
+    let player = OnlineId(4);
+    for (body, reference, square, sprite, face) in [
+        (
+            include_bytes!("fixtures/equipment/carton-v600.bin").as_slice(),
+            9,
+            [15438, 2908, 0],
+            "furniture_storage_02_17",
+            None,
+        ),
+        (
+            include_bytes!("fixtures/equipment/carton-v1158.bin").as_slice(),
+            12,
+            [15443, 2907, 0],
+            "furniture_storage_02_19",
+            None,
+        ),
+        (
+            include_bytes!("fixtures/equipment/chest-w978.bin").as_slice(),
+            4,
+            [15443, 2908, 0],
+            "furniture_storage_02_28",
+            Some("S"),
+        ),
+    ] {
+        let action = Furniture::decode(body, player)?;
+        assert_eq!(action.action, ActionId(reference));
+        assert_eq!(action.square, square);
+        assert_eq!(action.sprite, sprite);
+        assert_eq!(action.mode, FurnitureMode::Pickup(1));
+        assert_eq!(action.direction, face);
+        coverage::record(body);
+        assert!(Furniture::decode(body, OnlineId(5)).is_err());
+        assert!(Furniture::decode(&body[..body.len() - 1], player).is_err());
+        assert!(Furniture::decode(&[body, &[0]].concat(), player).is_err());
+    }
+    Ok(())
+}
 
 /// Substitutes the reference argument names and a synthetic face for `mode`.
 ///

@@ -155,6 +155,101 @@ impl WorldSoundPacket {
     }
 }
 
+/// A player's shout with animal and zombie stress enabled.
+///
+/// The vocal cue and simulation noise are separate envelopes in run V.
+/// Only this exact noise profile permits both stress flags. The owner
+/// must bind the player and tile to the current session.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{connected::OnlineId, environment::Shout};
+/// let shout = Shout { player: OnlineId(4), position: [10, 11, 0] };
+/// assert_eq!(Shout::decode(&shout.encode()?)?, shout);
+/// let cue = Shout::voice(shout.player)?;
+/// assert_eq!(Shout::speaker(&cue)?, shout.player);
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Shout {
+    /// Claimed character source.
+    pub player: OnlineId,
+    /// Whole world tile X, Y and floor.
+    pub position: [i32; 3],
+}
+
+/// Exact V2107 shout forms. See [`Shout`].
+impl Shout {
+    /// Reads the player and source tile from a complete noise `body`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects different noise parameters, malformed envelopes and invalid identities.
+    pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        let mut r = fields(body, 180)?;
+        let position = [r.int()?, r.int()?, r.int()?];
+        tile(position)?;
+        check(r.int()? == 30 && r.int()? == 30 && !flag(&mut r)?)?;
+        check(r.int()? == 0 && r.int()? == 1.0_f32.to_bits().cast_signed())?;
+        check(r.bytes(4)? == [0, 0, 1, 1])?;
+        let player = online(i16::from_be_bytes(take(&mut r.0)?))?;
+        check(r.0 == [1])?;
+        Ok(Self { player, position })
+    }
+
+    /// Builds the noise envelope with fixed radius, volume, stress and source type.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid world tiles or player IDs.
+    pub fn encode(self) -> Result<Vec<u8>, Error> {
+        tile(self.position)?;
+        online(self.player.0)?;
+        let mut w = Writer(Vec::with_capacity(39));
+        w.0.extend([0x86, 0, 180]);
+        for coord in self.position {
+            w.int(coord);
+        }
+        w.int(30);
+        w.int(30);
+        w.0.push(0);
+        w.0.extend(0.0_f32.to_be_bytes());
+        w.0.extend(1.0_f32.to_be_bytes());
+        w.0.extend([0, 0, 1, 1]);
+        w.0.extend(self.player.0.to_be_bytes());
+        w.0.push(1);
+        Ok(w.0)
+    }
+
+    /// Returns the player of a complete `ShoutHey` playback `body`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects other cue names, flags, attachments, invalid players and malformed lengths.
+    pub fn speaker(body: &[u8]) -> Result<OnlineId, Error> {
+        let mut r = fields(body, 177)?;
+        check(take::<1>(&mut r.0)? == [2])?;
+        let player = online(i16::from_be_bytes(take(&mut r.0)?))?;
+        check(r.text()? == "ShoutHey" && r.0 == [2])?;
+        Ok(player)
+    }
+
+    /// Builds a `ShoutHey` playback envelope for authenticated `player`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid player IDs or unrepresentable sound names.
+    pub fn voice(player: OnlineId) -> Result<Vec<u8>, Error> {
+        online(player.0)?;
+        let mut w = Writer(vec![0x86, 0, 177, 2]);
+        w.0.extend(player.0.to_be_bytes());
+        w.utf("ShoutHey")?;
+        w.0.push(2);
+        Ok(w.0)
+    }
+}
+
 /// Standalone sound cue with no object index. See [`WorldSoundPacket`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayWorldSound<'a> {

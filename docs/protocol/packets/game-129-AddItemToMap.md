@@ -172,6 +172,48 @@ classes, nonempty contents and movement rules remain **UNVERIFIED**. A validated
 record alone cannot establish that the square is loaded or the index is correct.
 See [stationary removal and replay](game-132-RemoveItemFromSquare.md#stationary-furniture).
 
+## Placing a small chest
+
+The W978 pickup targets a `Small Chest`. Sprite IDs 95260–95263 have
+faces S, E, N and W respectively, with container type `locker` and
+capacity 10. They have `IsTableTop` and no blocking sprite flag.
+`ISMoveableSpriteProps.placeMoveableInternal` creates an ordinary
+`IsoObject` and adds it to the special-object list. For placement on
+the floor alone the surface offset is zero. `IsoObject.getModData`
+uses the base table and `IsoObject.save` includes it after the container.
+
+The first 29 bytes use the class-0 layout above with extended flags
+`0x0006` for one explored empty compartment and one table. At byte 29
+the same 57-byte `itemCondition` table used by the crate path follows
+directly. The 16-byte address starts at byte 86 and the final two flags
+are true and false for special-object and loose-item membership. There
+is no thumpable extension. The 104-byte reply remains **UNVERIFIED**.
+
+## Placing a crate
+
+For the [carried crate variants](game-125-AddInventoryItemToContainer.md#carried-crates)
+the same class-18 placement as an undamaged cardboard box applies.
+The verified base sprites have `solidtrans` and `IsTable`, no tabletop,
+no custom entity script property, no facing and no tool requirement.
+`GameEntityFactory.CreateIsoEntityFromCellLoading` requires an entity
+script or a custom item to create additional components.
+`IsoObject` builds the compartment from the sprite's container type and
+capacity. The original sprite and its copy in the extension must agree.
+
+| Sprite ID | Container type | Capacity | Maximum health |
+| ---: | --- | ---: | ---: |
+| 5136 | `crate` | 60 | 112 |
+| 5139 | `crate` | 40 | 112 |
+| 54307 | `smallcrate` | 25 | 30 |
+| 193536, 193537, 193544, 193545 | `militarycrate` | 50 | 75 |
+
+`ISMoveableSpriteProps.getObjectHealth` uses raw weight times the material
+factor from `ISMoveableDefinitions`. Wood uses 1.5, MetalPlates defaults
+to 1, and `IsoThumpable.setMaxHealth` takes an integer. The extension
+starts at byte 23 plus the container type's byte length. The local item
+count limit remains independent of the wire capacity.
+**UNVERIFIED** on the wire, including successful client placement.
+
 ## Replacing an undamaged cardboard box
 
 **UNVERIFIED** on the wire. This separate server-to-client placement uses

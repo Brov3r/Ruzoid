@@ -31,3 +31,12 @@ S2803 and S2817 in the live Ruzoid run use the player attachment with
 flag in `PlaySoundPacket` and consumes no material bytes. Both messages
 accompany the [shout gesture](game-087-State.md#live-action-samples).
 The remote audio output for this variant is **UNVERIFIED**.
+
+Run V adds the attached inventory sounds `CloseBag` (V78),
+`EquipBackpackSmall` (V96), `PutItemInBag` (V144), `OpenBag` (V156),
+`ChestMetalOpen` (V224), `ChestMetalClose` (V354),
+`CardboardLargeOpen` (V2262) and `CardboardClose` (V2296).
+These all have flags zero. None authorizes inventory or furniture changes.
+V2107 contains the vocal variant `ShoutHey` with flag 2 immediately
+after a [shout noise](game-180-WorldSoundPacket.md). The server limits
+shout playback independently of ordinary sound reports.

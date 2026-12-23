@@ -388,15 +388,30 @@ pub(super) fn layout(id: u16, direction: Direction, c: &mut Cursor<'_>) -> Resul
             c.i32()?;
         }
         197 => {
-            for _ in 0..3 {
-                c.i32()?;
-            }
-            if c.i8()? < 0 {
+            if !(0..65536).contains(&c.i32()?)
+                || !(0..65536).contains(&c.i32()?)
+                || !(-32..=31).contains(&c.i32()?)
+                || c.i8()? < 0
+            {
                 return Err(Error::Field);
             }
-            c.boolean()?;
-            c.u8()?;
-            c.u8()?;
+            let present = c.boolean()?;
+            let state = c.u8()?;
+            if c.u8()? == 17 {
+                if !present || state != 0 {
+                    return Err(Error::Field);
+                }
+                // Open, locked, key-locked and two distinct failed toggle attempts.
+                for _ in 0..5 {
+                    c.boolean()?;
+                }
+                if c.i32()? < 0 || !(-1..1024).contains(&c.i16()?) {
+                    return Err(Error::Field);
+                }
+                if c.boolean()? {
+                    return Err(Error::Unsupported);
+                }
+            }
         }
         198 => {
             if direction == Direction::Client && !(-1..=3).contains(&c.i8()?) {

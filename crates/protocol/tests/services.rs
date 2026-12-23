@@ -15,6 +15,160 @@ macro_rules! sample {
     };
 }
 
+/// Verifies an ordinary locked-door toggle report including the class-specific suffix.
+///
+/// # Panics
+///
+/// Fails if the health, lock state, player or door part boundaries change.
+#[test]
+fn locked_door_report() {
+    use protocol::reference::{Direction::Client, Value::*, decode, encode};
+    let body = sample!("197-v721");
+    let fields = decode(body, Client).unwrap();
+    assert!(
+        fields
+            == [
+                I32(100),
+                I32(100),
+                I32(0),
+                I8(2),
+                Bool(true),
+                U8(0),
+                U8(17),
+                Bool(false),
+                Bool(true),
+                Bool(true),
+                Bool(true),
+                Bool(false),
+                I32(500),
+                I16(0),
+                Bool(false),
+            ]
+    );
+    assert_eq!(encode(197, Client, &fields).unwrap(), body);
+    boundaries(body, |b| decode(b, Client).is_err());
+    coverage::record(body);
+    for (offset, byte) in [(16, 0), (17, 1), (18, 255), (22, 2), (28, 128), (30, 1)] {
+        let mut bad = body.to_vec();
+        bad[offset] = byte;
+        assert!(decode(&bad, Client).is_err(), "offset {offset}");
+    }
+}
+
+/// Verifies all three observed hotbar sizes without applying skill or equipment data.
+///
+/// # Panics
+///
+/// Fails on an invalid player reference, table shape, timer or boundary.
+#[test]
+fn hotbar_reports() {
+    use protocol::reference::{Direction::Client, Value::*, decode, encode};
+    for (body, slots) in [
+        (sample!("199-v151"), 1),
+        (sample!("199-v317"), 2),
+        (sample!("199-v54"), 3),
+    ] {
+        let fields = decode(body, Client).unwrap();
+        let mut expected = vec![
+            U8(2),
+            I16(0),
+            Bool(true),
+            I32(5),
+            U8(0),
+            Utf("hotbar"),
+            U8(2),
+            I32(slots),
+        ];
+        for (index, name) in (1..=slots).zip(["Back", "SmallBeltLeft", "SmallBeltRight"]) {
+            expected.extend([U8(1), F64(f64::from(index)), U8(0), Utf(name)]);
+        }
+        for (key, value) in [
+            ("strengthUpTimer", -49970.),
+            ("strengthMod", 0.),
+            ("fitnessUpTimer", -49970.),
+            ("fitnessMod", 0.),
+        ] {
+            expected.extend([U8(0), Utf(key), U8(1), F64(value)]);
+        }
+        assert!(fields == expected);
+        assert_eq!(encode(199, Client, &fields).unwrap(), body);
+        boundaries(body, |b| decode(b, Client).is_err());
+        coverage::record(body);
+    }
+}
+
+/// Checks the one allowed container property and rejects additional mod data.
+///
+/// # Panics
+///
+/// Fails on an incorrect parent, bad key, executable payload or malformed label.
+#[test]
+fn carton_name_report() {
+    use protocol::objects::{CartonName, Object, Square};
+    let body = sample!("146-v2320");
+    let label = CartonName {
+        object: Object {
+            square: Square {
+                x: 100,
+                y: 100,
+                z: 0,
+            },
+            index: 2,
+        },
+        name: "Box01",
+    };
+    assert_eq!(CartonName::decode(body).unwrap(), label);
+    assert_eq!(label.encode().unwrap(), body);
+    boundaries(body, |b| CartonName::decode(b).is_err());
+    coverage::record(body);
+    for (offset, byte) in [
+        (3, 1),
+        (13, 255),
+        (16, 1),
+        (20, 2),
+        (21, 1),
+        (25, 65),
+        (56, 2),
+        (59, b'<'),
+    ] {
+        let mut bad = body.to_vec();
+        bad[offset] = byte;
+        assert!(CartonName::decode(&bad).is_err(), "offset {offset}");
+    }
+    for name in ["", " x", "<script>", "line\nbreak", &"A".repeat(65)] {
+        assert!(CartonName { name, ..label }.encode().is_err());
+    }
+}
+
+/// Checks the two distinct shout envelopes sent with an ordinary shout gesture.
+///
+/// # Panics
+///
+/// Fails if the special noise profile or vocal cue accepts a forged extension.
+#[test]
+fn shout_reports() {
+    use protocol::environment::Shout;
+    let noise = sample!("180-v2107");
+    let shout = Shout {
+        player: OnlineId(0),
+        position: [100, 100, 0],
+    };
+    assert_eq!(Shout::decode(noise).unwrap(), shout);
+    assert_eq!(shout.encode().unwrap(), noise);
+    boundaries(noise, |b| Shout::decode(b).is_err());
+    coverage::record(noise);
+    for offset in [18, 22, 23, 27, 30, 32, 33, 34, 35, 38] {
+        let mut bad = noise.to_vec();
+        bad[offset] ^= 1;
+        assert!(Shout::decode(&bad).is_err());
+    }
+    let cue = sample!("177-v2107");
+    assert_eq!(Shout::speaker(cue).unwrap(), OnlineId(0));
+    assert_eq!(Shout::voice(OnlineId(0)).unwrap(), cue);
+    boundaries(cue, |b| Shout::speaker(b).is_err());
+    coverage::record(cue);
+}
+
 /// Checks the two vocal cue variants and gesture start and end from run S.
 ///
 /// # Panics
@@ -57,6 +211,62 @@ fn boundaries(body: &[u8], invalid: impl Fn(&[u8]) -> bool) {
         assert!(invalid(&body[..n]), "prefix {n}");
     }
     assert!(invalid(&[body, &[0]].concat()));
+}
+
+/// Checks the observed wave names and stages, sound cues and proximity route.
+///
+/// # Panics
+///
+/// Fails on unrecognized frames, incorrect fields, truncation or trailing bytes.
+#[test]
+fn carton_reports() {
+    use protocol::social::Request;
+    for (body, stage, substate) in [
+        (sample!("87-v2040"), 0, false),
+        (sample!("87-v2041"), 0, true),
+        (sample!("87-v2050"), 2, true),
+    ] {
+        let event = Transition::decode(body).unwrap();
+        assert_eq!(
+            (event.name, event.stage, event.substate),
+            ("PlayerEmoteState", stage, substate)
+        );
+        assert!(event.visual());
+        assert_eq!(event.encode(OnlineId(0), [100., 100., 0.]).unwrap(), body);
+        boundaries(body, |b| Transition::decode(b).is_err());
+        coverage::record(body);
+    }
+    for (body, cue) in [
+        (sample!("177-v78"), "CloseBag"),
+        (sample!("177-v96"), "EquipBackpackSmall"),
+        (sample!("177-v144"), "PutItemInBag"),
+        (sample!("177-v156"), "OpenBag"),
+        (sample!("177-v224"), "ChestMetalOpen"),
+        (sample!("177-v354"), "ChestMetalClose"),
+        (sample!("177-v2262"), "CardboardLargeOpen"),
+        (sample!("177-v2296"), "CardboardClose"),
+    ] {
+        let sound = Sound::decode(body).unwrap();
+        assert_eq!(
+            sound,
+            Sound {
+                player: OnlineId(0),
+                cue,
+                stop: None,
+                material: false
+            }
+        );
+        assert_eq!(sound.encode(OnlineId(0)).unwrap(), body);
+        boundaries(body, |b| Sound::decode(b).is_err());
+        coverage::record(body);
+    }
+    let body = sample!("297-v1460");
+    let Request::Radio(routing) = Request::decode(body, |_| None).unwrap() else {
+        panic!("expected radio")
+    };
+    assert!(routing == protocol::social::Routing::proximity([100, 103]).unwrap());
+    boundaries(body, |b| Request::decode(b, |_| None).is_err());
+    coverage::record(body);
 }
 
 /// Verifies header-only messages and the independent response sharing ID 187.

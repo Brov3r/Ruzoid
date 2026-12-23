@@ -385,6 +385,36 @@ pub(super) fn garment(
     Ok(save.0)
 }
 
+/// Returns whether two distinct canonical human locations `a` and `b` exclude each other.
+///
+/// Build 42.23.0 permits skinny trousers under a long skirt. Same-slot
+/// replacement is checked independently by the owner of the wear decision.
+pub(super) fn exclusive(a: &str, b: &str) -> bool {
+    let dress = |slot: &str| matches!(slot, "base:dress" | "base:longdress");
+    let shirt = |slot: &str| matches!(slot, "base:shirt" | "base:shortsleeveshirt");
+    let lower = |slot: &str| {
+        dress(slot)
+            || matches!(
+                slot,
+                "base:pants"
+                    | "base:pants_skinny"
+                    | "base:shortpants"
+                    | "base:shortsshort"
+                    | "base:skirt"
+                    | "base:longskirt"
+            )
+    };
+    if a == b
+        || matches!(
+            (a, b),
+            ("base:pants_skinny", "base:longskirt") | ("base:longskirt", "base:pants_skinny")
+        )
+    {
+        return false;
+    }
+    (lower(a) && lower(b)) || (dress(a) && shirt(b)) || (dress(b) && shirt(a))
+}
+
 /// Records distinct garments from `worn` in `save` using the server's `definitions`.
 ///
 /// Returns canonical equipment locations in inventory order.
@@ -404,14 +434,18 @@ fn inventory<'a>(
     save.utf("none")?;
     save.0.push(1);
     save.short(worn.len())?;
-    let mut locations = Vec::with_capacity(worn.len());
+    let mut locations: Vec<&str> = Vec::with_capacity(worn.len());
     // Allocate a contiguous local ID range with a randomized positive base.
     let [a, b, c, d, ..] = RandomState::new().hash_one(worn.len()).to_be_bytes();
     let base = i32::from_be_bytes([a & 0x7f, b, c, d & 0x80]);
     for (index, item) in worn.iter().enumerate() {
         let (registry, asset, location) =
             definitions.clothing.get(item.kind).ok_or(Error::Field)?;
-        if location.is_empty() || locations.contains(&location.as_str()) {
+        if location.is_empty()
+            || locations
+                .iter()
+                .any(|&old| old == location || exclusive(old, location))
+        {
             return Err(Error::Field);
         }
         locations.push(location.as_str());

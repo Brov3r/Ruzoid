@@ -26,3 +26,10 @@ The owner also receives [PlayerJoinChat](game-270-PlayerJoinChat.md)
 and [AddChatTab](game-275-AddChatTab.md) in N35975.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
+
+V1557, V1567 and V1624 are three attempts by the same client. Ruzoid
+checks the exact authenticated owner, a live primary character, a bounded
+plain title and uniqueness by account and case-folded title within this
+world. The local policy permits creation from day zero. A pending creation
+also reserves the owner and title. Only committed factions are published.
+No failure notification has been verified. See `Faction.canCreateFaction`.

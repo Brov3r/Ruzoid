@@ -213,7 +213,7 @@ fn value(r: &mut Reader<'_>, key: &str, tag: u8) -> Result<(), Error> {
                 "exercise_type" => matches!(s, "squats" | "burpees"),
                 "exercise_hand" | "grappling_type" => s.is_empty(),
                 "ext" => matches!(s, "1" | "2" | "ChewNails"),
-                "emote" => matches!(s, "" | "shout"),
+                "emote" => matches!(s, "" | "shout" | "wavehi"),
                 _ => true,
             };
             if !valid {

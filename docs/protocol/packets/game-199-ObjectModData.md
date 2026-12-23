@@ -31,4 +31,16 @@ See the [shared hit and object fields](game-152-PlayerHit.md#shared-fields).
 
 Source: `PacketTypes.PacketType.ObjectModData` and `ObjectModDataPacket` (write and parse).
 
-**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.
+## Equipment reports
+
+V54, V151 and V317 are stock client reports with type 2, player 0
+and data present. The outer table contains a nested `hotbar` mapping
+numeric slots to names plus `strengthUpTimer`, `strengthMod`,
+`fitnessUpTimer` and `fitnessMod` doubles. The observed one-, two-
+and three-slot forms are 139, 164 and 190 bytes. The
+[reference codec](../../../crates/protocol/src/reference/simulation.rs)
+parses those tables for offline checks. Authentication does not grant
+permission to overwrite character attributes or equipment through
+arbitrary mod data. Ruzoid drops the report before the game queue,
+with no reply or relay. Other keys and client reconciliation remain
+**UNVERIFIED**.

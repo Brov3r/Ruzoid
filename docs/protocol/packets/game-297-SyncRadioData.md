@@ -54,3 +54,9 @@ Other configured proximity distances remain **UNVERIFIED**.
 **UNVERIFIED** — more than two routes or a true hear-all flag.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
+
+In V, nine of 102 reports differ from the most recent movement tile.
+V204 reports X one tile ahead, and V1460 reports Y three tiles ahead.
+Ruzoid accepts up to three tiles of skew per axis for the proximity
+report, always sending the accepted simulation tile instead. A report
+cannot change position, hearing range, monitoring rights or equipment.

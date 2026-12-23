@@ -391,6 +391,8 @@ fn transfer<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error>
         (Container::Inventory(id), Container::Object { .. } | Container::Floor(_))
         | (Container::Object { .. }, Container::Inventory(id))
             if id == owner => {}
+        (Container::Object { .. }, Container::Object { .. } | Container::Floor(_))
+            if from != to && item.0 > 0 => {}
         _ => return Err(Error::Unsupported),
     }
     let phase = match (source, state, byte(r)?) {

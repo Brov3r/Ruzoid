@@ -356,3 +356,64 @@ fn standalone_cues() -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Checks the captured V936 movement batch and the logged initial grid size.
+///
+/// # Errors
+///
+/// Propagates a rejected client request or invalid encoding.
+///
+/// # Panics
+///
+/// Fails on missing coordinates, a rejected 15-wide window or an accepted overflow.
+#[test]
+fn yard_chunk_window() -> Result<(), Error> {
+    let movement = sample!("216-v936");
+    let request = ChunkObjectStateRequest::decode(movement)?;
+    assert_eq!(
+        request.chunks,
+        [
+            [1937, 359],
+            [1937, 367],
+            [1937, 358],
+            [1937, 368],
+            [1937, 357],
+            [1937, 369],
+            [1937, 356],
+            [1930, 370],
+            [1931, 370],
+            [1929, 370],
+            [1932, 370],
+            [1928, 370],
+            [1933, 370],
+            [1927, 370],
+            [1934, 370],
+            [1926, 370],
+            [1935, 370],
+            [1925, 370],
+        ]
+    );
+    assert_eq!(request.encode()?, movement);
+    coverage::record(movement);
+    let captured = sample!("216-w189");
+    let mut grid = ChunkObjectStateRequest {
+        chunks: (0..225).map(|i| [1922 + i / 15, 356 + i % 15]).collect(),
+    };
+    let full = grid.encode()?;
+    assert_eq!(full.len(), 907);
+    assert_eq!(ChunkObjectStateRequest::decode(&full)?, grid);
+    assert_eq!(full, captured);
+    coverage::record(captured);
+    reject(
+        &full,
+        |b| ChunkObjectStateRequest::decode(b).is_err(),
+        &[(6, 196), (7, 32)],
+    );
+    grid.chunks.push([1920, 360]);
+    assert!(grid.encode().is_err());
+    let mut too_many = full;
+    too_many[3..7].copy_from_slice(&452_i32.to_be_bytes());
+    too_many.extend([0; 4]);
+    assert!(ChunkObjectStateRequest::decode(&too_many).is_err());
+    Ok(())
+}

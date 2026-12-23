@@ -24,7 +24,7 @@ pub use crate::login::Error;
 /// Primary-slot map loading and single-player markers. See [`MapMarker`].
 pub use map::{MapMarker, MapRequest, MarkerDetails, ServerMap};
 /// Standalone playback and world noise reports. See [`WorldSoundPacket`].
-pub use sound::{PlayWorldSound, SoundSource, WorldSoundPacket};
+pub use sound::{PlayWorldSound, Shout, SoundSource, WorldSoundPacket};
 
 /// Checks the common field invariant `valid`.
 ///
@@ -121,7 +121,7 @@ impl SyncPuddles {
 /// Client query for object changes in loaded chunks. See [crate::environment].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChunkObjectStateRequest {
-    /// One to 169 X/Y chunk pairs in request order, each coordinate in `0..8192`.
+    /// One to 225 X/Y chunk pairs in request order, each coordinate in `0..8192`.
     pub chunks: Vec<[i16; 2]>,
 }
 
@@ -149,7 +149,7 @@ impl ChunkObjectStateRequest {
     pub fn decode(body: &[u8]) -> Result<Self, Error> {
         let mut input = fields(body, 216)?;
         let count = usize::try_from(input.int()?).map_err(|_| Error::Length)?;
-        if !(2..=338).contains(&count) || !count.is_multiple_of(2) || input.0.len() != 2 * count {
+        if !(2..=450).contains(&count) || !count.is_multiple_of(2) || input.0.len() != 2 * count {
             return Err(Error::Length);
         }
         let mut chunks = Vec::with_capacity(count / 2);
@@ -158,18 +158,57 @@ impl ChunkObjectStateRequest {
             check_chunk(pair)?;
             chunks.push(pair);
         }
-        Ok(Self { chunks })
+        let request = Self { chunks };
+        request.check_window()?;
+        Ok(request)
+    }
+
+    /// Bounds the extended entry grid while preserving small incremental batches.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty or oversized lists. Above the original 13-wide limit
+    /// only distinct addresses from one 15-wide view can consume the extra budget.
+    fn check_window(&self) -> Result<(), Error> {
+        match self.chunks.len() {
+            1..=169 => return Ok(()),
+            170..=225 => {}
+            _ => return Err(Error::Length),
+        }
+        let left = self
+            .chunks
+            .iter()
+            .map(|p| p[0])
+            .min()
+            .ok_or(Error::Length)?;
+        let top = self
+            .chunks
+            .iter()
+            .map(|p| p[1])
+            .min()
+            .ok_or(Error::Length)?;
+        let mut rows = [0u16; 15];
+        for &[x, y] in &self.chunks {
+            let dx = x.abs_diff(left);
+            let row = rows
+                .get_mut(usize::from(y.abs_diff(top)))
+                .ok_or(Error::Length)?;
+            if dx >= 15 || *row & (1 << dx) != 0 {
+                return Err(Error::Length);
+            }
+            *row |= 1 << dx;
+        }
+        Ok(())
     }
 
     /// Builds a client envelope preserving the requested order. See [crate::environment].
     ///
     /// # Errors
     ///
-    /// Rejects counts outside one through 169 and out-of-world coordinates.
+    /// Rejects invalid view sizes, repeated or distant chunks in an extended
+    /// window and out-of-world coordinates.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        if !(1..=169).contains(&self.chunks.len()) {
-            return Err(Error::Length);
-        }
+        self.check_window()?;
         let count = i32::try_from(self.chunks.len() * 2).map_err(|_| Error::Length)?;
         let mut body = Vec::with_capacity(7 + self.chunks.len() * 4);
         body.extend([0x86, 0, 216]);

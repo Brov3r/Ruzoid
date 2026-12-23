@@ -25,9 +25,16 @@ Request chunk object states. N4128 begins with an i32 count of shorts, followed 
 
 The 145 client messages in M, N, L and R have between one and 169 pairs.
 N4128 carries 169 and N6188 carries one. The total size is seven bytes
-plus four per pair. Ruzoid checks that the count is even, within 2–338
+plus four per pair. Ruzoid checks that the count is even, within 2–450
 and agrees with the remaining bytes before allocating. Each chunk
 coordinate lies in `[0, 8192)` for the supported world bounds.
+The V session entered with width 15 and the server rejected the 907-byte
+initial request before capture started. Its size matches 225 pairs.
+V936 confirms a smaller moving window with 18 pairs. W189 contains
+the initial 225 distinct pairs with Y changing first. The client sends its accumulated short
+list in `GameClient` and `ChunkObjectStateRequestPacket`. For batches
+larger than the previous 13 by 13 limit Ruzoid requires distinct pairs
+inside one 15 by 15 window. The server independently checks visibility.
 `ChunkObjectStateRequestPacket` on the reference server cancels an empty
 reply when a loaded chunk has no object changes.
 

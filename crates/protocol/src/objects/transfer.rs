@@ -668,3 +668,170 @@ impl Pickup {
         })
     }
 }
+
+/// Non-stationary endpoint of a direct [StationTransfer]. See [StationTransfer::decode].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StationPeer {
+    /// A carried bag. Retrieve takes an item from the bag, Store puts one inside.
+    Bag(
+        /// Private endpoint and its direction relative to the bag.
+        BagTransfer,
+    ),
+    /// A whole loose instance consumed from the specified tile.
+    Floor(
+        /// Source to authorize on the world owner.
+        Pickup,
+    ),
+}
+
+/// One direct transfer involving an object slot and a bag or world item.
+///
+/// Both fields come from the same validated packet. See [Self::decode].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StationTransfer {
+    /// Exact kind-4 address, independent of any persistent object identity.
+    slot: equipment::Container,
+    /// Other endpoint, transaction reference and unique instance.
+    peer: StationPeer,
+}
+
+/// Direct bag and world-item requests from the stock Build 42 cursor.
+impl StationTransfer {
+    /// Reads one primary player's request `body` without authorizing the slot.
+    ///
+    /// The caller validates both endpoints, reach and instance ownership.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent identities, forged slots, invalid coordinates or
+    /// indices, unsupported routes and counts, truncated or extra bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::Phase, objects::{StationTransfer,StationPeer}};
+    /// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+    ///     "/tests/fixtures/equipment/floor-station.bin"));
+    /// let request = StationTransfer::decode(body)?;
+    /// assert!(matches!(request.peer(), StationPeer::Floor(_)));
+    /// assert_eq!(request.reply(OnlineId(4), Phase::Done(1000))?.len(), 39);
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        let (action, entry, mut r) = request(body)?;
+        let bag = |r: &mut Reader<'_>, route| -> Result<_, Error> {
+            if entry <= 0 || take::<3>(&mut r.0)? != [8, 0, 0] {
+                return Err(Error::Field);
+            }
+            let bag = ItemId(r.int()?);
+            if bag.0 <= 0 || bag.0 == entry {
+                return Err(Error::Field);
+            }
+            Ok(StationPeer::Bag(BagTransfer {
+                action,
+                item: ItemId(entry),
+                bag,
+                route,
+            }))
+        };
+        let source = match r.0.first() {
+            Some(8) => Some(bag(&mut r, BagRoute::Retrieve)?),
+            Some(2) if entry == -1 => {
+                take::<1>(&mut r.0)?;
+                let square = Square::read(&mut r)?;
+                let item = ItemId(r.int()?);
+                if item.0 <= 0 {
+                    return Err(Error::Field);
+                }
+                Some(StationPeer::Floor(Pickup {
+                    action,
+                    item,
+                    square,
+                }))
+            }
+            Some(4) => None,
+            _ => return Err(Error::Field),
+        };
+        if take::<1>(&mut r.0)? != [4] {
+            return Err(Error::Field);
+        }
+        let Square { x, y, z } = Square::read(&mut r)?;
+        let object = i16::from_be_bytes(take(&mut r.0)?);
+        let index = i16::from_be_bytes(take(&mut r.0)?);
+        if object < 0 || index < 0 {
+            return Err(Error::Index);
+        }
+        let slot = equipment::Container::Object {
+            square: [x, y, i32::from(z)],
+            object,
+            index,
+        };
+        let peer = match source {
+            Some(source) => source,
+            None => bag(&mut r, BagRoute::Store)?,
+        };
+        if r.0 != [0] {
+            return Err(Error::Field);
+        }
+        Ok(Self { slot, peer })
+    }
+
+    /// Returns the object endpoint from [Self::decode], including both indices.
+    pub fn slot(self) -> equipment::Container {
+        self.slot
+    }
+
+    /// Returns the other endpoint and transaction identity. See [Self::decode].
+    pub fn peer(self) -> StationPeer {
+        self.peer
+    }
+
+    /// Builds the ordered server `phase` for `player`. See [Self::decode].
+    ///
+    /// Done clears a consumed world object and retains the −1 entry sentinel.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a client phase, negative duration, invalid actor or address.
+    pub fn reply(self, player: OnlineId, phase: Phase) -> Result<Vec<u8>, Error> {
+        let (action, entry) = match self.peer {
+            StationPeer::Bag(bag) => (bag.action, bag.item.0),
+            StationPeer::Floor(pickup) => (pickup.action, -1),
+        };
+        reply(action, player, entry, phase, |w| {
+            match self.peer {
+                StationPeer::Bag(bag) if bag.route == BagRoute::Retrieve => bag.endpoint(w, player),
+                StationPeer::Bag(_) => {}
+                StationPeer::Floor(pickup) if matches!(phase, Phase::Accepted(_)) => {
+                    w.0.push(2);
+                    pickup.square.write(w)?;
+                    w.int(pickup.item.0);
+                }
+                StationPeer::Floor(_) => w.0.push(0),
+            }
+            let equipment::Container::Object {
+                square: [x, y, z],
+                object,
+                index,
+            } = self.slot
+            else {
+                return Err(Error::Field);
+            };
+            w.0.push(4);
+            Square {
+                x,
+                y,
+                z: i8::try_from(z).map_err(|_| Error::Field)?,
+            }
+            .write(w)?;
+            w.0.extend(object.to_be_bytes());
+            w.0.extend(index.to_be_bytes());
+            if let StationPeer::Bag(bag) = self.peer
+                && bag.route == BagRoute::Store
+            {
+                bag.endpoint(w, player);
+            }
+            Ok(())
+        })
+    }
+}

@@ -24,6 +24,7 @@ N5504 and N5506 each contain a private membership followed by the same
 five bytes for main tab zero on reliable unordered delivery. Ruzoid reserves
 two service slots for each participant before creating the conversation.
 
+N35975 also activates the main tab for the [faction founder](game-252-FactionCreate.md).
 See the [initial chat sequence](game-269-InitPlayerChat.md#initial-chat-sequence) for delivery order and verification limits.
 
 [Fixture tests](../../../crates/protocol/tests/welcome.rs) · [Reference joins](README.md#evidence-and-units)

@@ -430,3 +430,30 @@ fn broadcasts_and_world_devices() -> Result<(), Error> {
     assert!(Request::decode(&stop, lookup).is_err());
     Ok(())
 }
+
+/// Validates the yard client's faction creation fields after redaction.
+///
+/// # Errors
+///
+/// Propagates an unexpected packet decoding error.
+///
+/// # Panics
+///
+/// Fails on substituted identity, incomplete parameters or trailing bytes.
+#[test]
+fn yard_faction_request() -> Result<(), Error> {
+    let body = sample!("faction-v1557");
+    assert!(matches!(
+        Request::decode(body, lookup)?,
+        Request::CreateFaction {
+            title: "Oak",
+            owner: "ForestOwner"
+        }
+    ));
+    coverage::record(body);
+    for end in 0..body.len() {
+        assert!(Request::decode(&body[..end], lookup).is_err());
+    }
+    assert!(Request::decode(&[body, &[0]].concat(), lookup).is_err());
+    Ok(())
+}

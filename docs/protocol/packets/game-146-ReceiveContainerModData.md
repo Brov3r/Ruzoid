@@ -21,4 +21,19 @@ UTF uses a u16 byte count and UTF-8 data.
 Build 42.23.0 sources include `PacketTypes.PacketType.ReceiveContainerModData`,
 `ReceiveContainerModDataPacket`, `KahluaTableImpl.save`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
-Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+Other table shapes and the server-to-client direction remain **UNVERIFIED**.
+
+## Carton label
+
+The stock client sent V2320 after a container rename. The envelope
+contains kind 4, i32 X and Y in tiles, i8 floor, i16 object index 2,
+i16 compartment 0, i32 pair count 1, tag 0 and UTF key
+`cardboardbox_customContainerName`, tag 0 and UTF label.
+Ruzoid only accepts that single field on a known standalone carton
+in reach with an approved contents view. A stack like V2320 is valid
+wire input but lacks the required unambiguous server identity.
+Names must have 1–64 UTF-8 bytes with letters, digits, spaces, hyphens
+or underscores. The server rebuilds the table without accepting other
+keys, notifies authorized viewers and remembers the name by original
+carton address until server shutdown. There is no verified rollback
+packet for a client's local edit.

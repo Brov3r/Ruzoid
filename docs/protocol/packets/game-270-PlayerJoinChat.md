@@ -62,6 +62,7 @@ The server sent identical bodies in A696 and B586 with flag `40`
 | --- | ---: | --- | --- | ---: |
 | PlayerJoinChat, server channel | 270 | [157, 213) | [189, 245) | 56 |
 
-See the [initial chat sequence](game-269-InitPlayerChat.md#initial-chat-sequence) for delivery order and verification limits.
+The founding account also receives the faction channel in N35975. See
+[creation](game-252-FactionCreate.md) and the [initial chat sequence](game-269-InitPlayerChat.md#initial-chat-sequence).
 
 [Fixture tests](../../../crates/protocol/tests/welcome.rs) · [Reference joins](README.md#evidence-and-units)

@@ -31,7 +31,18 @@ simulation must check the sender's authority and choose the actual
 noise effect independently.
 
 All 785 M/N records leave animal stress off and zombie stress on.
-Ruzoid accepts only this combination.
+The general decoder accepts only this combination.
+
+V2107 contains a separate player shout variant immediately before
+[ShoutHey](game-177-PlaySound.md), with both stress flags set. Both
+radius and volume are 30, human stress, zombie ignore distance,
+zombie source and repetition are zero, and stress modifier is 1.
+Ruzoid checks the source, exact accepted tile and these constants.
+The noise alone has no effect. Only a matching authenticated vocal
+cue within one second can consume it once. A single sound policy
+decision controls both, with the noise limited to visible observers
+within 30 tiles. The server currently has no animal or zombie AI.
+Remote client handling of this particular pair remains **UNVERIFIED**.
 
 `WorldSoundPacket` checks ownership of a player source. It adds noise to
 the world simulation before forwarding to other fully connected peers
@@ -40,5 +51,5 @@ The caller must validate the source and radius against world state before
 forwarding any client fields. [PlayWorldSound](game-183-PlayWorldSound.md)
 uses a separate relevance rule for audible cues.
 
-**UNVERIFIED** — Animal sources, alternative stress flags, source lifetimes,
+**UNVERIFIED** — Animal sources, other stress flags, source lifetimes,
 gameplay effects and propagation.

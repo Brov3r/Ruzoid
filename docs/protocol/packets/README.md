@@ -9,6 +9,18 @@ A passing variant alone does not establish a playable session.
 
 [Game packets](#game-packets) · [Additional source layouts](#additional-source-layouts) · [RakNet messages](#raknet-messages) · [Framing](#framing) · [Evidence](#evidence-and-units)
 
+## Yard session V
+
+V identifies the local 2026-12-24 Build 42.23.0 no-Steam client on
+Ruzoid. Frame numbers are local to the loopback recording. Client requests
+provide evidence for those directions. Ruzoid replies do not establish
+official server behavior. The capture began after world entry.
+
+W is the follow-up with the same unmodified client and a fresh cache.
+W182 contains two stationary queries before publication. W189 is the
+complete initial grid. The client displayed a fedora and long skirt on
+the slot requested in W293 after a previously rejected approach.
+
 ## Game packets
 
 Game IDs are decimal. The complete envelope starts with `86` and a big-endian
