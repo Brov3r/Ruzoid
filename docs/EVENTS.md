@@ -58,6 +58,10 @@ Once submitted, the worker result determines the final `Applied` or `Rejected`
 notice even during departure or shutdown. An explicit veto or cancellation
 produces `Cancelled`. An invalid replacement produces `Rejected`.
 
+A policy veto settles the validated reference in its own session and
+counter before queuing the refusal. A repeated request for that reference
+cannot re-enter policy. A malformed request never consumes either counter.
+
 A veto or known failure sends the [timed rejection](protocol/packets/game-122-NetTimedAction.md#server-rejection)
 or the source-derived 120 refusal. A lost worker result or failed delivery
 after submission closes the session for reload. Each bag operation, including

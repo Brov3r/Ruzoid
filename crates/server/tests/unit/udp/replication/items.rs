@@ -523,6 +523,62 @@ fn cancellation_is_scoped_to_timed_actions() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Replaying a vetoed transfer must not buy another policy decision.
+///
+/// # Errors
+///
+/// Propagates setup, initial refusal and save errors.
+///
+/// # Panics
+///
+/// Fails on a repeat decision, an accepted replay or a changed ground claim.
+#[test]
+fn vetoed_transfer_replay() -> anyhow::Result<()> {
+    let mut scene = dropped()?;
+    let request = pickup(scene.item);
+    let events = Arc::get_mut(&mut scene.hub.events).unwrap();
+    events.before(0, |_, _| crate::events::Decision::Cancel);
+    scene.hub.dispatch(OWNER, &request)?;
+    assert!(scene.hub.dispatch(OWNER, &request).is_err());
+    scene.hub.decline_transfer(OWNER, &request);
+    assert_eq!(
+        drain(&mut scene.viewer, &mut transport()?)?,
+        [(1, reject_transfer(ActionId(8))?.to_vec())]
+    );
+    assert!(scene.hub.items.pending.is_empty());
+    assert!(scene.saved()?.get(scene.item).is_none());
+    Ok(())
+}
+
+/// A timed veto cannot be retried under a changed payload or reused in another action.
+///
+/// # Errors
+///
+/// Propagates setup, the first veto, transport and save decoding errors.
+///
+/// # Panics
+///
+/// Fails on a second decision, extra refusal, staged action or durable mutation.
+#[test]
+fn vetoed_timed_replay() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    let before = scene.saved()?.to_character()?;
+    let mut request = scene.unequip();
+    let events = Arc::get_mut(&mut scene.hub.events).unwrap();
+    events.before(0, |_, _| crate::events::Decision::Cancel);
+    scene.hub.dispatch(OWNER, &request)?;
+    let other = scene.live().items()[1].id();
+    request[57..61].copy_from_slice(&other.0.to_be_bytes());
+    assert!(scene.hub.dispatch(OWNER, &request).is_err());
+    assert_eq!(
+        drain(&mut scene.viewer, &mut transport()?)?,
+        [(1, reject_action(ActionId(8), OnlineId(4))?.to_vec())]
+    );
+    assert!(scene.hub.items.pending.is_empty());
+    assert_eq!(scene.saved()?.to_character()?, before);
+    Ok(())
+}
+
 /// Creates a new independent profile for the second player in `scene`.
 ///
 /// Returns the viewer for generation `peer` with online ID eight.

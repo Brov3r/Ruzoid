@@ -219,6 +219,11 @@ and transport delay.
 
 ## Server rejection
 
+A policy veto consumes the validated timed reference for this session
+even if the refusal cannot be queued. A replay cannot obtain a second
+decision. A client cancelling an accepted, unfinished action is a
+different case and does not settle a committed reference.
+
 U1039 and U1074 are `ISUnlockVehicleDoor` requests. U1041 and U1076
 accept them for 20 ms. U1043 and U1078 then reject references 34 and 35
 on reliable ordered channel 1. This is a seven-byte server ID 122, with

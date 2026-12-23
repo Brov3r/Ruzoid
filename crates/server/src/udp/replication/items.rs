@@ -1094,7 +1094,7 @@ impl Hub {
             self.cancel_item(from, Some(reference));
             return Ok(());
         }
-        let actor = self.members.get(&from).ok_or(Error::Index)?;
+        let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
         if self.items.pending.contains_key(&from) {
             return Err(Error::Field);
         }
@@ -1108,6 +1108,8 @@ impl Hub {
             .events
             .permits(request.event, Edit::Duration(&mut duration))
         {
+            // A veto is final even when the owner cannot receive the refusal.
+            actor.completed[usize::from(request.kind.transaction())] = Some(request.reference);
             tracing::debug!(
                 client_id = from.0,
                 action = ?request.event.action,

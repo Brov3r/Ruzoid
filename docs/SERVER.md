@@ -238,8 +238,8 @@ A drop requires an unworn, unheld item. Pickup requires the exact instance on a
 square already announced to this session. The actor must stay within one
 tile per horizontal axis on the same floor at acceptance and submission.
 The tick reserves the instance and square to prevent competing moves.
-Timed and transfer counters advance independently. A completed reference
-cannot immediately run again. A new connection has a fresh generation.
+Timed and transfer counters advance independently. A committed or policy-vetoed
+reference cannot immediately run again. A new connection has a fresh generation.
 
 The SQLite worker serializes and compares the previous character snapshot
 before replacement. It preserves the latest position at offsets 10 through

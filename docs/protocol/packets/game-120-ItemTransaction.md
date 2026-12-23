@@ -186,6 +186,11 @@ a stock client uses for those routes.
 
 ### Direct deposits and rejection
 
+Ruzoid consumes the authenticated session's transfer reference on a
+policy veto as well as on commit. Replaying a vetoed request cannot run
+the decision again or generate another refusal for that reference while
+it is current. The timed-action counter is independent.
+
 Build 42.23.0 `ItemTransactionPacket.parse/write` frames the two endpoints
 independently. `ContainerID.write/findObject` and `Transaction.updateItem`
 also allow a carried destination with another carried source or a loose
