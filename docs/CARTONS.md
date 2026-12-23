@@ -1,7 +1,7 @@
-# Empty carton persistence
+# Empty boxes, crates and small chests
 
 The [furniture cursor](protocol/packets/game-122-NetTimedAction.md#moving-stationary-furniture)
-can pick up a box and later place it in a separate action. These operations
+can pick up an empty container and later place it in a separate action. These operations
 share a stable storage key. The key consists of the reset ID, original tile,
 object index and compartment zero. Placement never creates a second loot
 source. The container stays initialized at its original key even while the
@@ -9,21 +9,25 @@ object is elsewhere.
 
 ## Supported operation
 
-Only a standalone cardboard box at object index 1 above a floor qualifies.
-The [carried item](protocol/packets/game-125-AddInventoryItemToContainer.md#carried-cardboard-boxes)
-uses the original sprite in the range 95248–95251. The server resolves
+Only a standalone object at index 1 above a floor qualifies.
+Supported [carried items](protocol/packets/game-125-AddInventoryItemToContainer.md#carried-crates)
+include cardboard boxes, small and ordinary wooden crates, military crates
+and small chests with the original sprite, name and weight. The server resolves
 the sprite from the map, checks the requested name and requires access
-to the current empty compartment. The cursor must supply no facing.
+to the current empty compartment. A chest requires its original direction
+on both pickup and placement. Other containers require an absent direction.
 Placement consumes an owned root item outside both hands. The destination
 must be the original address or a recognized clear floor at index 1.
 Removal uses [132](protocol/packets/game-132-RemoveItemFromSquare.md#stationary-furniture).
 Placement uses [129](protocol/packets/game-129-AddItemToMap.md#replacing-an-undamaged-cardboard-box)
 and [126](protocol/packets/game-126-RemoveInventoryItemFromContainer.md).
 
-The [offline scanner](../tools/map-discovery.md) recognizes 1,950 solitary
-cartons and 4,738 candidate bare floor tiles adjacent to at least one of
-them. The selected floor must also be free of dropped items and other
-storage when placing the box. The tick checks the spatial player index
+The [offline scanner](../tools/map-discovery.md) recognizes 4,775 solitary
+containers and 12,347 candidate clear floor tiles adjacent to at least
+one of them. The 1,960 cardboard boxes include both street locations from
+V600 and V1158, where the markings attach to the floor without taking a
+slot. The selected floor must also be free of dropped items and other
+storage when placing the container. The tick checks the spatial player index
 before accepting placement and again before dispatching the write. Delivery uses a two-second server default
 and a bounded [duration policy](EVENTS.md). A wrapped box cannot be used
 as a bag, equipped or dropped through a generic item transfer.
@@ -36,8 +40,10 @@ explored, so entering interaction range can trigger a disclosure check
 without another UI request. The stored loot key never comes from the
 client. Returning to the original tile removes the map difference.
 
-Ruzoid retains only pristine cartons. Repacking one uses the same
-server-built item form and fixed object parameters. The reference
+Ruzoid retains only pristine furniture. Repacking uses the same
+server-built item form and [sprite-specific parameters](protocol/packets/game-129-AddItemToMap.md#placing-a-crate).
+The [small chest](protocol/packets/game-129-AddItemToMap.md#placing-a-small-chest)
+uses a nonblocking object with its own condition table. The reference
 server can attach additional thumpable data on subsequent pickups.
 No client-supplied mod data, health, custom label or lock is imported.
 Support for those attributes requires a separate save variant.
@@ -72,10 +78,18 @@ carried package to its player's actual inventory before admission.
 
 ## Verification
 
+[Captured pickups](../crates/protocol/tests/moveables.rs) check three real
+client requests against exact object indices, directions and keys. The V600
+and V1158 requests were declined before these sites were included. The
+[world tests](../crates/world/tests/unit/furniture.rs) check these addresses,
+empty contents and valid placement independently of the cursor.
+
 [Two-session tests](../crates/server/tests/unit/udp/replication/items/cartons.rs)
 exercise the owner and observer sequences, cancellation, policy edits,
 lost range, repacking, fresh admission after movement and deposits at
-the new location. They use synthetic cursor packets.
+the new location. A replay of W978 checks a pickup on the south-facing small
+chest at `(15443, 2908, 0)` after emptying it, and rejects a forged direction.
+The placement on `(15443, 2909, 0)` and other cursor scenarios are synthetic.
 
 The [SQLite tests](../crates/server/tests/unit/profiles/inventory/cartons.rs)
 use the original tile `(10608, 9964, 1)` and adjacent floor
@@ -84,8 +98,8 @@ revision after return, a failed write after releasing an ID, conflicting
 floor items and inconsistent ownership at restart. These exercises use
 synthetic characters in memory. They do not measure client behavior.
 
-**UNVERIFIED** — live client acceptance of carried and placed carton
+**UNVERIFIED** — live client acceptance of carried and placed furniture
 records, observer ordering, additional object data on repeated moves
 and presentation after a chunk reload.
-The storage rules cover only approved single-tile cartons. They do
-not establish support for rotation, filled furniture or other sprites.
+The movement rules cover only approved single-tile boxes, crates and small chests.
+Rotation, filled furniture and other sprites remain unsupported.

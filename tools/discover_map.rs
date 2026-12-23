@@ -14,7 +14,7 @@ use std::{
 /// Interoperability tuple in the output's bytewise sort order.
 type Record = [u8; 9];
 
-/// Tile coordinates and a local carton variant, zero for an empty neighbor.
+/// Tile coordinates and a local furniture variant, zero for an empty neighbor.
 type Site = [u8; 6];
 
 /// Creates a data error without embedding any imported text.
@@ -114,26 +114,34 @@ impl<'a> Input<'a> {
 }
 
 /// Static facts needed to count objects and candidate slots on a square.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Tile {
     /// Unresolved or special object whose insertion is outside this subset.
     skip: bool,
     /// True for a solid floor, including the first object on supported tiles.
     floor: bool,
-    /// Full diamond footprint required for a carton placement candidate.
+    /// Full diamond footprint required for a furniture placement candidate.
     diamond: bool,
     /// Raised, obstructed or otherwise unsuitable floor.
     obstructed: bool,
-    /// Candidate variant from the four supported base sprite IDs.
+    /// Local base variant or the lower variant used by a stack replacement.
     carton: u8,
+    /// Expected negative sprite displacement for a supported upper layer.
+    replacement: i8,
+    /// Verified stack level above a base box, or zero for an ordinary sprite.
+    upper: u8,
     /// A movable sprite can qualify for the restricted furniture list.
     movable: bool,
-    /// True for an explicit cardboard box container declaration.
-    cardboard: bool,
+    /// Whether the installed container declaration matches the exact variant.
+    compartment: bool,
     /// Grid, custom implementation or tool requirement outside this subset.
     restricted: bool,
+    /// Validated face for a small chest requiring an exact orientation.
+    faced: bool,
     /// An attached floor decoration consumes no object slot.
     decoration: bool,
+    /// One of the four road edge markings inspected for the V pickup sites.
+    street_edge: bool,
     /// A wall decoration needs an earlier, matching anchor.
     overlay: bool,
     /// Light switches create a separate object even with a wall overlay flag.
@@ -164,12 +172,7 @@ impl Tile {
     ///
     /// Rejects nonnumeric capacity declarations.
     fn property(&mut self, key: &str, value: &str) -> Result<()> {
-        let capacity = || {
-            value
-                .parse::<u8>()
-                .map(|n| n.clamp(1, 32))
-                .map_err(|_| invalid())
-        };
+        let capacity = || value.parse::<u8>().map(|n| n.max(1)).map_err(|_| invalid());
         match key {
             "solidfloor" => self.floor = true,
             "diamondFloor" => self.diamond = true,
@@ -178,9 +181,16 @@ impl Tile {
                 self.obstructed = true
             }
             "IsMoveAble" => self.movable = true,
-            "SpriteGridPos" | "PickUpTool" | "PlaceTool" | "PickUpLevel" | "MoveType" => {
-                self.restricted = true
+            "Facing"
+                if matches!(
+                    (self.carton, value),
+                    (12, "S") | (13, "E") | (14, "N") | (15, "W")
+                ) =>
+            {
+                self.faced = true
             }
+            "SpriteGridPos" | "PickUpTool" | "PlaceTool" | "PickUpLevel" | "MoveType"
+            | "Facing" => self.restricted = true,
             "FloorOverlay" => self.decoration = true,
             "WallOverlay" => self.overlay = true,
             "lightswitch" => self.switch = true,
@@ -195,7 +205,14 @@ impl Tile {
             "Freezer" => self.freezer = true,
             "FreezerCapacity" => self.cold_capacity = capacity()?,
             "container" => {
-                self.cardboard = value == "cardboardbox";
+                self.compartment = matches!(
+                    (self.carton, value),
+                    (1..=4, "cardboardbox")
+                        | (5, "smallcrate")
+                        | (6..=7, "crate")
+                        | (8..=11, "militarycrate")
+                        | (12..=15, "locker")
+                );
                 self.profile = match value {
                     "wardrobe" => 1,
                     "dresser" | "sidetable" => 2,
@@ -220,22 +237,19 @@ impl Tile {
             {
                 self.skip = true
             }
-            "tree"
-            | "WallSE"
-            | "attachedSE"
-            | "doorN"
-            | "doorW"
-            | "windowN"
-            | "windowW"
-            | "WindowN"
-            | "WindowW"
-            | "DoubleDoor"
-            | "GarageDoor"
-            | "StackReplaceTileOffset"
-            | "signal"
-            | "CustomItem"
-            | "EntityScript"
-            | "EntityScriptName" => self.skip = true,
+            "StackReplaceTileOffset" => {
+                if self.replacement == 0 || value.parse::<i8>().ok() != Some(self.replacement) {
+                    self.skip = true;
+                } else {
+                    self.upper = match (self.carton, self.replacement) {
+                        (6..=7, -2) | (8..=11, -4) => 2,
+                        _ => 1,
+                    };
+                }
+            }
+            "tree" | "WallSE" | "attachedSE" | "doorN" | "doorW" | "windowN" | "windowW"
+            | "WindowN" | "WindowW" | "DoubleDoor" | "GarageDoor" | "signal" | "CustomItem"
+            | "EntityScript" | "EntityScriptName" => self.skip = true,
             _ => {}
         }
         Ok(())
@@ -254,13 +268,31 @@ impl Tile {
             && self.walls == 0
     }
 
-    /// Returns a supported unstacked carton variant before world changes.
+    /// Matches an attached road edge with no other recognized object properties.
+    fn marking(self) -> bool {
+        self == Self {
+            street_edge: true,
+            decoration: true,
+            ..Self::default()
+        }
+    }
+
+    /// Checks the unclamped Build 42 capacity for a known container.
+    fn box_capacity(self) -> bool {
+        self.compartment
+            && matches!(
+                (self.carton, self.capacity),
+                (1..=5, 25) | (6, 60) | (7, 40) | (8..=11, 50) | (12..=15, 10)
+            )
+    }
+
+    /// Returns a supported unstacked container before world changes.
     fn variant(self) -> Option<u8> {
-        (self.carton != 0
+        (self.replacement == 0
+            && self.faced == (12..=15).contains(&self.carton)
             && self.movable
-            && self.cardboard
             && !self.restricted
-            && self.capacity == 25
+            && self.box_capacity()
             && !self.floor
             && !self.freezer
             && !self.skip
@@ -305,12 +337,31 @@ fn definitions(media: &Path) -> Result<HashMap<String, Tile>> {
                     }
                     // A second definition replaces the earlier sprite. Only
                     // patch files keep the previous definition's properties.
-                    if file == "newtiledefinitions"
-                        && sheet_id == 94
-                        && sheet == "furniture_storage_02"
-                        && (16..=19).contains(&i)
-                    {
-                        tile.carton = u8::try_from(i - 15).map_err(|_| invalid())?;
+                    tile.street_edge = file == "newtiledefinitions"
+                        && sheet == "blends_street_01"
+                        && (8..=11).contains(&i);
+                    if file == "newtiledefinitions" {
+                        (tile.carton, tile.replacement) = match (sheet_id, sheet, i) {
+                            (94, "furniture_storage_02", 16..=19) => {
+                                (u8::try_from(i - 15).map_err(|_| invalid())?, 0)
+                            }
+                            (94, "furniture_storage_02", 24..=27) => {
+                                (u8::try_from(i - 23).map_err(|_| invalid())?, -8)
+                            }
+                            (94, "furniture_storage_02", 28..=31) => {
+                                (u8::try_from(i - 16).map_err(|_| invalid())?, 0)
+                            }
+                            (54, "location_shop_greenes_01", 35) => (5, 0),
+                            (6, "carpentry_01", 16..=21) => (
+                                if i < 19 { 6 } else { 7 },
+                                -i8::try_from((i - 16) % 3).map_err(|_| invalid())?,
+                            ),
+                            (190, "location_military_generic_01", 0..=5 | 8..=13) => (
+                                8 + u8::try_from(i / 8 * 2 + i % 2).map_err(|_| invalid())?,
+                                -i8::try_from(i % 8 / 2 * 2).map_err(|_| invalid())?,
+                            ),
+                            _ => (0, 0),
+                        };
                     }
                     tiles.entry(name).insert_entry(tile).into_mut()
                 };
@@ -436,6 +487,7 @@ impl Cell {
         let mut object = 0u8;
         let mut walls = 0;
         let mut anchor = false;
+        let mut stack = None;
         for raw in layers.as_chunks::<4>().0 {
             let idx = u32::from_le_bytes(*raw);
             let tile = self
@@ -443,6 +495,22 @@ impl Cell {
                 .get(usize::try_from(idx).map_err(|_| invalid())?)
                 .ok_or_else(invalid)?;
             let overlay = tile.overlay && !tile.switch;
+            // FixStackableObjects replaces the sprite in place. Require
+            // a consecutive matching base and the exact level displacement.
+            if tile.replacement != 0 {
+                let expected = match tile.carton {
+                    1..=4 => 1,
+                    n => n,
+                };
+                if tile.upper == 0 || !tile.box_capacity() || stack != Some((expected, tile.upper))
+                {
+                    out.truncate(start);
+                    break;
+                }
+                stack = Some((expected, tile.upper + 1));
+            } else {
+                stack = tile.variant().map(|n| (if n <= 4 { 1 } else { n }, 1));
+            }
             if tile.skip
                 || tile.floor != (object == 0)
                 || (overlay
@@ -485,7 +553,7 @@ impl Cell {
                         object,
                         slot,
                         kind,
-                        if capacity == 0 { 16 } else { capacity },
+                        if capacity == 0 { 16 } else { capacity.min(32) },
                     ]);
                 }
             }
@@ -494,17 +562,29 @@ impl Cell {
         Ok(())
     }
 
-    /// Returns a supported carton or bare floor at local `position` from exact `layers`.
+    /// Returns a supported container or bare floor at local `position` from exact `layers`.
     ///
-    /// Decorations and any other extra layers disqualify even a visually bare tile.
+    /// Up to two street edges can attach to the floor without consuming an
+    /// object index. Any other additional layer disqualifies the tile.
     fn site(&self, layers: &[u8], position: [u8; 3]) -> Option<Site> {
         let tile = |raw: &[u8; 4]| {
             self.tiles
                 .get(usize::try_from(u32::from_le_bytes(*raw)).ok()?)
         };
-        let kind = match layers.as_chunks::<4>() {
-            ([floor], []) if tile(floor)?.plain() => 0,
-            ([floor, object], []) if tile(floor)?.plain() => tile(object)?.variant()?,
+        let ([floor, rest @ ..], []) = layers.as_chunks::<4>() else {
+            return None;
+        };
+        if !tile(floor)?.plain() {
+            return None;
+        }
+        let objects = match rest {
+            [a, b, tail @ ..] if tile(a)?.marking() && tile(b)?.marking() => tail,
+            [a, tail @ ..] if tile(a)?.marking() => tail,
+            _ => rest,
+        };
+        let kind = match objects {
+            [] => 0,
+            [object] => tile(object)?.variant()?,
             _ => return None,
         };
         let [cx, cy] = self.origin;
@@ -610,9 +690,9 @@ fn include_floors(map: &Path, tiles: &HashMap<String, Tile>, sites: &mut Vec<Sit
         let cell = Cell::parse(&read(&header)?, [cx, cy], tiles)?;
         let pack = read(&map.join(format!("world_{cx}_{cy}.lotpack")))?;
         cell.scan(&pack, |layers, position| {
-            if layers.len() == 4
+            if layers.len() <= 12
                 && wanted.contains(&position)
-                && let Some(site) = cell.site(layers, position)
+                && let Some(site @ [_, _, _, _, _, 0]) = cell.site(layers, position)
             {
                 sites.push(site);
             }
@@ -685,8 +765,8 @@ fn main() -> Result<()> {
             |layers, position| {
                 cell.square(layers, position, &mut records)?;
                 if cartons.is_some()
-                    && layers.len() == 8
-                    && let Some(site) = cell.site(layers, position)
+                    && (8..=16).contains(&layers.len())
+                    && let Some(site @ [_, _, _, _, _, 1..=15]) = cell.site(layers, position)
                 {
                     if sites.len() >= 65_536 {
                         return Err(invalid());
@@ -715,7 +795,7 @@ fn main() -> Result<()> {
         File::create_new(path)?.write_all(sites.as_flattened())?;
         writeln!(
             io::stdout(),
-            "{boxes} cartons, {} empty neighbors",
+            "{boxes} furniture sites, {} empty neighbors",
             sites.len() - boxes
         )?;
     }

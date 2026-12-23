@@ -17,6 +17,75 @@ const ITEM: Package = Package {
     item: 700,
 };
 
+/// Replays both street locations from V600 and V1158 against the embedded map.
+///
+/// # Panics
+///
+/// Fails if a road marking changes the object index, a stack is admitted,
+/// or missing and nonempty contents can authorize a move.
+#[test]
+fn street_cartons_require_explored_empty_contents() {
+    for (square, expected, clear) in [
+        ([15438, 2908, 0], 95249, [15439, 2908, 0]),
+        ([15443, 2907, 0], 95251, [15444, 2907, 0]),
+    ] {
+        let origin = Address { square, object: 1 };
+        assert_eq!(sprite(origin), Some(expected));
+        assert_eq!(
+            sprite(Address {
+                object: 2,
+                ..origin
+            }),
+            None
+        );
+        let mut layout = Layout::default();
+        let source = layout.at(origin).unwrap();
+        for contents in [[None], [Some(1)]] {
+            assert_eq!(
+                layout.pick_up(source, ITEM, &contents),
+                Err(Error::Contents)
+            );
+        }
+        let held = layout.pick_up(source, ITEM, &[Some(0)]).unwrap();
+        let stack = Address {
+            square: [15439, 2907, 0],
+            object: 1,
+        };
+        assert_eq!(layout.place(held, ITEM, stack), Err(Error::Occupied));
+        let target = Address {
+            square: clear,
+            object: 1,
+        };
+        let placed = layout.place(held, ITEM, target).unwrap();
+        assert_eq!(placed.origin, origin);
+        assert_eq!(layout.at(target), Some(placed));
+    }
+}
+
+/// Preserves both stacked street compartments without admitting movable furniture.
+///
+/// # Panics
+///
+/// Fails if the two slots merge, grant movement or admit an extra container.
+#[test]
+fn street_stack_keeps_distinct_stationary_slots() {
+    let square = [15439, 2907, 0];
+    let layout = Layout::default();
+    for object in [1, 2] {
+        assert_eq!(storage::lookup(square, object, 0).unwrap().capacity, 25);
+        assert!(!storage::single(square, object));
+        let address = Address { square, object };
+        assert_eq!(sprite(address), None);
+        let state = layout.at(address).unwrap();
+        assert_eq!(state.origin, address);
+        assert_eq!(
+            layout.preview_pickup(state, ITEM, &[Some(0)]),
+            Err(Error::Occupied)
+        );
+    }
+    assert!(storage::lookup(square, 3, 0).is_none());
+}
+
 /// Exercises pickup, placement, restart and return to the original address.
 ///
 /// # Panics
@@ -88,8 +157,16 @@ fn carton_tiles() {
         if kind == 0 {
             assert!(!storage::occupied(square));
         } else {
-            assert!(kind <= 4);
-            assert_eq!(storage::lookup(square, 1, 0).unwrap().capacity, 25);
+            let origin = Address { square, object: 1 };
+            let expected = match (kind, sprite(origin)) {
+                (1..=4, Some(95248..=95251)) | (5, Some(54307)) => 25,
+                (12..=15, Some(95260..=95263)) => 10,
+                (6..=7, Some(5136 | 5139)) | (8..=11, Some(193536 | 193537 | 193544 | 193545)) => {
+                    32
+                }
+                _ => panic!("unknown furniture at {square:?}"),
+            };
+            assert_eq!(storage::lookup(square, 1, 0).unwrap().capacity, expected);
             assert!(storage::single(square, 1));
         }
     }

@@ -183,7 +183,7 @@ fn malformed_packs_fail_before_publication() {
     assert!(c.scan(&p, |_, _| Ok(())).is_err());
 }
 
-/// Checks strict floor and carton selection without admitting stacks or decorations.
+/// Checks strict floor and carton selection without admitting stacks or unknown decorations.
 ///
 /// # Errors
 ///
@@ -239,6 +239,137 @@ fn sites_require_exact_layers_and_supported_properties() -> Result<()> {
     c.tiles[0].property("FloorHeight", "OneThird")?;
     assert!(c.site(&words(&[0]), pos).is_none());
     assert!(c.site(&words(&[0, 2]), pos).is_none());
+    Ok(())
+}
+
+/// Checks street paint on candidate floors and beneath cartons as in V600 and V1158.
+///
+/// # Panics
+///
+/// Fails if markings consume a slot, obscure obstacles or allow mixed stacks.
+#[test]
+fn street_markings_attach_only_to_the_floor() {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    c.tiles.push(Tile {
+        street_edge: true,
+        decoration: true,
+        ..Tile::default()
+    });
+    c.tiles.push(Tile {
+        carton: 2,
+        compartment: true,
+        movable: true,
+        profile: 6,
+        capacity: 25,
+        ..Tile::default()
+    });
+    let pos = [0, 0, 0];
+    for layers in [&[0, 2][..], &[0, 2, 2]] {
+        assert_eq!(c.site(&words(layers), pos), Some([41, 0, 38, 0, 0, 0]));
+        let mut objects = layers.to_vec();
+        objects.push(3);
+        let source = words(&objects);
+        assert_eq!(c.site(&source, pos), Some([41, 0, 38, 0, 0, 2]));
+        let mut records = Vec::new();
+        c.square(&source, pos, &mut records).unwrap();
+        assert_eq!(records, [[41, 0, 38, 0, 0, 1, 0, 6, 25]]);
+    }
+    for layers in [
+        &[2, 3][..],
+        &[0, 3, 2],
+        &[0, 2, 3, 3],
+        &[0, 2, 1],
+        &[0, 2, 2, 2],
+    ] {
+        assert!(c.site(&words(layers), pos).is_none());
+    }
+    c.tiles[2].obstructed = true;
+    assert!(c.site(&words(&[0, 2, 3]), pos).is_none());
+}
+
+/// Keeps separate stationary slots for verified stacks while forbidding movement.
+///
+/// # Errors
+///
+/// Propagates unexpected property or slot decoding errors.
+///
+/// # Panics
+///
+/// Fails if a missing, mismatched or unsupported upper layer admits any slot.
+#[test]
+fn stacked_crates_keep_each_slot() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    let pos = [0, 0, 0];
+    for (offset, level) in [(0, "0"), (-1, "-1"), (-2, "-2"), (-1, "-2")] {
+        let mut tile = Tile {
+            carton: 6,
+            replacement: offset,
+            ..Tile::default()
+        };
+        tile.property("container", "crate")?;
+        tile.property("ContainerCapacity", "60")?;
+        if offset == 0 {
+            tile.property("IsMoveAble", "")?;
+        } else {
+            tile.property("StackReplaceTileOffset", level)?;
+        }
+        c.tiles.push(tile);
+    }
+    let mut out = Vec::new();
+    for layers in [
+        &[0, 3][..],
+        &[0, 2, 4],
+        &[0, 1, 3],
+        &[0, 2, 5],
+        &[0, 2, 3, 3],
+    ] {
+        c.square(&words(layers), pos, &mut out)?;
+        assert!(out.is_empty());
+    }
+    let layers = words(&[0, 2, 3, 4]);
+    c.square(&layers, pos, &mut out)?;
+    assert_eq!(out, [1, 2, 3].map(|i| [41, 0, 38, 0, 0, i, 0, 6, 32]));
+    assert!(c.site(&layers, pos).is_none());
+    assert_eq!(c.site(&words(&[0, 2]), pos), Some([41, 0, 38, 0, 0, 6]));
+    Ok(())
+}
+
+/// Requires the original face and compartment on the chest observed in W978.
+///
+/// # Errors
+///
+/// Propagates unexpected property decoding errors.
+///
+/// # Panics
+///
+/// Fails if a missing, incorrect or unrecognized face allows movement.
+#[test]
+fn chest_requires_the_original_face() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    let mut chest = Tile {
+        carton: 12,
+        ..Tile::default()
+    };
+    chest.property("IsMoveAble", "")?;
+    chest.property("container", "locker")?;
+    chest.property("ContainerCapacity", "10")?;
+    c.tiles.push(chest);
+    let layers = words(&[0, 2]);
+    let pos = [0; 3];
+    assert!(c.site(&layers, pos).is_none());
+    for face in ["N", "E", "W", "", "SW"] {
+        c.tiles[2] = chest;
+        c.tiles[2].property("Facing", face)?;
+        assert!(c.site(&layers, pos).is_none());
+    }
+    c.tiles[2] = chest;
+    c.tiles[2].property("Facing", "S")?;
+    assert_eq!(c.site(&layers, pos), Some([41, 0, 38, 0, 0, 12]));
+    c.tiles[2].property("container", "crate")?;
+    assert!(c.site(&layers, pos).is_none());
     Ok(())
 }
 

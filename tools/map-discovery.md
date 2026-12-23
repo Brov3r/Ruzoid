@@ -44,29 +44,59 @@ Selected room hints also specialize storage and counters. Capacities and profile
 are Ruzoid policy. The output contains no room names, sprite identifiers, textures,
 item tables or raw game data.
 
-The reference run processed 4,065 cells and found 213,547 unique addresses,
-including 10,599 secondary slots. The 1,921,923-byte output has SHA-256
-`1b43352212e4ec57e05ae3b8f3bfa387b752d9686913f69079a5f706ec2ba6ab`.
+The reference run processed 4,065 cells and found 220,260 unique addresses
+on 202,124 squares, including 10,599 secondary slots. The 1,982,340-byte
+output has SHA-256
+`f22685409e82c19d1513c66e1643544a80c851d4a3970cda5390dcb8719217d0`.
+
+The scanner recognizes a limited set of stacks. `IsoGridSquare.FixStackableObjects`
+replaces an upper sprite in place, preserving the object index. Each level must
+immediately follow the expected lower level of the same family. The tool checks
+the container, original capacity and `StackReplaceTileOffset` against these
+Build 42.23.0 definitions before limiting local capacity to 32.
+
+| Sheet | Upper sprites | Offset by level |
+| --- | --- | --- |
+| `furniture_storage_02` | 24–27 | −8 |
+| `carpentry_01` | 17–18, 20–21 | −1, −2 |
+| `location_military_generic_01` | 2–5, 10–13 | −2, −4 |
+
+A gap, repeated level or mismatched upper sprite excludes the whole square.
+The extra addresses support stationary access only. Moving stacks would
+require tracking the remaining objects and their updated indices.
 
 ## Optional carton sites
 
 The third argument enables a separate file of six-byte records. Omit it to
 produce the original slot file alone. The first five bytes have the same X, Y
 and Z encoding and sort order as the slot file. Byte five is zero for a bare
-neighbor, or 1–4 for a carton whose sprite ID equals 95247 plus that byte.
+neighbor. Other values select the original sprite in the following table.
 
-The first pass requires exactly one solid diamond floor and one of the four
-movable single-tile cartons with a capacity of 25, at object index 1 and
-container slot 0. Additional layers, even floor overlays, disqualify the tile.
+| Value | Furniture | Sprite IDs in order | Candidates |
+| --- | --- | --- | ---: |
+| 1–4 | Cardboard box | 95248–95251 | 1,960 |
+| 5 | Small wooden crate | 54307 | 23 |
+| 6–7 | Wooden crate | 5136, 5139 | 2,451 |
+| 8–11 | Military crate | 193536, 193537, 193544, 193545 | 56 |
+| 12–15 | Small chest facing S, E, N, W | 95260–95263 | 285 |
+
+The first pass requires one solid diamond floor and one movable single-tile
+container at object index 1 and slot 0. It checks the original compartment
+type and capacity, rejects tool requirements and permits a facing only on
+the matching small chest. At most two `blends_street_01` markings 8–11 can
+appear directly above the floor. `CellLoader` attaches these `FloorOverlay`
+sprites without inserting another object, consistent with the V600 and V1158
+[client requests](../docs/protocol/packets/game-122-NetTimedAction.md#moving-stationary-furniture).
+All other additional layers exclude a movement candidate.
 The floor excludes obstructions, height offsets, transparent and selected
 natural or roof surfaces. See `IsoGridSquare.isFree` and `TreatAsSolidFloor`.
 The second pass checks only cells containing the eight same-level neighbors
-of these cartons. It retains only neighboring squares with the floor alone.
+of these objects. It retains neighboring floors with no other objects.
 Coordinates are unique even for overlapping neighborhoods or cell boundaries.
 
-The reference scan found 1,950 cartons and 4,738 bare neighbors in 40,128
-bytes. Of these cartons, 1,825 have at least one listed bare neighbor. The
-file SHA-256 is `d6601487161e89639f541a2c43b6df99cf961b28cb656ffb0f3c3c827ca34c8f`.
+The reference scan found 4,775 single objects and 12,347 bare neighbors in
+102,732 bytes. Of these objects, 4,539 have at least one listed bare neighbor.
+The file SHA-256 is `eee734451915546958c5b7cc37af1f2fd3d4648f1722911ee8695662c865e26d`.
 These are static candidates. Neither reachability, current occupants, container
 contents nor a valid action is guaranteed. Recheck all live conditions before
 moving furniture, including intervening walls and diagonal obstructions.
@@ -99,7 +129,7 @@ The following paths are relative to the read-only local `.decompiled/zombie/` tr
 The scanner expects 4,065 paired headers and packs under `maps/Muldraugh, KY`
 with `fixed2x=true`. It discards the entire square for unknown sprites, unresolved
 wall overlays, additional floors and selected special cases such as doors,
-windows, trees, stack replacement and scripted entities. Unsupported container
+windows, trees, unsupported stack replacements and scripted entities. Unsupported container
 types produce no primary slot.
 
 **UNVERIFIED** — These source-derived candidates have not been exhaustively

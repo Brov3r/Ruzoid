@@ -24,7 +24,7 @@
 use crate::{simulation::PlayerId, storage};
 use std::collections::HashMap;
 
-/// Sorted tile facts with zero for bare floors or a one-based carton variant.
+/// Sorted tile facts with zero for bare floors or a one-based furniture variant.
 static TILES: &[[u8; 6]] = include_bytes!("../data/cartons.bin").as_chunks::<6>().0;
 
 /// Finds an unambiguous single-object tile or adjacent clear floor in the base map.
@@ -40,10 +40,20 @@ fn tile(address: Address) -> Option<u8> {
     TILES.get(i).map(|[_, _, _, _, _, kind]| *kind)
 }
 
-/// Returns the known cardboard box sprite for `origin`, if any. See [crate::furniture].
+/// Returns the exact furniture sprite for `origin`, if movable. See [crate::furniture].
 pub fn sprite(origin: Address) -> Option<i32> {
-    let id = tile(origin)?;
-    (1..=4).contains(&id).then_some(95247 + i32::from(id))
+    match tile(origin)? {
+        id @ 1..=4 => Some(95247 + i32::from(id)),
+        5 => Some(54307),
+        6 => Some(5136),
+        7 => Some(5139),
+        8 => Some(193536),
+        9 => Some(193537),
+        10 => Some(193544),
+        11 => Some(193545),
+        id @ 12..=15 => Some(95248 + i32::from(id)),
+        _ => None,
+    }
 }
 
 /// Tests a bare floor `destination` against base geometry. See [crate::furniture].
