@@ -11,8 +11,8 @@ mod inventory;
 pub(crate) use inventory::floor_drops;
 /// Atomic inventory snapshots and bounded world item storage on the SQLite worker.
 pub(crate) use inventory::{
-    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, pickup_inventory, restore_inventory,
-    save_inventory,
+    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, pickup_inventory, replace_floor_bag,
+    restore_inventory, save_inventory,
 };
 
 /// Creates the character store on the migrated `db` before network startup.

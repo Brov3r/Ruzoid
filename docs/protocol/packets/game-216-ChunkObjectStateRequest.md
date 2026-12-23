@@ -52,5 +52,10 @@ the session and checks newly visible strips on accepted chunk crossings.
 These checks and ID 216 use the same per-session placement set and paced
 queue. Neither path treats a repeated request as evidence of unloading.
 
+When a previously announced bag returns to range, a nearby request can
+also drain deferred child changes. A new session instead receives the latest
+placement once. A request outside the permitted window never subscribes
+the requester to a container or reveals its contents.
+
 **UNVERIFIED** — Larger grids, modified object state and unloading then
 revisiting the same dropped instance.

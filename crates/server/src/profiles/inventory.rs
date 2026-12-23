@@ -5,6 +5,7 @@ use anyhow::{Context, ensure};
 use protocol::{
     character::{Clothing, Definitions, Inventory},
     equipment::{Item, ItemId},
+    login::Error,
     objects::{Square, floor_item, reindex_floor},
 };
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -168,6 +169,28 @@ fn field<const N: usize>(body: &[u8], offset: usize) -> anyhow::Result<[u8; N]> 
 
 /// Validates the cached envelope against the canonical item and location.
 impl FloorDrop {
+    /// Rebuilds the cached placement for a server-owned `bag` with edited contents.
+    ///
+    /// The square, object index, tile offsets and original drop time are preserved.
+    /// The caller validates the bag tree and its ownership before staging the edit.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a damaged cache, a non-container, a different instance or dictionary
+    /// key and any replacement that cannot be encoded as a floor item.
+    pub(crate) fn with_contents(&self, bag: &Clothing) -> Result<Self, Error> {
+        if !bag.is_bag() || bag.id() != self.item || self.record.get(..2) != bag.record().get(..2) {
+            return Err(Error::Field);
+        }
+        let (index, offset, age) = self.validate().map_err(|_| Error::Field)?;
+        Ok(Self {
+            square: self.square,
+            item: self.item,
+            body: floor_item(bag.item(), self.square, index, offset, age)?,
+            record: bag.record().to_vec(),
+        })
+    }
+
     /// Returns the saved insertion index in the square's object list.
     ///
     /// # Errors
@@ -182,12 +205,13 @@ impl FloorDrop {
 
     /// Rebuilds the message with the protocol encoder before storage or publication.
     ///
+    /// Returns the object index, XYZ offsets in tiles and drop time in world hours.
     /// The caller separately validates definitions against the world's dictionary.
     ///
     /// # Errors
     ///
     /// Rejects inconsistent identities, sizes, coordinates and placement data.
-    fn validate(&self) -> anyhow::Result<()> {
+    fn validate(&self) -> anyhow::Result<(i32, [f32; 3], f64)> {
         let n = self.record.len();
         ensure!(
             (8..=4096).contains(&n) && self.body.len() == n + 56,
@@ -216,6 +240,38 @@ impl FloorDrop {
             floor_item(item, self.square, index, offset, age)? == self.body,
             "inconsistent floor envelope"
         );
+        Ok((index, offset, age))
+    }
+
+    /// Replaces only the contents of this placement in world `reset_id` on `db`.
+    ///
+    /// The caller checks `replacement` against this placement before opening
+    /// the transaction. Updating the original row keeps square order stable.
+    ///
+    /// # Errors
+    ///
+    /// A stale or missing placement or failed write requires the caller to roll
+    /// back the transaction, including the character update.
+    fn update_bag(&self, db: &Connection, reset_id: i32, replacement: &Self) -> anyhow::Result<()> {
+        let Square { x, y, z } = self.square;
+        let changed = db
+            .prepare_cached(
+                "UPDATE floor_drops SET record=?1,body=?2
+                 WHERE reset_id=?3 AND item_id=?4 AND x=?5 AND y=?6 AND z=?7
+                   AND record=?8 AND body=?9",
+            )?
+            .execute(params![
+                replacement.record,
+                replacement.body,
+                reset_id,
+                self.item.0,
+                x,
+                y,
+                z,
+                self.record,
+                self.body
+            ])?;
+        ensure!(changed == 1, "floor bag no longer matches");
         Ok(())
     }
 
@@ -423,7 +479,43 @@ pub(crate) fn pickup_inventory(
     )
 }
 
-/// A borrowed placement on one side of the inventory transaction.
+/// Commits one direct transfer between a floor bag and `player` on `db`.
+///
+/// In world `reset_id`, `placements` contains the exact old and new caches
+/// of the same bag. The tick owner validates both trees and the location of
+/// `moved`. The worker verifies its serialized group in the two placements
+/// and in the character snapshots `previous` and `next`. The most recent
+/// movement checkpoint survives even if it arrived after staging.
+///
+/// # Errors
+///
+/// Rejects a changed placement, incompatible saves, mismatched transfers,
+/// stale snapshots or a failed write without committing either update.
+pub(crate) fn replace_floor_bag(
+    db: &mut Connection,
+    player: PlayerId,
+    reset_id: i32,
+    previous: &[u8],
+    next: &[u8],
+    placements: (&FloorDrop, &FloorDrop),
+    moved: &Clothing,
+) -> anyhow::Result<()> {
+    let (source, replacement) = placements;
+    replace(
+        db,
+        player,
+        reset_id,
+        previous,
+        next,
+        Some(Transfer::Bag {
+            source,
+            replacement,
+            moved,
+        }),
+    )
+}
+
+/// Borrowed placements and transfer evidence for one inventory transaction.
 #[derive(Clone, Copy)]
 enum Transfer<'a> {
     /// A new floor placement taken from the player's inventory.
@@ -436,6 +528,111 @@ enum Transfer<'a> {
         /// Exact source to claim.
         &'a FloorDrop,
     ),
+    /// Edit a container without removing it from its square.
+    Bag {
+        /// Exact placement to compare with the stored row.
+        source: &'a FloorDrop,
+        /// New contents in the same placement.
+        replacement: &'a FloorDrop,
+        /// Server-owned child, including any descendants.
+        moved: &'a Clothing,
+    },
+}
+
+/// Checks the serialized evidence for a transfer before any write.
+impl Transfer<'_> {
+    /// Verifies the one-item group exchanged between `previous`, `next` and the floor.
+    ///
+    /// Only the tick owner resolves definitions, membership and worn slots.
+    /// Fixed-width hand references can change without altering the save size.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent floor metadata, substituted or duplicated groups
+    /// and size changes incompatible with this transfer.
+    fn validate(self, previous: &[u8], next: &[u8]) -> anyhow::Result<()> {
+        let (with, without, group, extra) = match self {
+            Self::Drop(entry) | Self::Pickup(entry) => {
+                entry.validate()?;
+                let group = single_group(&entry.record)?;
+                if matches!(self, Self::Drop(_)) {
+                    (previous, next, group, 0)
+                } else {
+                    (next, previous, group, 0)
+                }
+            }
+            Self::Bag {
+                source,
+                replacement,
+                moved,
+            } => {
+                source.validate()?;
+                replacement.validate()?;
+                // Compare exact bytes outside the ID 129 length and record.
+                // This preserves even the sign of a floating-point zero.
+                ensure!(
+                    source.item == replacement.item
+                        && source.item != moved.id()
+                        && source.square == replacement.square
+                        && source.record.get(..7) == replacement.record.get(..7)
+                        && source.body.get(..25) == replacement.body.get(..25)
+                        && source.body.get(29 + source.record.len()..)
+                            == replacement.body.get(29 + replacement.record.len()..),
+                    "floor bag placement changed"
+                );
+                let group = single_group(moved.record())?;
+                let deposit = source.record.len() < replacement.record.len();
+                let (full, empty) = if deposit {
+                    (replacement, source)
+                } else {
+                    (source, replacement)
+                };
+                ensure!(
+                    full.record.len() == empty.record.len() + group.len()
+                        && moves_one_group(&full.record, &empty.record, &group),
+                    "transfer must change one floor bag group"
+                );
+                if deposit {
+                    // A direct deposit can also remove a UTF location and a short slot.
+                    (previous, next, group, moved.garment().location.len() + 4)
+                } else {
+                    (next, previous, group, 0)
+                }
+            }
+        };
+        let expected = without.len() + group.len();
+        ensure!(
+            (with.len() == expected || with.len() == expected + extra)
+                && moves_one_group(with, without, &group),
+            "transfer must move exactly one inventory record"
+        );
+        Ok(())
+    }
+}
+
+/// Frames an authoritative `record` as one complete version-253 inventory group.
+///
+/// # Errors
+///
+/// Rejects a record length outside the signed group size field.
+fn single_group(record: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let size = i32::try_from(record.len())?;
+    let mut group = Vec::with_capacity(8 + record.len());
+    group.extend(1_i32.to_be_bytes());
+    group.extend(size.to_be_bytes());
+    group.extend_from_slice(record);
+    Ok(group)
+}
+
+/// Returns whether `group` occurs once in `with` and never in `without`.
+///
+/// The caller constructs a nonempty length-prefixed group from a server record.
+fn moves_one_group(with: &[u8], without: &[u8], group: &[u8]) -> bool {
+    with.windows(group.len())
+        .filter(|row| *row == group)
+        .count()
+        == 1
+        && !without.windows(group.len()).any(|row| row == group)
 }
 
 /// Replaces `previous` with `next` for `player` on `db` in world `reset_id`.
@@ -461,26 +658,7 @@ fn replace(
         );
     }
     if let Some(change) = transfer {
-        let (entry, with, without) = match change {
-            Transfer::Drop(entry) => (entry, previous, next),
-            Transfer::Pickup(entry) => (entry, next, previous),
-        };
-        entry.validate()?;
-        // A bag and each child use the same one-item group framing. Moving
-        // a child changes only fixed-width counts and lengths in its ancestors.
-        let mut group = 1_i32.to_be_bytes().to_vec();
-        group.extend(i32::try_from(entry.record.len())?.to_be_bytes());
-        group.extend_from_slice(&entry.record);
-        ensure!(
-            with.len() == without.len() + group.len()
-                && with
-                    .windows(group.len())
-                    .filter(|row| *row == group)
-                    .count()
-                    == 1
-                && !without.windows(group.len()).any(|row| row == group),
-            "transfer must move exactly one inventory record"
-        );
+        change.validate(previous, next)?;
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let stored = load_character(&tx, player, reset_id)?.context("missing inventory owner")?;
@@ -515,6 +693,11 @@ fn replace(
     match transfer {
         Some(Transfer::Drop(entry)) => entry.insert(&tx, reset_id)?,
         Some(Transfer::Pickup(entry)) => entry.claim(&tx, reset_id)?,
+        Some(Transfer::Bag {
+            source,
+            replacement,
+            ..
+        }) => source.update_bag(&tx, reset_id, replacement)?,
         None => {}
     }
     tx.commit()?;

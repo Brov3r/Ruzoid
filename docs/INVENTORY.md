@@ -107,6 +107,32 @@ check the observer projection, generation changes and release before drop.
 Other container types, generated loot and grouped identical children remain
 unsupported.
 
+## Bags on the ground
+
+The server accepts [a direct child transfer](protocol/packets/game-120-ItemTransaction.md)
+between the authenticated root inventory and a placed schoolbag. The
+ground endpoint names the parent instance and the exact square. The entry
+identifies the child. Taking the entire parent uses a separate request.
+Both trees must have disjoint IDs before the change. Depositing an equipped
+child releases its worn slot and hands in the same operation. The server
+keeps descendants together and checks both candidate trees before acceptance.
+
+The worker compares the previous character and complete placement in one
+SQLite transaction. The placement keeps its original order, offsets and
+creation time. A stale record or failed write rolls back both changes.
+The owner receives both container updates. Nearby previous viewers receive
+only the public child addition or removal, queued behind the original bag.
+New viewers get the current placement. Returning viewers receive outstanding
+changes in order. A deposit followed by withdrawal of the same child while
+out of range cancels out. A withdrawal followed by a deposit may replace a
+subtree and retains both messages. This bounds delayed updates per viewer
+and bag by the initial and final direct children. Pickup and departure clear
+the corresponding subscriptions.
+
+The [server scenarios](../crates/server/tests/unit/udp/replication/items/ground.rs)
+use synthetic endpoints. Client behavior on these routes, actual unload
+and reload, and the official action duration are **UNVERIFIED**.
+
 ## Current ownership checks
 
 * Startup reads one character at a time for the active reset before opening

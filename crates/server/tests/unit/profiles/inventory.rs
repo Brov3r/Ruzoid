@@ -161,6 +161,213 @@ fn schoolbag_transfers_survive_reload() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Moves a worn or held subtree into a placed bag and retrieves it after reload.
+///
+/// # Errors
+///
+/// Propagates setup, valid transfers and restoration failures.
+///
+/// # Panics
+///
+/// Fails on lost descendants, stale equipment, changed placement or position loss.
+#[test]
+fn placed_bag_keeps_its_slot_and_latest_checkpoint() -> anyhow::Result<()> {
+    for worn in [false, true] {
+        let (mut db, definitions, mut inventory) = packed_inventory()?;
+        let owner = PlayerId(1);
+        let child = ItemId(2);
+        inventory.move_from_bag(ItemId(1), child)?;
+        let mut bag = inventory.take(ItemId(1))?;
+        let moved = inventory.get(child).unwrap().clone();
+        if worn {
+            inventory.set_worn(child, true)?;
+        } else {
+            inventory.equip(child, protocol::equipment::Hand::Both)?;
+        }
+        creation(owner, &inventory)?.execute(&db)?;
+        let before = inventory.to_character()?;
+        let mut source = placement(&bag)?;
+        let offset = [0.25, 0.75, 0.125];
+        source.body = floor_item(bag.item(), source.square, 1, offset, 42.5)?;
+        for (id, index) in [(4, 0), (1, 1), (5, 2)] {
+            if id == 1 {
+                source.insert(&db, 17)?;
+            } else {
+                let mut other = placement(&Clothing::schoolbag(ItemId(id), &definitions)?)?;
+                reindex_floor(&mut other.body, index)?;
+                other.insert(&db, 17)?;
+            }
+        }
+        let position = [100.25, 200.75, 1.0];
+        save_position(&db, owner, 17, position)?;
+        inventory.clear_hands(child)?;
+        inventory.set_worn(child, false)?;
+        inventory.deposit_on_ground(&mut bag, child)?;
+        let after = inventory.to_character()?;
+        let full = source.with_contents(&bag)?;
+        assert_eq!(
+            full.body,
+            floor_item(bag.item(), source.square, 1, offset, 42.5)?
+        );
+        replace_floor_bag(
+            &mut db,
+            owner,
+            17,
+            &before,
+            &after,
+            (&source, &full),
+            &moved,
+        )?;
+
+        let stored = load_character(&db, owner, 17)?.unwrap();
+        assert_eq!(stored.position, position);
+        let mut restored = Inventory::from_character(&stored.bytes, &definitions)?;
+        assert!(restored.items().is_empty());
+        assert_eq!(restored.hand_ids(), [None, None]);
+        let mut placements = restore_inventory(&db, 17, &definitions)?;
+        assert_eq!(
+            placements.iter().map(|(p, _)| p.item.0).collect::<Vec<_>>(),
+            [4, 1, 5]
+        );
+        let (current, contents) = &mut placements[1];
+        assert_eq!(current.body, full.body);
+        assert_eq!(contents.record(), bag.record());
+        restored.withdraw_from_ground(contents, child)?;
+        let empty = current.with_contents(contents)?;
+        assert_eq!(empty.body, source.body);
+        replace_floor_bag(
+            &mut db,
+            owner,
+            17,
+            &after,
+            &restored.to_character()?,
+            (current, &empty),
+            &moved,
+        )?;
+        let saved = load_character(&db, owner, 17)?.unwrap();
+        assert_eq!(saved.position, position);
+        let returned = Inventory::from_character(&saved.bytes, &definitions)?;
+        assert_eq!(returned.get(child).unwrap().record(), moved.record());
+        assert!(!returned.worn(child) && !returned.held(child));
+        assert_eq!(
+            restore_inventory(&db, 17, &definitions)?[1].0.body,
+            source.body
+        );
+    }
+    Ok(())
+}
+
+/// Rejects a stale withdrawal and rolls back a failed bag write after changing a character.
+///
+/// # Errors
+///
+/// Propagates setup, legitimate writes and inspection failures.
+///
+/// # Panics
+///
+/// Fails if two claims succeed, an old character overwrites a new one or the
+/// injected SQLite error leaves either owner partially updated.
+#[test]
+fn placed_bag_competing_withdrawals_and_rollback() -> anyhow::Result<()> {
+    let (mut db, definitions, mut inventory) = packed_inventory()?;
+    let mut bag = inventory.take(ItemId(1))?;
+    let source = placement(&bag)?;
+    source.insert(&db, 17)?;
+    let empty = inventory.to_character()?;
+    for actor in [PlayerId(1), PlayerId(2)] {
+        creation(actor, &inventory)?.execute(&db)?;
+    }
+    inventory.withdraw_from_ground(&mut bag, ItemId(2))?;
+    let moved = inventory.get(ItemId(2)).unwrap();
+    let full = inventory.to_character()?;
+    let replacement = source.with_contents(&bag)?;
+    let withdraw = |db: &mut Connection, actor| {
+        replace_floor_bag(db, actor, 17, &empty, &full, (&source, &replacement), moved)
+    };
+    db.execute_batch(
+        "CREATE TRIGGER blocked_bag BEFORE UPDATE ON floor_drops
+         BEGIN SELECT RAISE(ABORT, 'injected floor failure'); END;",
+    )?;
+    let winner = PlayerId(1);
+    let contender = PlayerId(2);
+    assert!(
+        withdraw(&mut db, winner)
+            .unwrap_err()
+            .to_string()
+            .contains("injected floor failure")
+    );
+    assert_eq!(load_character(&db, winner, 17)?.unwrap().bytes, empty);
+    assert_eq!(floor_drops(&db, 17)?[0].body, source.body);
+    db.execute_batch("DROP TRIGGER blocked_bag")?;
+    withdraw(&mut db, winner)?;
+    assert!(withdraw(&mut db, winner).is_err());
+    assert!(withdraw(&mut db, contender).is_err());
+    assert_eq!(load_character(&db, winner, 17)?.unwrap().bytes, full);
+    assert_eq!(load_character(&db, contender, 17)?.unwrap().bytes, empty);
+    assert_eq!(
+        restore_inventory(&db, 17, &definitions)?[0].0.body,
+        replacement.body
+    );
+    Ok(())
+}
+
+/// Rejects incompatible floor caches, substituted children and changed placement metadata.
+///
+/// # Errors
+///
+/// Propagates setup and encoding errors outside deliberate mismatches.
+///
+/// # Panics
+///
+/// Fails if an invalid edit changes either the character or the floor cache.
+#[test]
+fn placed_bag_rejects_substitutions() -> anyhow::Result<()> {
+    let (mut db, definitions, mut inventory) = packed_inventory()?;
+    let mut bag = inventory.take(ItemId(1))?;
+    let source = placement(&bag)?;
+    source.insert(&db, 17)?;
+    let owner = PlayerId(1);
+    creation(owner, &inventory)?.execute(&db)?;
+    let before = inventory.to_character()?;
+    inventory.withdraw_from_ground(&mut bag, ItemId(2))?;
+    let moved = inventory.get(ItemId(2)).unwrap();
+    let belt = inventory.in_bag(ItemId(2), ItemId(3)).unwrap();
+    assert!(source.with_contents(moved).is_err());
+    assert!(placement(belt)?.with_contents(belt).is_err());
+    let after = inventory.to_character()?;
+    let apply = |db: &mut Connection, next: &[u8], target: &FloorDrop, child: &Clothing| {
+        replace_floor_bag(db, owner, 17, &before, next, (&source, target), child)
+    };
+    let valid = source.with_contents(&bag)?;
+    assert!(apply(&mut db, &after, &valid, belt).is_err());
+    assert!(apply(&mut db, &before, &valid, moved).is_err());
+    let mut enlarged = after.clone();
+    enlarged.push(0);
+    assert!(apply(&mut db, &enlarged, &valid, moved).is_err());
+    let wrong = placement(&Clothing::schoolbag(ItemId(6), &definitions)?)?;
+    assert!(apply(&mut db, &after, &wrong, moved).is_err());
+    let normal = [0.5, 0.5, 0.0];
+    for (x, index, offset, age) in [
+        (101, 0, normal, 1.0),
+        (100, 1, normal, 1.0),
+        (100, 0, [0.25, 0.5, 0.0], 1.0),
+        (100, 0, normal, 1.5),
+    ] {
+        let mut changed = source.with_contents(&bag)?;
+        changed.square.x = x;
+        changed.body = floor_item(bag.item(), changed.square, index, offset, age)?;
+        changed.validate()?;
+        assert!(apply(&mut db, &after, &changed, moved).is_err());
+    }
+    let mut damaged = source.with_contents(&bag)?;
+    damaged.body.pop();
+    assert!(damaged.with_contents(&bag).is_err());
+    assert!(apply(&mut db, &after, &damaged, moved).is_err());
+    assert_eq!(load_character(&db, owner, 17)?.unwrap().bytes, before);
+    assert_eq!(floor_drops(&db, 17)?[0].body, source.body);
+    Ok(())
+}
+
 /// Detects a duplicate between a floor bag's deepest child and a second backpack.
 ///
 /// # Errors

@@ -233,6 +233,7 @@ those limits. [Policies](EVENTS.md) may change the duration before acceptance.
 | Root → bag (120) | 288 ms | Private root removal (126), bag addition (125), Done |
 | Bag → root or another bag (120) | 720 ms | Private bag removal (126), addition (125), Done |
 | Bag → floor (120) | 1200 ms | Private bag removal (126), placement (129), Done |
+| Root ↔ bag on the ground (120) | 1000 ms | Removal (126), addition (125), private Done. Only the ground endpoint is public. |
 | Drop (120) | 10 ms | Private removal (126), placement (129), Done |
 | Pick up (120) | 1000 ms | Square removal (132), private addition (125), Done |
 
@@ -252,6 +253,11 @@ cannot reject the active operation. Direct bag-to-bag moves, the release
 during deposit, the final clothing layer and cross-slot conflicts remain
 **UNVERIFIED** with a stock client.
 The server does not generate loot or issue bags at creation.
+
+The [ground bag](INVENTORY.md#bags-on-the-ground) duration is local policy.
+Transferring a child requires a known placement, an up-to-date view, and
+the same distance checks as a pickup. The tick reserves the whole square,
+including the parent bag. The stock client's response is **UNVERIFIED**.
 
 A drop requires an unworn, unheld item. Pickup requires the exact instance on a
 square already announced to this session. The actor must stay within one
@@ -278,7 +284,9 @@ the current reset. Conflicting copies prevent startup without rewriting
 the saves. See [storage and migration costs](INVENTORY.md#scaling-and-a-possible-migration).
 Limits remain 16 items per square and 4096 per reset.
 
-Nearby players receive shared placements. An indexed removal goes only
+The visibility index selects recipients by the committed tile even if the
+actor has left. The complete automatic chunk window receives live placements,
+including its outer tiles. An indexed removal goes only
 to sessions that were sent the placement. Initial publication and accepted
 chunk crossings schedule persisted placements in the nearby window. Chunk
 requests (216) share the same per-generation deduplication set. Each ordered

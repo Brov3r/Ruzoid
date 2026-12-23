@@ -96,6 +96,13 @@ targets that instance and removes the same index.
 T3903 also inserts a loose world object after a [bag removal](game-126-RemoveInventoryItemFromContainer.md).
 The 423-byte envelope carries a 367-byte [child record](game-125-AddInventoryItemToContainer.md#carried-bag).
 
+For a bag that stays on the ground, changing one child replaces the cached
+placement for future observers. Its tile, offsets, insertion index and age
+stay fixed. Existing observers receive a container change through
+[125](game-125-AddInventoryItemToContainer.md) or
+[126](game-126-RemoveInventoryItemFromContainer.md). A second 129 would
+insert a duplicate object. This combination is **UNVERIFIED** on stock clients.
+
 **UNVERIFIED** — entity-bearing items, extended placement, the two other
 object classes and persistent world-object reconciliation.
 

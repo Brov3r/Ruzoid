@@ -20,8 +20,8 @@ use protocol::{
     },
     login::Error,
     objects::{
-        BagDeposit, BagRoute, BagTransfer, DepositSource, Object, Pickup, Response, Square,
-        floor_item, reindex_floor, reject_transfer, transfer_rejection,
+        BagDeposit, BagRoute, BagTransfer, DepositSource, GroundBagTransfer, Object, Pickup,
+        Response, Square, floor_item, reindex_floor, reject_transfer, transfer_rejection,
     },
     raknet::Channel,
 };
@@ -67,6 +67,20 @@ impl Job {
         let player = self.player;
         let reset = self.reset;
         match &self.transfer {
+            Some(Transfer::GroundBag {
+                source,
+                replacement,
+                moved,
+                ..
+            }) => profiles::replace_floor_bag(
+                db,
+                player,
+                reset,
+                &previous,
+                &next,
+                (source, replacement),
+                moved,
+            ),
             Some(Transfer::Pickup { source, .. }) => {
                 profiles::pickup_inventory(db, player, reset, &previous, &next, source)
             }
@@ -107,6 +121,19 @@ impl Job {
 /// The precise record reserved on one square until the worker replies.
 #[derive(Clone)]
 enum Transfer {
+    /// Change one child without removing or reinserting its parent.
+    GroundBag {
+        /// Exact placement observed at reservation time.
+        source: Arc<FloorDrop>,
+        /// New placement with identical location and creation time.
+        replacement: Arc<FloorDrop>,
+        /// Complete validated bag after the move.
+        contents: Clothing,
+        /// Immutable transferred instance checked by the worker.
+        moved: Clothing,
+        /// Public child change for existing viewers.
+        change: BagChange,
+    },
     /// Insert the instance removed from the actor.
     Drop(
         /// New canonical placement.
@@ -126,7 +153,9 @@ impl Transfer {
     /// Returns the record whose square cannot be changed by another transaction.
     fn record(&self) -> &FloorDrop {
         match self {
-            Self::Drop(row) | Self::Pickup { source: row, .. } => row,
+            Self::Drop(row)
+            | Self::Pickup { source: row, .. }
+            | Self::GroundBag { source: row, .. } => row,
         }
     }
 }
@@ -202,6 +231,17 @@ impl Placed {
     }
 }
 
+/// A committed change to the direct contents of one placed bag.
+#[derive(Clone)]
+struct BagChange {
+    /// Stable child identity, independent of bag and placement index.
+    item: ItemId,
+    /// True for an insertion, false for a removal.
+    deposit: bool,
+    /// Shared ID 125 or 126 with no player inventory endpoint.
+    body: Body,
+}
+
 /// One active proposal per player and a chunk index for persisted floor items.
 #[derive(Default)]
 pub(super) struct Store {
@@ -217,11 +257,27 @@ pub(super) struct Store {
     viewers: HashMap<ItemId, HashSet<SessionId>>,
     /// Per-observer paced delivery scoped to the current session.
     loading: HashMap<SessionId, VecDeque<Body>>,
+    /// Changes missed outside the window, keyed by container and generation.
+    deferred: HashMap<(ItemId, SessionId), Vec<BagChange>>,
 }
 
 /// Returns the chunk key for `square` in the current Build 42 grid.
 fn chunk(square: Square) -> [i32; 2] {
     [square.x / 8, square.y / 8]
+}
+
+/// Returns the center of the automatic floor window for an approved `position`.
+fn floor_center([x, y, _]: [f32; 3]) -> [i32; 2] {
+    // Approved tile coordinates are finite and in 0..65536.
+    [x, y].map(|tile| (tile / 8.0).floor() as i32)
+}
+
+/// Tests whether `square` belongs to the chunks loaded automatically by `member`.
+fn in_floor_window(member: &Presence, square: Square) -> bool {
+    let [x, y] = chunk(square);
+    let [cx, cy] = floor_center(member.position);
+    let radius = i32::from((member.width / 2).min(6));
+    (x - cx).abs() <= radius && (y - cy).abs() <= radius
 }
 
 /// Tests horizontal proximity and floor against the last accepted `position`.
@@ -258,6 +314,11 @@ enum Operation {
         /// Requested occupancy.
         Hand,
     ),
+    /// Move a direct child across a placed container boundary.
+    GroundBag(
+        /// Authenticated actor's proposed endpoints and instance.
+        GroundBagTransfer,
+    ),
     /// Move between the root and a bag, or directly between two bags.
     Bag {
         /// The endpoint used for the private content update.
@@ -288,6 +349,7 @@ impl Operation {
     /// Returns the affected square for a transfer, otherwise no ground mutation.
     fn square(self) -> Option<Square> {
         match self {
+            Self::GroundBag(request) => Some(request.square),
             Self::Drop { square, .. }
             | Self::Pickup {
                 request: Pickup { square, .. },
@@ -301,7 +363,7 @@ impl Operation {
     fn transaction(self) -> bool {
         matches!(
             self,
-            Self::Bag { .. } | Self::Pickup { .. } | Self::Drop { .. }
+            Self::Bag { .. } | Self::GroundBag(_) | Self::Pickup { .. } | Self::Drop { .. }
         )
     }
 
@@ -473,6 +535,32 @@ impl Proposal {
                     to: Location::Bag(bag),
                 },
             )
+        } else if let Ok(request) = GroundBagTransfer::decode(body) {
+            if !actor.known_items.contains(&request.bag) {
+                return Err(Error::Index);
+            }
+            let ground = Location::GroundBag {
+                bag: request.bag,
+                square: request.square,
+            };
+            let (from, to) = if request.deposit {
+                (Location::Inventory, ground)
+            } else {
+                (ground, Location::Inventory)
+            };
+            (
+                Operation::GroundBag(request),
+                request.action,
+                request.item,
+                Action::Move {
+                    item: request.item,
+                    reference: request.action,
+                    unequip: request.deposit
+                        && (inventory.worn(request.item) || inventory.held(request.item)),
+                    from,
+                    to,
+                },
+            )
         } else if let Ok(request) = Pickup::decode(body) {
             (
                 Operation::Pickup {
@@ -598,6 +686,57 @@ impl Proposal {
             })
         };
         let (accept, transfer) = match self.kind {
+            Operation::GroundBag(request) => {
+                let session = self.event.session;
+                if !store
+                    .viewers
+                    .get(&request.bag)
+                    .is_some_and(|ids| ids.contains(&session))
+                    || store.deferred.contains_key(&(request.bag, session))
+                {
+                    return Err(Error::Index);
+                }
+                let placed = store
+                    .square(request.square)
+                    .find(|entry| entry.row.item == request.bag && entry.garment.is_bag())
+                    .ok_or(Error::Index)?;
+                let mut contents = placed.garment.clone();
+                let moved = if request.deposit {
+                    next.set_worn(item, false)?;
+                    next.clear_hands(item)?;
+                    next.deposit_on_ground(&mut contents, item)?;
+                    inventory.get(item)
+                } else {
+                    next.withdraw_from_ground(&mut contents, item)?;
+                    next.get(item)
+                }
+                .ok_or(Error::Index)?
+                .clone();
+                let change = BagChange {
+                    item,
+                    deposit: request.deposit,
+                    body: request.update(moved.item())?.into(),
+                };
+                if request.deposit {
+                    replies.push(encode(Packet::Remove { target: root, item })?);
+                    replies.push(change.body.clone());
+                } else {
+                    replies.push(change.body.clone());
+                    replies.push(root_addition(&moved)?);
+                }
+                let replacement = Arc::new(placed.row.with_contents(&contents)?);
+                replies.push(request.reply(id, Phase::Done(millis))?.into());
+                (
+                    request.reply(id, Phase::Accepted(millis))?.into(),
+                    Some(Transfer::GroundBag {
+                        source: placed.row.clone(),
+                        replacement,
+                        contents,
+                        moved,
+                        change,
+                    }),
+                )
+            }
             Operation::Bag { request, deposit } => {
                 let phases = |phase| match deposit {
                     Some(direct) => direct.reply(id, phase),
@@ -833,10 +972,11 @@ impl Store {
         }
     }
 
-    /// Schedules `entry` once for `member` and registers its removal subscription.
+    /// Schedules `entry` once for `member` or flushes changes missed outside the window.
     fn announce(
         viewers: &mut HashMap<ItemId, HashSet<SessionId>>,
         loading: &mut HashMap<SessionId, VecDeque<Body>>,
+        deferred: &mut HashMap<(ItemId, SessionId), Vec<BagChange>>,
         session: SessionId,
         member: &mut Presence,
         entry: &Placed,
@@ -844,6 +984,10 @@ impl Store {
         if member.known_items.insert(entry.row.item) {
             viewers.entry(entry.row.item).or_default().insert(session);
             Self::enqueue(loading, session, member, entry.body.clone());
+        } else if let Some(changes) = deferred.remove(&(entry.row.item, session)) {
+            for change in changes {
+                Self::enqueue(loading, session, member, change.body);
+            }
         }
     }
 }
@@ -874,15 +1018,8 @@ impl Hub {
         let Some(member) = self.members.get_mut(&session) else {
             return;
         };
-        let center = |[x, y, _]: [f32; 3]| {
-            [x, y].map(|tile| {
-                // Approved coordinates are finite and in 0..65536. The integral
-                // chunk index is exactly representable in both formats.
-                (tile / 8.0).floor() as i32
-            })
-        };
-        let [cx, cy] = center(member.position);
-        let previous = old.map(center);
+        let [cx, cy] = floor_center(member.position);
+        let previous = old.map(floor_center);
         if previous == Some([cx, cy]) {
             return;
         }
@@ -900,6 +1037,7 @@ impl Hub {
                         Store::announce(
                             &mut self.items.viewers,
                             &mut self.items.loading,
+                            &mut self.items.deferred,
                             session,
                             member,
                             entry,
@@ -944,6 +1082,7 @@ impl Hub {
                 Store::announce(
                     &mut self.items.viewers,
                     &mut self.items.loading,
+                    &mut self.items.deferred,
                     session,
                     member,
                     entry,
@@ -958,6 +1097,7 @@ impl Hub {
             self.items.loading.remove(&from);
             if let Some(member) = self.members.get(&from) {
                 for id in &member.known_items {
+                    self.items.deferred.remove(&(*id, from));
                     if let Some(viewers) = self.items.viewers.get_mut(id) {
                         viewers.remove(&from);
                     }
@@ -1311,6 +1451,7 @@ impl Hub {
             chunks,
             viewers,
             loading,
+            deferred,
             ..
         } = &mut self.items;
         let viewers_for_item = viewers.entry(drop.item).or_default();
@@ -1318,24 +1459,91 @@ impl Hub {
             owner.known_items.insert(drop.item);
             viewers_for_item.insert(session);
         }
-        let mut observers: Vec<_> = self.index.observers(session).collect();
-        if !self.members.contains_key(&session) {
-            // A submitted transaction can outlive the departing actor's spatial entry.
-            observers.extend(self.members.keys().copied());
-        }
-        for observer in observers {
+        let (Ok(x), Ok(y)) = (u16::try_from(drop.square.x), u16::try_from(drop.square.y)) else {
+            tracing::error!(item_id = drop.item.0, square = ?drop.square, "invalid committed drop coordinates");
+            return;
+        };
+        // The actor may have moved or left while SQLite was committing.
+        for observer in self.index.observers_at([x, y]) {
+            if observer == session {
+                continue;
+            }
             if let Some(member) = self.members.get_mut(&observer)
-                && (f64::from(member.position[0]) - f64::from(drop.square.x)).abs()
-                    < f64::from(member.width) * 4.0
-                && (f64::from(member.position[1]) - f64::from(drop.square.y)).abs()
-                    < f64::from(member.width) * 4.0
+                && (in_floor_window(member, drop.square)
+                    || ((member.position[0] - f32::from(x)).abs() < f32::from(member.width) * 4.0
+                        && (member.position[1] - f32::from(y)).abs()
+                            < f32::from(member.width) * 4.0))
                 && let Some(entries) = chunks.get(&chunk(drop.square))
             {
                 for entry in entries
                     .iter()
                     .filter(|entry| entry.row.square == drop.square)
                 {
-                    Store::announce(viewers, loading, observer, member, entry);
+                    Store::announce(viewers, loading, deferred, observer, member, entry);
+                }
+            }
+        }
+    }
+
+    /// Updates the committed `source` in place with `replacement`.
+    ///
+    /// Only known viewers need the public `change`. The acting `session` already
+    /// receives it in transaction order. A later introduction uses the new snapshot.
+    fn publish_ground_bag(
+        &mut self,
+        session: SessionId,
+        source: &FloorDrop,
+        replacement: Placed,
+        change: BagChange,
+    ) {
+        let Store {
+            chunks,
+            viewers,
+            loading,
+            deferred,
+            ..
+        } = &mut self.items;
+        let Some(entry) = chunks.get_mut(&chunk(source.square)).and_then(|entries| {
+            entries
+                .iter_mut()
+                .find(|e| e.row.item == source.item && e.row.square == source.square)
+        }) else {
+            tracing::error!(client_id = session.0, bag_id = source.item.0, square = ?source.square,
+                "reserved bag missing after inventory commit");
+            return;
+        };
+        *entry = replacement;
+        for &observer in viewers.get(&source.item).into_iter().flatten() {
+            if observer == session {
+                continue;
+            }
+            let Some(member) = self.members.get_mut(&observer) else {
+                continue;
+            };
+            let key = (source.item, observer);
+            if in_floor_window(member, source.square) {
+                if let Some(changes) = deferred.remove(&key) {
+                    for prior in changes {
+                        Store::enqueue(loading, observer, member, prior.body);
+                    }
+                }
+                Store::enqueue(loading, observer, member, change.body.clone());
+            } else {
+                // A child added then removed was never visible. Keep removal then
+                // addition in order because the returning subtree may have changed.
+                // This bounds history by the original and final direct children.
+                let changes = deferred.entry(key).or_default();
+                if !change.deposit
+                    && let Some(index) = changes
+                        .iter()
+                        .position(|old| old.deposit && old.item == change.item)
+                {
+                    changes.remove(index);
+                    if changes.is_empty() {
+                        deferred.remove(&key);
+                    }
+                } else {
+                    changes.push(change.clone());
                 }
             }
         }
@@ -1369,6 +1577,7 @@ impl Hub {
         }
         if let Some(viewers) = self.items.viewers.remove(&source.item) {
             for observer in viewers {
+                self.items.deferred.remove(&(source.item, observer));
                 if let Some(member) = self.members.get_mut(&observer) {
                     member.known_items.remove(&source.item);
                     if observer != session {
@@ -1430,6 +1639,20 @@ impl Hub {
             }
             Some(Transfer::Pickup { source, removal }) => {
                 self.publish_pickup(session, &source, pending.placements, removal);
+            }
+            Some(Transfer::GroundBag {
+                source,
+                replacement,
+                contents,
+                change,
+                ..
+            }) => {
+                self.publish_ground_bag(
+                    session,
+                    &source,
+                    Placed::new(replacement, contents),
+                    change,
+                );
             }
             None => {}
         }

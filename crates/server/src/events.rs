@@ -23,6 +23,13 @@ pub(crate) enum Location {
         /// Parent item ID, independent of the embedded container number.
         ItemId,
     ),
+    /// Direct contents of a known world item, distinct from picking up the bag.
+    GroundBag {
+        /// Identity of the container that remains on the ground.
+        bag: ItemId,
+        /// Reserved location of that container.
+        square: Square,
+    },
     /// Nearby, reserved world square.
     Floor(
         /// Tile where one item appears or disappears.
@@ -79,7 +86,7 @@ pub(crate) enum Action {
         /// Timed action reference on this generation.
         reference: ActionId,
     },
-    /// One ownership change involving a carried bag.
+    /// One ownership change involving a carried or placed bag.
     Move {
         /// Instance moving with its complete subtree.
         item: ItemId,

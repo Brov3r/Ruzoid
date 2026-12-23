@@ -41,7 +41,7 @@ keeps the login policy distinct from the announcement of a visible player.
 | Sound, 177, 183 or 184 | Tick after owner and cue validation, including a nearby same-floor tile for 183 | None | Suppress the sound relay. |
 | Equip, 122 | Tick after resolving a root item and staging the requested hand(s), including any worn layer removal | Duration | Preserve both hands and clothing. |
 | Release, 122 | Tick after resolving a held item, including a short release before placement | Duration | Retain every reference to that item. |
-| Move, 120 | Tick after checking the exact carried parent, subtree, capacity and any ground claim | Duration | Preserve source, destination and subtree together. |
+| Move, 120 | Tick after checking the direct parent, subtree, capacity and any ground claim. A ground bag carries its own immutable ID and square. | Duration | Preserve source, destination and subtree together. |
 | Unequip, 122 | Tick before accepting a worn garment removal | Duration | Leave clothing and inventory untouched. |
 | Wear, 122 | Tick after validating the owned garment, free slot and save bounds | Duration | Preserve worn references and appearance. |
 | Drop, 120 | Tick before accepting an owned inventory item for a nearby tile | Duration | Leave inventory and floor untouched. |

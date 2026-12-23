@@ -7,6 +7,9 @@ use super::*;
 use crate::events::Decision;
 use Location::{Bag, Floor, Inventory as Root};
 
+#[path = "ground.rs"]
+mod ground;
+
 /// First issued schoolbag, initially empty.
 const FIRST: ItemId = ItemId(701);
 /// Second issued schoolbag, also used as a nested destination.
@@ -210,6 +213,13 @@ fn request(reference: u8, item: ItemId, from: Location, to: Location) -> Vec<u8>
     body.extend(entry.to_be_bytes());
     for (source, endpoint) in [(true, from), (false, to)] {
         match endpoint {
+            Location::GroundBag { bag, square } => {
+                body.push(2);
+                body.extend(square.x.to_be_bytes());
+                body.extend(square.y.to_be_bytes());
+                body.extend(square.z.to_be_bytes());
+                body.extend(bag.0.to_be_bytes());
+            }
             Root => body.extend([7, 0, 0]),
             Bag(id) => {
                 body.extend([8, 0, 0]);
@@ -269,9 +279,11 @@ fn perform(
     millis: u64,
 ) -> anyhow::Result<()> {
     let body = request(reference, item, from, to);
-    let status = |phase| match BagTransfer::decode(&body) {
-        Ok(route) => route.reply(ONLINE, phase),
-        Err(_) => BagDeposit::decode(&body)?.reply(ONLINE, phase),
+    let ground = GroundBagTransfer::decode(&body).ok();
+    let status = |phase| match (ground, BagTransfer::decode(&body)) {
+        (Some(route), _) => route.reply(ONLINE, phase),
+        (_, Ok(route)) => route.reply(ONLINE, phase),
+        _ => BagDeposit::decode(&body)?.reply(ONLINE, phase),
     };
     let event = movement(reference, item, from, to);
     let started = Notice::Started(event, Duration::from_millis(millis));
@@ -285,7 +297,23 @@ fn perform(
         [(1, status(Phase::Accepted(ms))?)]
     );
     let root = Container::Inventory(Actor::Online(ONLINE));
+    let deposit = if matches!(to, Location::GroundBag { .. }) {
+        Some(
+            ground
+                .unwrap()
+                .update(scene.live().get(item).unwrap().item())?,
+        )
+    } else {
+        None
+    };
     let removal = match from {
+        Location::GroundBag { .. } => {
+            let mut removal = vec![0x86, 0, 126];
+            removal.extend(&body[15..29]);
+            removal.extend([0, 1]);
+            removal.extend(item.0.to_be_bytes());
+            removal
+        }
         Root => Packet::Remove { target: root, item }.encode()?,
         Bag(bag) => BagTransfer {
             action: ActionId(reference),
@@ -298,6 +326,7 @@ fn perform(
     };
     scene.commit()?;
     let addition = match to {
+        Location::GroundBag { .. } => deposit.unwrap(),
         Root => Packet::Add {
             target: root,
             groups: vec![Group {
