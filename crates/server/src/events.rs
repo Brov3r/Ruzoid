@@ -13,9 +13,25 @@ use protocol::{
 use std::time::Duration;
 use world::simulation::{PlayerId, SessionId};
 
+/// One storage slot on a server-declared map object.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct StationKey {
+    /// Validated location in the active world.
+    pub(crate) square: Square,
+    /// Nonnegative index in this square's object list.
+    pub(crate) object: i16,
+    /// Nonnegative container index on the object.
+    pub(crate) index: i16,
+}
+
 /// An immutable endpoint resolved from the actor's current ownership tree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Location {
+    /// Storage on a previously disclosed map object.
+    Stationary(
+        /// Immutable position and both indices.
+        StationKey,
+    ),
     /// Actor's root inventory.
     Inventory,
     /// Carried container with a verified direct membership change.
@@ -40,6 +56,24 @@ pub(crate) enum Location {
 /// A validated action with immutable target and correlation data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
+    /// Pick up or place an empty carton without changing its storage identity.
+    Furniture {
+        /// Correlation in the timed action namespace.
+        reference: protocol::equipment::ActionId,
+        /// Fixed base address across all placements.
+        origin: world::furniture::Address,
+        /// Validated source or placement tile.
+        square: Square,
+        /// Reserved or consumed root inventory instance.
+        item: protocol::equipment::ItemId,
+        /// True for conversion to an inventory item.
+        pickup: bool,
+    },
+    /// First authorized disclosure of stationary contents to this generation.
+    ContainerContents(
+        /// Registered object and container on the current square.
+        StationKey,
+    ),
     /// Password verification succeeded, world transfer has yet to start.
     Admission(
         /// Database identity established by the account worker.

@@ -1,4 +1,4 @@
-//! Persistent IPv4 server and offline account commands.
+//! Persistent IPv4 server and local account and container commands.
 //!
 //! Settings, logs and persistent data live beside the running executable.
 //! See `docs/SERVER.md` for configuration and account maintenance.
@@ -46,11 +46,19 @@ fn main() -> anyhow::Result<()> {
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         match args.as_slice() {
+            ["container", "register", fields @ ..] => {
+                profiles::initialize(&db)?;
+                let world = bootstrap::restore(&db)?;
+                profiles::register_station(&db, world.reset_id, fields)?;
+                return Ok(());
+            }
             ["account", action @ ("create" | "verify"), name] => accounts::run(&db, action, name)?,
             ["account", "ban", name] => accounts::ban(&db, name, Some(""))?,
             ["account", "ban", name, reason] => accounts::ban(&db, name, Some(reason))?,
             ["account", "unban", name] => accounts::ban(&db, name, None)?,
-            _ => anyhow::bail!("usage: server [account create|verify|ban|unban NAME [REASON]]"),
+            _ => anyhow::bail!(
+                "usage: server [account create|verify|ban|unban NAME [REASON] | container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]]"
+            ),
         }
         tracing::info!("account operation completed");
         return Ok(());
@@ -60,10 +68,13 @@ fn main() -> anyhow::Result<()> {
     let world = bootstrap::prepare(&config, &db)?;
     let drops =
         profiles::restore_inventory(&db, world.content.reset_id, &world.content.definitions)?;
+    let slots =
+        profiles::stationary_containers(&db, world.content.reset_id, &world.content.definitions)?;
+    let layout = profiles::restore_cartons(&db, world.content.reset_id)?;
     // Let socket I/O and the single-owner simulation advance independently.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(udp::run(config, secret, db, world, drops))
+        .block_on(udp::run(config, secret, db, world, drops, slots, layout))
 }

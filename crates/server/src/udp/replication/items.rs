@@ -4,9 +4,14 @@
 //! confirms the whole transaction. A disconnect cancels only unsubmitted
 //! actions. A committed drop remains in the world after its owner leaves.
 
+mod cartons;
+mod stationary;
+/// One database worker request for a cold, validated object address.
+pub(in crate::udp) use stationary::Explore;
+
 use super::{Body, Hub, Presence};
 use crate::{
-    events::{Action, Edit, Event, Location, Notice},
+    events::{Action, Edit, Event, Location, Notice, StationKey},
     profiles::{self, FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS},
     udp::auth::Work,
 };
@@ -67,6 +72,24 @@ impl Job {
         let player = self.player;
         let reset = self.reset;
         match &self.transfer {
+            Some(Transfer::Carton(edit)) => profiles::replace_carton(
+                db,
+                player,
+                reset,
+                &previous,
+                &next,
+                edit.before,
+                edit.after,
+            ),
+            Some(Transfer::Stationary(edit)) => profiles::replace_stationary(
+                db,
+                player,
+                reset,
+                &previous,
+                &next,
+                &edit.source,
+                &edit.moved,
+            ),
             Some(Transfer::GroundBag {
                 source,
                 replacement,
@@ -121,6 +144,16 @@ impl Job {
 /// The precise record reserved on one square until the worker replies.
 #[derive(Clone)]
 enum Transfer {
+    /// Furniture moving between one tile and the player's root.
+    Carton(
+        /// Candidate states and pre-encoded observer notification.
+        Arc<cartons::Change>,
+    ),
+    /// One root transfer involving a declared stationary object.
+    Stationary(
+        /// Shared plans remain immutable across the worker boundary.
+        Arc<stationary::Change>,
+    ),
     /// Change one child without removing or reinserting its parent.
     GroundBag {
         /// Exact placement observed at reservation time.
@@ -150,12 +183,14 @@ enum Transfer {
 
 /// Resolves the immutable identity shared by both owners.
 impl Transfer {
-    /// Returns the record whose square cannot be changed by another transaction.
-    fn record(&self) -> &FloorDrop {
+    /// Returns the reserved square and instance that cannot change until settlement.
+    fn reservation(&self) -> (Square, ItemId) {
         match self {
+            Self::Carton(edit) => (edit.square, edit.item),
+            Self::Stationary(edit) => (edit.key.square, edit.moved.id()),
             Self::Drop(row)
             | Self::Pickup { source: row, .. }
-            | Self::GroundBag { source: row, .. } => row,
+            | Self::GroundBag { source: row, .. } => (row.square, row.item),
         }
     }
 }
@@ -231,7 +266,7 @@ impl Placed {
     }
 }
 
-/// A committed change to the direct contents of one placed bag.
+/// A committed change to the direct contents of one world container.
 #[derive(Clone)]
 struct BagChange {
     /// Stable child identity, independent of bag and placement index.
@@ -242,9 +277,42 @@ struct BagChange {
     body: Body,
 }
 
+/// Coalesces unsent updates for one observer and one container.
+impl BagChange {
+    /// Adds this update to `changes`, cancelling a previously unseen deposit.
+    ///
+    /// A removal followed by an addition must survive because a returning
+    /// subtree can have changed. The initial and final child counts bound storage.
+    fn defer(&self, changes: &mut Vec<Self>) {
+        if !self.deposit
+            && let Some(index) = changes
+                .iter()
+                .position(|old| old.deposit && old.item == self.item)
+        {
+            changes.remove(index);
+        } else {
+            changes.push(self.clone());
+        }
+    }
+}
+
 /// One active proposal per player and a chunk index for persisted floor items.
 #[derive(Default)]
 pub(super) struct Store {
+    /// Object origins and revisions, independent of client-visible indices.
+    furniture: world::furniture::Layout,
+    /// Snapshot deltas against the base map and active item dictionary.
+    cartons: cartons::Changes,
+    /// Declared object slots, current snapshots and authorized spectators.
+    stations: HashMap<StationKey, stationary::Station>,
+    /// In-flight first disclosures, coalesced by exact object and slot.
+    opening: HashMap<StationKey, stationary::Opening>,
+    /// Bounded subscriptions for unloading cold map slots per generation.
+    visits: HashMap<SessionId, VecDeque<StationKey>>,
+    /// Squares where the base object list prevents assuming a floor index of zero.
+    occupied: HashSet<Square>,
+    /// Missed stationary updates for known slots, scoped to a generation.
+    missed: HashMap<SessionId, HashMap<StationKey, Vec<BagChange>>>,
     /// Hours since the simulation calendar origin.
     hours: f64,
     /// One cancellable or submitted proposal per authenticated generation.
@@ -259,6 +327,15 @@ pub(super) struct Store {
     loading: HashMap<SessionId, VecDeque<Body>>,
     /// Changes missed outside the window, keyed by container and generation.
     deferred: HashMap<(ItemId, SessionId), Vec<BagChange>>,
+}
+
+/// Checks `reference` against the half-ring for `actor` in the selected `transaction` namespace.
+fn fresh(actor: &Presence, reference: ActionId, transaction: bool) -> bool {
+    reference.0 != 0
+        && actor.completed[usize::from(transaction)].is_none_or(|last| {
+            let delta = (255 + u16::from(reference.0) - u16::from(last.0)) % 255;
+            (1..=127).contains(&delta)
+        })
 }
 
 /// Returns the chunk key for `square` in the current Build 42 grid.
@@ -302,6 +379,13 @@ fn encode(packet: Packet<'_>) -> Result<Body, Error> {
 /// Describes the requested operation independently of the untrusted envelope.
 #[derive(Clone, Copy)]
 enum Operation {
+    /// Direct move between an admitted actor and a fixed object slot.
+    Stationary {
+        /// Exact declared map endpoint.
+        key: StationKey,
+        /// True for moving from the actor to the map.
+        deposit: bool,
+    },
     /// Remove a layer or clear hands before an optional transfer.
     Unequip {
         /// Whether the instance is currently held.
@@ -349,6 +433,7 @@ impl Operation {
     /// Returns the affected square for a transfer, otherwise no ground mutation.
     fn square(self) -> Option<Square> {
         match self {
+            Self::Stationary { key, .. } => Some(key.square),
             Self::GroundBag(request) => Some(request.square),
             Self::Drop { square, .. }
             | Self::Pickup {
@@ -363,7 +448,11 @@ impl Operation {
     fn transaction(self) -> bool {
         matches!(
             self,
-            Self::Bag { .. } | Self::GroundBag(_) | Self::Pickup { .. } | Self::Drop { .. }
+            Self::Bag { .. }
+                | Self::GroundBag(_)
+                | Self::Stationary { .. }
+                | Self::Pickup { .. }
+                | Self::Drop { .. }
         )
     }
 
@@ -581,31 +670,67 @@ impl Proposal {
                 phase: Phase::Request,
                 actor: Actor::Primary,
                 item,
-                from: Container::Inventory(Actor::Primary),
-                to: Container::Floor([x, y, z]),
+                from: source,
+                to: destination,
             } = Packet::decode(body, Source::Client).map_err(|_| Error::Field)?
             else {
                 return Err(Error::Message);
             };
-            let square = Square {
-                x,
-                y,
-                z: i8::try_from(z).map_err(|_| Error::Field)?,
-            };
-            if inventory.held(item) || inventory.worn(item) || inventory.get(item).is_none() {
-                return Err(Error::Field);
-            }
-            (
-                Operation::Drop { square, bag: None },
-                action,
-                item,
-                Action::Drop {
+            if let (Container::Inventory(Actor::Primary), Container::Floor([x, y, z])) =
+                (source, destination)
+            {
+                let square = Square {
+                    x,
+                    y,
+                    z: i8::try_from(z).map_err(|_| Error::Field)?,
+                };
+                if inventory.held(item) || inventory.worn(item) || inventory.get(item).is_none() {
+                    return Err(Error::Field);
+                }
+                (
+                    Operation::Drop { square, bag: None },
+                    action,
                     item,
-                    reference: action,
-                    square,
-                },
-            )
+                    Action::Drop {
+                        item,
+                        reference: action,
+                        square,
+                    },
+                )
+            } else {
+                let (target, deposit) = match (source, destination) {
+                    (Container::Inventory(Actor::Primary), target) => (target, true),
+                    (target, Container::Inventory(Actor::Primary)) => (target, false),
+                    _ => return Err(Error::Field),
+                };
+                let key = stationary::key(target)?;
+                let slot = Location::Stationary(key);
+                let (from, to) = if deposit {
+                    (Location::Inventory, slot)
+                } else {
+                    (slot, Location::Inventory)
+                };
+                (
+                    Operation::Stationary { key, deposit },
+                    action,
+                    item,
+                    Action::Move {
+                        reference: action,
+                        item,
+                        from,
+                        to,
+                        unequip: deposit && (inventory.worn(item) || inventory.held(item)),
+                    },
+                )
+            }
         };
+        // Wrapped furniture is consumed exclusively by the placement action.
+        if inventory
+            .get(item)
+            .is_some_and(|v| v.carton_sprite().is_some())
+        {
+            return Err(Error::Field);
+        }
         if kind
             .square()
             .is_some_and(|square| !reachable(actor.position, square))
@@ -615,13 +740,7 @@ impl Proposal {
         }
         // Each counter cycles independently through 1..=255. Treat only
         // the next half of the ring as forward progress on ordered channel 1.
-        let last = actor.completed[usize::from(kind.transaction())];
-        if reference.0 == 0
-            || last.is_some_and(|last| {
-                let delta = (255 + u16::from(reference.0) - u16::from(last.0)) % 255;
-                !(1..=127).contains(&delta)
-            })
-        {
+        if !fresh(actor, reference, kind.transaction()) {
             return Err(Error::Field);
         }
         Ok(Self {
@@ -669,7 +788,8 @@ impl Proposal {
                 return Err(Error::Field);
             }
             for other in store.pending.values().filter_map(|p| p.transfer.as_ref()) {
-                if other.record().item == item || other.record().square == square {
+                let (reserved_square, reserved_item) = other.reservation();
+                if reserved_item == item || reserved_square == square {
                     return Err(Error::Field);
                 }
                 reserved += usize::from(matches!(other, Transfer::Drop(_)));
@@ -686,6 +806,11 @@ impl Proposal {
             })
         };
         let (accept, transfer) = match self.kind {
+            Operation::Stationary { key, deposit } => {
+                let (accepted, edit) =
+                    self.stationary(store, key, deposit, &mut next, millis, &mut replies)?;
+                (accepted, Some(Transfer::Stationary(Arc::new(edit))))
+            }
             Operation::GroundBag(request) => {
                 let session = self.event.session;
                 if !store
@@ -833,6 +958,13 @@ impl Proposal {
                 )
             }
             Operation::Drop { square, bag } => {
+                if store.occupied.contains(&square)
+                    || store
+                        .furniture
+                        .reserved([square.x, square.y, i32::from(square.z)])
+                {
+                    return Err(Error::Index);
+                }
                 if store.viewers.contains_key(&item)
                     || store.viewers.len() + reserved >= MAX_WORLD_DROPS
                 {
@@ -1012,6 +1144,7 @@ impl Hub {
     /// No client request is needed for the initial window. On movement only
     /// chunks entering the window can contribute new items.
     pub(super) fn visible_floor(&mut self, session: SessionId, old: Option<[f32; 3]>) {
+        self.visible_cartons(session, old);
         if self.items.chunks.is_empty() {
             return;
         }
@@ -1094,6 +1227,7 @@ impl Hub {
     /// Cancels an unsubmitted operation for `from`, optionally matching `reference`.
     pub(super) fn cancel_item(&mut self, from: SessionId, reference: Option<ActionId>) {
         if reference.is_none() {
+            self.items.missed.remove(&from);
             self.items.loading.remove(&from);
             if let Some(member) = self.members.get(&from) {
                 for id in &member.known_items {
@@ -1114,7 +1248,15 @@ impl Hub {
                 reason = if reference.is_some() { "client request" } else { "departure" },
                 "pending inventory action cancelled"
             );
+            if matches!(pending.transfer, Some(Transfer::Carton(_)))
+                && let Some(actor) = self.members.get_mut(&from)
+            {
+                actor.completed[0] = Some(pending.reference);
+            }
             self.events.emit(Notice::Cancelled(pending.event));
+        }
+        if reference.is_none() {
+            self.release_stations(from);
         }
     }
 
@@ -1295,6 +1437,9 @@ impl Hub {
         if self.items.pending.contains_key(&from) {
             return Err(Error::Field);
         }
+        if body.get(7..26) == Some(b"\x00\x11ISMoveablesAction") {
+            return self.furniture_action(from, body);
+        }
         let request = Proposal::read(from, actor, body)?;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
         let mut duration = request.kind.duration();
@@ -1335,6 +1480,7 @@ impl Hub {
     /// Each worker response produces one durable outcome even after the
     /// session has left. Unsubmitted actions have no effects to publish.
     pub(in crate::udp) async fn drain_items(&mut self) {
+        self.drain_stations().await;
         while let Some(session) = self.items.pending.keys().next().copied() {
             if let Some(mut pending) = self.items.pending.remove(&session) {
                 if let Some(result) = pending.result.take() {
@@ -1356,6 +1502,7 @@ impl Hub {
         elapsed: Duration,
     ) {
         self.items.hours = 9.0 + elapsed.as_secs_f64() * 16.0 / 3600.0;
+        self.load_stations(jobs, reset);
         let now = Instant::now();
         let mut finished = Vec::new();
         let mut delayed = 0usize;
@@ -1383,7 +1530,9 @@ impl Hub {
             if pending
                 .transfer
                 .as_ref()
-                .is_some_and(|d| !reachable(actor.position, d.record().square))
+                .is_some_and(|d| !reachable(actor.position, d.reservation().0)
+                || matches!(d,Transfer::Carton(edit) if matches!(edit.after.location,world::furniture::Location::Placed(_))
+                    && cartons::blocked(&self.index,&self.members,edit.square)))
             {
                 finished.push((session, Some(false)));
                 continue;
@@ -1425,7 +1574,14 @@ impl Hub {
         }
         for (session, ok) in finished {
             if let Some(pending) = self.items.pending.remove(&session) {
+                let slot = match &pending.transfer {
+                    Some(Transfer::Stationary(edit)) => Some(edit.key),
+                    _ => None,
+                };
                 self.finish_item(session, pending, ok);
+                if let Some(key) = slot {
+                    self.items.unload_station(key);
+                }
             }
         }
         self.items.loading.retain(|session, queue| {
@@ -1529,21 +1685,10 @@ impl Hub {
                 }
                 Store::enqueue(loading, observer, member, change.body.clone());
             } else {
-                // A child added then removed was never visible. Keep removal then
-                // addition in order because the returning subtree may have changed.
-                // This bounds history by the original and final direct children.
                 let changes = deferred.entry(key).or_default();
-                if !change.deposit
-                    && let Some(index) = changes
-                        .iter()
-                        .position(|old| old.deposit && old.item == change.item)
-                {
-                    changes.remove(index);
-                    if changes.is_empty() {
-                        deferred.remove(&key);
-                    }
-                } else {
-                    changes.push(change.clone());
+                change.defer(changes);
+                if changes.is_empty() {
+                    deferred.remove(&key);
                 }
             }
         }
@@ -1616,6 +1761,9 @@ impl Hub {
                 if result.is_some()
                     && Self::refuse(actor, pending.reference, pending.transaction).is_ok()
                 {
+                    if matches!(pending.transfer, Some(Transfer::Carton(_))) {
+                        actor.completed[0] = Some(pending.reference);
+                    }
                     return;
                 }
                 tracing::debug!(
@@ -1629,6 +1777,8 @@ impl Hub {
         }
         let counter = usize::from(pending.transaction);
         match pending.transfer {
+            Some(Transfer::Carton(edit)) => self.publish_carton(session, &edit),
+            Some(Transfer::Stationary(edit)) => self.publish_stationary(session, &edit),
             Some(Transfer::Drop(drop)) => {
                 self.items
                     .chunks

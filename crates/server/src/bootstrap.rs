@@ -19,7 +19,7 @@ pub(crate) struct Content {
     /// Initial fishing conditions.
     pub(crate) fishing: Vec<u8>,
     /// Trusted base clothing and skill metadata.
-    pub(crate) definitions: Definitions,
+    pub(crate) definitions: std::sync::Arc<Definitions>,
     /// Effective spawn points after applying operator rules.
     pub(crate) spawns: Vec<(String, Vec<world::Profession>)>,
     /// Saved world key for all profile queries.
@@ -54,7 +54,7 @@ pub(crate) struct Bootstrap {
 ///
 /// Propagates storage errors or invalid saved values. A conflicting row
 /// remains untouched when another startup already initialized the world.
-fn restore(db: &Connection) -> anyhow::Result<World> {
+pub(crate) fn restore(db: &Connection) -> anyhow::Result<World> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS world_state (
         id INTEGER PRIMARY KEY CHECK(id=1),
@@ -111,7 +111,7 @@ fn public_options(settings: &Settings, capacity: u8, world: &World) -> Vec<(Stri
 pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Prepared> {
     let mut spawns = world::regions();
     world::apply_spawns(&mut spawns, &settings.spawn)?;
-    let (items, definitions) = crate::wardrobe::starter()?;
+    let (items, definitions) = crate::wardrobe::world_dictionary()?;
     let sandbox = [
         ("StartYear", "1"),
         ("StartMonth", "7"),
@@ -155,7 +155,7 @@ pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Pr
         resources: Resources::new(u64::from(world.reset_id.unsigned_abs()), &[])?,
         station: Service::Radio.reply(world.frequency, world.reset_id)?,
         fishing: Service::Fishing.reply(world.frequency, world.reset_id)?,
-        definitions,
+        definitions: std::sync::Arc::new(definitions),
         spawns,
         reset_id: world.reset_id,
         frequency: world.frequency,

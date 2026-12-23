@@ -93,6 +93,8 @@ pub(super) struct Mailbox {
     tile_sounds: Rate,
     /// Separate limit on chunk lookups to protect the shared simulation.
     chunks: Rate,
+    /// Bounds stationary lookups and first disclosures per generation.
+    containers: Rate,
     /// Separate limit on staging inventory snapshots. Cancellation is always allowed.
     items: Rate,
     /// Limit private corrections independently of timed actions.
@@ -134,6 +136,7 @@ impl Mailbox {
                 effects: Rate::default(),
                 tile_sounds: Rate::default(),
                 chunks: Rate::default(),
+                containers: Rate::default(),
                 items: Rate::default(),
                 hands: Rate::default(),
                 appearance: Rate::default(),
@@ -352,6 +355,7 @@ impl Hub {
         let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
         let id = actor.id;
         match body {
+            [0x86, 0, 134, ..] if actor.mailbox.containers.admit(8) => self.disclose(from, body)?,
             [0x86, 0, 113, ..] if actor.mailbox.messages.admit(4) => self.command(from, body)?,
             [0x86, 0, 187 | 208, ..] => {
                 if Query::decode(body)? == Query::Players && actor.mailbox.lists.admit(1) {

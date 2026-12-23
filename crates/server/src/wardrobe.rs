@@ -1,5 +1,5 @@
-//! Ruzoid's append-only starter item identifiers for Build 42.23.0.
-use protocol::character::{Benefits, Definitions};
+//! Ruzoid's append-only item identifiers for Build 42.23.0.
+use protocol::character::{Benefits, Definitions, HOUSEHOLD_ITEMS};
 
 /// Container type reserved for inventories and unavailable as an editor garment.
 const SCHOOLBAG: &str = "Bag_Schoolbag";
@@ -7,8 +7,8 @@ const SCHOOLBAG: &str = "Bag_Schoolbag";
 /// Emits starter types in permanent ID order by expanding garment families.
 ///
 /// Each group supplies a body slot, the fixed part of the type and the
-/// supported variant suffixes. Append new groups at the end so existing
-/// item IDs keep their meaning in saved inventories.
+/// supported variant suffixes. Keep these original 44 indices fixed.
+/// The generic furniture script follows household items in [`world_dictionary`].
 fn variants() -> impl Iterator<Item = (String, &'static str)> {
     let groups: &[(&str, &str, &[&str])] = &[
         ("belt", "Belt", &["2"]),
@@ -108,6 +108,48 @@ pub(crate) fn starter() -> anyhow::Result<(Vec<String>, Definitions)> {
         );
         names.push(name);
     }
+    Ok((names, defs))
+}
+
+/// Returns the loot dictionary and matching metadata in persistent ID order.
+///
+/// Household items have no clothing asset or body location and cannot be
+/// granted by the character editor.
+///
+/// # Errors
+///
+/// Rejects duplicate type names and indices outside the signed short range.
+pub(crate) fn dictionary() -> anyhow::Result<(Vec<String>, Definitions)> {
+    let (mut names, mut defs) = starter()?;
+    for &(key, _) in HOUSEHOLD_ITEMS {
+        let entry = (i16::try_from(names.len())?, String::new(), String::new());
+        anyhow::ensure!(
+            defs.clothing.insert(key.to_owned(), entry).is_none(),
+            "duplicate household item"
+        );
+        names.push(key.to_owned());
+    }
+    Ok((names, defs))
+}
+
+/// Appends the generic furniture script to the loot dictionary for world use.
+///
+/// The script occupies persistent index 54. Its sprite comes from an authorized
+/// pickup. Neither the character editor nor ordinary loot can choose one.
+///
+/// # Errors
+///
+/// Rejects invalid loot definitions, an index shift or a duplicate script.
+pub(crate) fn world_dictionary() -> anyhow::Result<(Vec<String>, Definitions)> {
+    let (mut names, mut defs) = dictionary()?;
+    let registry = i16::try_from(names.len())?;
+    anyhow::ensure!(registry == 54, "unexpected Moveable dictionary index");
+    let entry = (registry, String::new(), String::new());
+    anyhow::ensure!(
+        defs.clothing.insert("Moveable".to_owned(), entry).is_none(),
+        "duplicate furniture script"
+    );
+    names.push("Moveable".to_owned());
     Ok((names, defs))
 }
 

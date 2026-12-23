@@ -10,6 +10,9 @@ use Location::{Bag, Floor, Inventory as Root};
 #[path = "ground.rs"]
 mod ground;
 
+#[path = "stationary.rs"]
+mod stations;
+
 /// First issued schoolbag, initially empty.
 const FIRST: ItemId = ItemId(701);
 /// Second issued schoolbag, also used as a nested destination.
@@ -213,6 +216,14 @@ fn request(reference: u8, item: ItemId, from: Location, to: Location) -> Vec<u8>
     body.extend(entry.to_be_bytes());
     for (source, endpoint) in [(true, from), (false, to)] {
         match endpoint {
+            Location::Stationary(key) => {
+                body.push(4);
+                body.extend(key.square.x.to_be_bytes());
+                body.extend(key.square.y.to_be_bytes());
+                body.extend(key.square.z.to_be_bytes());
+                body.extend(key.object.to_be_bytes());
+                body.extend(key.index.to_be_bytes());
+            }
             Location::GroundBag { bag, square } => {
                 body.push(2);
                 body.extend(square.x.to_be_bytes());
@@ -280,9 +291,25 @@ fn perform(
 ) -> anyhow::Result<()> {
     let body = request(reference, item, from, to);
     let ground = GroundBagTransfer::decode(&body).ok();
-    let status = |phase| match (ground, BagTransfer::decode(&body)) {
-        (Some(route), _) => route.reply(ONLINE, phase),
-        (_, Ok(route)) => route.reply(ONLINE, phase),
+    let root = Container::Inventory(Actor::Online(ONLINE));
+    let station = match (from, to) {
+        (Root, Location::Stationary(key)) => Some((root, stations::target(key))),
+        (Location::Stationary(key), Root) => Some((stations::target(key), root)),
+        _ => None,
+    };
+    let status = |phase| match (station, ground, BagTransfer::decode(&body)) {
+        (Some((from, to)), _, _) => Packet::Transfer {
+            action: ActionId(reference),
+            actor: Actor::Online(ONLINE),
+            item,
+            from,
+            to,
+            phase,
+        }
+        .encode()
+        .map_err(|_| Error::Field),
+        (_, Some(route), _) => route.reply(ONLINE, phase),
+        (_, _, Ok(route)) => route.reply(ONLINE, phase),
         _ => BagDeposit::decode(&body)?.reply(ONLINE, phase),
     };
     let event = movement(reference, item, from, to);
@@ -296,7 +323,6 @@ fn perform(
         drain(&mut scene.viewer, &mut wire)?,
         [(1, status(Phase::Accepted(ms))?)]
     );
-    let root = Container::Inventory(Actor::Online(ONLINE));
     let deposit = if matches!(to, Location::GroundBag { .. }) {
         Some(
             ground
@@ -307,6 +333,11 @@ fn perform(
         None
     };
     let removal = match from {
+        Location::Stationary(key) => Packet::Remove {
+            target: stations::target(key),
+            item,
+        }
+        .encode()?,
         Location::GroundBag { .. } => {
             let mut removal = vec![0x86, 0, 126];
             removal.extend(&body[15..29]);
@@ -326,6 +357,26 @@ fn perform(
     };
     scene.commit()?;
     let addition = match to {
+        Location::Stationary(key) => {
+            let slots = profiles::stationary_containers(&scene.db, 17, &scene.definitions)?;
+            let target = stations::target(key);
+            let moved = slots
+                .iter()
+                .find(|s| s.target == target)
+                .unwrap()
+                .contents
+                .iter()
+                .find(|v| v.id() == item)
+                .unwrap();
+            Packet::Add {
+                target,
+                groups: vec![Group {
+                    item: moved.item(),
+                    second: None,
+                }],
+            }
+            .encode()?
+        }
         Location::GroundBag { .. } => deposit.unwrap(),
         Root => Packet::Add {
             target: root,

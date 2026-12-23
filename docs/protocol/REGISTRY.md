@@ -41,6 +41,11 @@ marks a selected live receive or send path, including validation and intentional
 empty replies. It says nothing about simulation completeness. For instance, 209
 is checked without granting client-supplied levels. A server may also send data
 outside the five recordings after a subsequent implementation change.
+For [134](packets/game-134-RequestItemsForContainer.md), the captured corpse
+request is parsed and denied. The enabled stationary form is source-derived
+and **UNVERIFIED** on the wire. The two columns describe the ID as a whole.
+New cursor, carton and liquid variants of existing IDs are source-derived.
+They add no fixture coverage.
 The later T/U inventory checks inform the packet pages and fixture status,
 without changing the original five capture columns or counts.
 
@@ -102,7 +107,7 @@ without changing the original five capture columns or counts.
 1. **Verify the inventory loop.** Repeat removal, drop, contested pickup
    and wear on two stock clients against Ruzoid. Check appearance and
    ownership after a restart. Capture a failed transfer and verify unload
-   and revisit behavior before adding persistent container changes. Trade 261
+   and revisit behavior for stationary storage and [carton moves](../CARTONS.md). Trade 261
    and 266 alone cannot authorize an exchange. IDs 262–265 remain **UNVERIFIED**.
 2. **Use existing confirmed forms.** Add stationary player refresh and fuller
    responses to 15 as authoritative state becomes available. Faction create,
@@ -266,7 +271,7 @@ without changing the original five capture columns or counts.
 | 131 | [AddCorpseToMap](packets/game-131-AddCorpseToMap.md) | C | RO-0 | – | – | Source | – |
 | 132 | [RemoveItemFromSquare](packets/game-132-RemoveItemFromSquare.md) | C | RO-1 | – / RO-1 | – | Test | Used |
 | 133 | [RemoveCorpseFromMap](packets/game-133-RemoveCorpseFromMap.md) | SC | R | – | – | Source | – |
-| 134 | [RequestItemsForContainer](packets/game-134-RequestItemsForContainer.md) | S | R | R / – | – | Test | – |
+| 134 | [RequestItemsForContainer](packets/game-134-RequestItemsForContainer.md) | S | R | R / – | – | Test | Used |
 | 135 | [RemoveContestedItemsFromInventory](packets/game-135-RemoveContestedItemsFromInventory.md) | C | R | – | – | Source | – |
 | 136 | [ItemStats](packets/game-136-ItemStats.md) | SC | RO-0 | – / RO-0 | – | Source | – |
 | 137 | [AddBrokenGlass](packets/game-137-AddBrokenGlass.md) | SC | R | R / R | – | Test | – |

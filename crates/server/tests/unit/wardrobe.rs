@@ -2,6 +2,48 @@
 use super::starter;
 use protocol::{character::initial, create::CreatePlayer};
 
+/// Verifies permanent indices and the absence of body slots for plain loot.
+///
+/// # Errors
+///
+/// Propagates an incompatible dictionary, item record or fixture.
+///
+/// # Panics
+///
+/// Fails if a starter index moves or if an editor request can mint household loot.
+#[test]
+fn household_dictionary() -> anyhow::Result<()> {
+    let (names, defs) = super::dictionary()?;
+    let (original, _) = starter()?;
+    assert_eq!(names[..44], original);
+    let mut request = CreatePlayer::decode(include_bytes!(
+        "../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    for (offset, key) in [
+        "Comb",
+        "Toothbrush",
+        "Toothpaste",
+        "Mirror",
+        "Razor",
+        "Sponge",
+        "BottleOpener",
+        "Corkscrew",
+        "Spatula",
+        "TinOpener",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(names[44 + offset], key);
+        let item = protocol::character::Clothing::loot(protocol::equipment::ItemId(1), key, &defs)?;
+        assert_eq!(usize::try_from(item.item().registry)?, 44 + offset);
+        assert!(item.garment().location.is_empty());
+        request.worn[0].kind = key;
+        assert!(initial(&request, [100.0, 100.0, 0.0], &defs).is_err());
+    }
+    Ok(())
+}
+
 /// The captured outfit retains its original Ruzoid IDs across catalog growth.
 ///
 /// # Errors

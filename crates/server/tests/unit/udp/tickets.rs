@@ -232,7 +232,12 @@ fn authenticated_worker_and_private_delivery() -> anyhow::Result<()> {
     assert!(out.is_empty());
     assert_eq!(jobs.len(), 1);
     drop(gate);
-    auth::work(db, Auth::default(), jobs);
+    auth::work(
+        db,
+        Auth::default(),
+        jobs,
+        &protocol::character::Definitions::default(),
+    );
     let (gate, jobs) = Gate::new(Auth::default());
     assert!(tickets.next.is_some());
     // Keep the cooldown deterministic even on a suspended test process.

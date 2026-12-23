@@ -388,12 +388,24 @@ impl Drop for Membership {
 
 /// The loop has one owner even if the Tokio scheduler changes worker threads.
 impl Loop {
-    /// Restores the validated floor `drops` before the clock begins.
+    /// Restores floor `drops`, object `slots` and the sparse carton `layout`.
+    ///
+    /// Shares the active `definitions` with the tick before the first admission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent or unencodable containers before the loop starts.
     pub(super) fn restore(
         &mut self,
         drops: Vec<(crate::profiles::FloorDrop, protocol::character::Clothing)>,
-    ) {
+        slots: Vec<crate::profiles::Stationary>,
+        layout: world::furniture::Layout,
+        definitions: Arc<protocol::character::Definitions>,
+    ) -> anyhow::Result<()> {
         self.hub.restore(drops);
+        self.hub.restore_stations(slots)?;
+        self.hub.restore_cartons(layout, definitions)?;
+        Ok(())
     }
     /// Validates `motion` and remembers only changes approved by the simulation.
     fn update(&mut self, motion: Motion) {

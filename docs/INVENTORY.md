@@ -104,8 +104,7 @@ A cycle or invalid replacement leaves the original tree untouched.
 The [server tests](../crates/server/tests/unit/udp/replication/items/bags.rs)
 exercise ownership changes and SQLite rollback. [Hand tests](../crates/server/tests/unit/udp/replication/items/hands.rs)
 check the observer projection, generation changes and release before drop.
-Other container types, generated loot and grouped identical children remain
-unsupported.
+Other portable container types and grouped identical children remain unsupported.
 
 ## Bags on the ground
 
@@ -132,6 +131,66 @@ the corresponding subscriptions.
 The [server scenarios](../crates/server/tests/unit/udp/replication/items/ground.rs)
 use synthetic endpoints. Client behavior on these routes, actual unload
 and reload, and the official action duration are **UNVERIFIED**.
+
+## Stationary containers and initial loot
+
+An [embedded address set](../tools/map-discovery.md) identifies 213,547
+candidate slots on 198,831 distinct tiles in the Build 42.23.0 base world.
+There are 202,948 primary and 10,599 secondary slots. The server searches
+read-only records by X, Y, Z, object index and container index. No item
+instances, room names, assets or original chunk data are in the records.
+The executable needs no external catalog, map reader or game installation.
+The stock client still loads its own terrain. The [carton layout](CARTONS.md) resolves changes to known boxes before
+base lookup. Other changes to base furniture remain unsupported. Ambiguous tiles and unsupported objects are skipped.
+
+On a valid [134 request](protocol/packets/game-134-RequestItemsForContainer.md)
+the tick authorizes each viewer once. Up to 64 distinct cold requests may be
+outstanding, at most eight per session. Concurrent requests share one worker
+job. An immediate SQLite transaction checks the active reset and the exact
+address. On first access it inserts the slot, reserves unique item IDs,
+writes version-253 records and marks the slot initialized, including an
+empty roll. Failure rolls back everything. A disconnect after submission
+can leave a valid initialized slot but grants no access to the next session.
+On restart the server checks all stored identities including nested children.
+It materializes mapped snapshots on demand. Only [optional extension slots](SERVER.md#stationary-containers)
+load eagerly and may request a single initial schoolbag.
+
+[Distribution version 1](../crates/world/src/loot.rs) derives independent draws
+from the full world seed and address. The storage and room profile determines
+the empty chance, maximum draw count and relative item weights. Rolls sample
+without replacement and respect the server capacity. Ten stocked profiles
+cover wardrobes, dressers, school and gym lockers, clothing stores, general
+storage, offices, laundry, kitchens and bathrooms. The 54 possible types are
+43 garments, one schoolbag and [ten household goods](protocol/packets/game-125-AddInventoryItemToContainer.md#plain-household-items).
+Refrigerators and freezers start empty. Food, weapons, spoilage, item condition
+variation, liquid-bearing loot and automatic refill are outside this version.
+The distribution is specific to Ruzoid. Changes to weights affect only
+uninitialized slots.
+
+The tick caches each encoded initial disclosure. The SQLite worker compares
+the current capacity, ordered records and character snapshot, then changes
+one root row and the character together. A move reserves the whole square,
+including any other container slots. Disconnected or out-of-range players
+lose unsubmitted moves. The tick updates its cached contents after commit.
+Known viewers outside interaction range receive coalesced changes on return.
+The [server scenarios](../crates/server/tests/unit/udp/replication/items/stationary.rs)
+exercise two competing generations and depletion across startup.
+
+An isolated Windows executable check registered one synthetic slot with an
+initial schoolbag and rejected a duplicate registration and unknown item.
+The server answered a loopback RakNet ping on each of two starts. After
+each forced stop, SQLite reported a clean integrity and foreign-key check
+and one identical item ID and record. No stock client or in-flight write
+was involved. Interaction with a real map object remains **UNVERIFIED**.
+
+[Cold access tests](../crates/server/tests/unit/udp/replication/items/discovery.rs)
+exercise shared generation, transfer contention, restart, transaction rollback,
+a lost session and dictionary compatibility. A session retains 64 disclosures.
+A new disclosure can evict an older one outside reach. The last departure
+releases a mapped snapshot after any pending transfer. A fresh request is
+required after eviction. A client with a stale explored flag may fail to
+request it. Client cache behavior and rendering are **UNVERIFIED**.
+For liquids see [source and item balances](FLUIDS.md).
 
 ## Current ownership checks
 

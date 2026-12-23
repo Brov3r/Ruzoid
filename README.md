@@ -33,14 +33,19 @@ floor into the bag and took it out. [Automated tests](./docs/INVENTORY.md#carrie
 cover hands, nested bags, direct transfers of worn items and competing pickups.
 The two-player item exchange still needs a stock client check on Ruzoid.
 
+[Stationary storage](./docs/SERVER.md#stationary-containers) uses a built-in
+Build 42.23.0 address catalog. Ruzoid rolls and saves loot on first access.
+The server can also [move empty cardboard boxes](./docs/CARTONS.md) between
+selected tiles. These paths and liquid components still need stock client tests.
+
 ### 📊 Packet coverage
 
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 56 tested and used, 47 tested but unused."></p>
+<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 57 tested and used, 46 tested but unused."></p>
 
-<sub>One square per ID. **56/306 (18.3%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
+<sub>One square per ID. **57/306 (18.6%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features

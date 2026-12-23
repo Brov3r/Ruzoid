@@ -36,6 +36,11 @@ pub(super) struct Job {
 
 /// Bounded serial work for a single SQLite owner.
 pub(super) enum Work {
+    /// Resolve a checked map slot and durably initialize it at most once.
+    Explore(
+        /// Shared by all sessions waiting for this slot.
+        super::replication::items::Explore,
+    ),
     /// Atomic inventory and optional floor save with completion notification.
     Inventory(
         /// Checked proposal prepared by the world owner.
@@ -75,10 +80,19 @@ pub(super) enum Work {
 /// Runs the dedicated account worker until all senders of `jobs` have closed.
 ///
 /// `db` and the password engine are never accessed on the async socket thread.
-/// `policy` is fixed for the lifetime of the listener.
-pub(super) fn work(mut db: Connection, policy: Auth, mut jobs: mpsc::Receiver<Work>) {
+/// `policy` and the world item `definitions` are fixed for the listener lifetime.
+pub(super) fn work(
+    mut db: Connection,
+    policy: Auth,
+    mut jobs: mpsc::Receiver<Work>,
+    definitions: &protocol::character::Definitions,
+) {
     while let Some(work) = jobs.blocking_recv() {
         let mut job = match work {
+            Work::Explore(request) => {
+                request.run(&mut db, definitions);
+                continue;
+            }
             Work::Inventory(request) => {
                 request.run(&mut db);
                 continue;

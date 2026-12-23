@@ -11,6 +11,15 @@ use protocol::{
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 
+mod cartons;
+/// Conditional movement of mapped empty cartons and restart validation.
+pub(crate) use cartons::{replace_carton, restore_cartons};
+mod stationary;
+/// Operator-defined containers and atomic direct transfers.
+pub(crate) use stationary::{
+    Stationary, discover, register_station, replace_stationary, stationary_containers,
+};
+
 /// Maximum number of persistent loose objects per tile and floor.
 pub(crate) const MAX_SQUARE_DROPS: usize = 16;
 
@@ -29,7 +38,7 @@ pub(crate) struct FloorDrop {
     pub(crate) body: Vec<u8>,
 }
 
-/// Creates and checks auxiliary floor storage on `db` before admission.
+/// Creates and checks floor and stationary storage on `db` before admission.
 ///
 /// # Errors
 ///
@@ -55,7 +64,8 @@ pub(super) fn initialize(db: &Connection) -> anyhow::Result<()> {
         ) STRICT, WITHOUT ROWID;",
     )?;
     db.prepare("SELECT id,reset_id,item_id,x,y,z,record,body FROM floor_drops LIMIT 0")?;
-    Ok(())
+    stationary::initialize(db)?;
+    cartons::initialize(db)
 }
 
 /// Reserves an existing or newly minted `item` once for world `reset_id` on `db`.
@@ -85,7 +95,8 @@ pub(super) fn reserve(db: &Connection, reset_id: i32, item: ItemId) -> anyhow::R
 ///
 /// Reads one character at a time from `db` and checks every instance, including
 /// nested items, against `definitions`. Returns each placement and its parsed item in
-/// insertion order, or an empty list for a world without floor items.
+/// insertion order, or an empty list for a world without floor items. Reserves
+/// stationary contents before generating explicitly configured one-time loot.
 ///
 /// # Errors
 ///
@@ -97,6 +108,8 @@ pub(crate) fn restore_inventory(
     definitions: &Definitions,
 ) -> anyhow::Result<Vec<(FloorDrop, Clothing)>> {
     let started = std::time::Instant::now();
+    let layout = restore_cartons(db, reset_id)?;
+    let mut carried = 0usize;
     let mut characters = 0usize;
     let mut items = 0usize;
     let tx = db.unchecked_transaction()?;
@@ -115,6 +128,21 @@ pub(crate) fn restore_inventory(
             let owner: i64 = row.get(0)?;
             let inventory = Inventory::from_character(row.get_ref(1)?.as_blob()?, definitions)
                 .with_context(|| format!("invalid inventory for player {owner}"))?;
+            for item in inventory.items() {
+                if let Some(sprite) = item.carton_sprite() {
+                    let state = layout
+                        .held(world::furniture::Package {
+                            owner: PlayerId(owner),
+                            item: item.id().0,
+                        })
+                        .context("orphaned carried carton")?;
+                    ensure!(
+                        world::furniture::sprite(state.origin) == Some(sprite),
+                        "wrong carried carton sprite"
+                    );
+                    carried += 1;
+                }
+            }
             characters += 1;
             for item in inventory.ids() {
                 reserve(&tx, reset_id, item)
@@ -123,12 +151,17 @@ pub(crate) fn restore_inventory(
             }
         }
     }
+    ensure!(carried == layout.carried_count(), "missing carried carton");
     let mut placed = Vec::new();
     let mut floor_items = 0usize;
     let mut indices = HashMap::new();
     for drop in floor_drops(&tx, reset_id)? {
         let clothing = Clothing::from_record(&drop.record, definitions)?;
         ensure!(clothing.id() == drop.item, "saved floor identity mismatch");
+        ensure!(
+            clothing.carton_sprite().is_none(),
+            "unsupported loose carton"
+        );
         let square = drop.square;
         let index = indices.entry((square.x, square.y, square.z)).or_insert(0);
         ensure!(
@@ -142,6 +175,8 @@ pub(crate) fn restore_inventory(
         }
         placed.push((drop, clothing));
     }
+    let (stationary_containers, stationary_items, seeded) =
+        stationary::restore(&tx, reset_id, definitions)?;
     tx.commit()?;
     tracing::info!(
         reset_id,
@@ -149,6 +184,12 @@ pub(crate) fn restore_inventory(
         inventory_items = items,
         floor_items,
         floor_placements = placed.len(),
+        moved_cartons = layout.changes().count(),
+        map_slots = world::storage::count(),
+        loot_version = world::loot::VERSION,
+        stationary_containers,
+        stationary_items,
+        seeded,
         elapsed_ms = started.elapsed().as_millis(),
         "world inventories verified"
     );
@@ -285,9 +326,12 @@ impl FloorDrop {
             .prepare_cached(
                 "INSERT INTO floor_drops(reset_id,item_id,x,y,z,record,body)
              SELECT ?1,?2,?3,?4,?5,?6,?7
-             WHERE (SELECT count(*) FROM floor_drops WHERE reset_id=?1) < ?8
+             WHERE NOT EXISTS (SELECT 1 FROM cartons WHERE reset_id=?1 AND x=?3 AND y=?4 AND z=?5)
+               AND (SELECT count(*) FROM floor_drops WHERE reset_id=?1) < ?8
                AND (SELECT count(*) FROM floor_drops
-                    WHERE reset_id=?1 AND x=?3 AND y=?4 AND z=?5) < ?9",
+                    WHERE reset_id=?1 AND x=?3 AND y=?4 AND z=?5) < ?9
+               AND NOT EXISTS (SELECT 1 FROM stationary_containers
+                    WHERE reset_id=?1 AND x=?3 AND y=?4 AND z=?5)",
             )?
             .execute(params![
                 reset_id,
@@ -300,7 +344,10 @@ impl FloorDrop {
                 i64::try_from(MAX_WORLD_DROPS)?,
                 i64::try_from(MAX_SQUARE_DROPS)?
             ])?;
-        ensure!(changed == 1, "floor storage full");
+        ensure!(
+            changed == 1,
+            "floor storage full or reserved for a stationary object"
+        );
         Ok(())
     }
 
@@ -518,6 +565,20 @@ pub(crate) fn replace_floor_bag(
 /// Borrowed placements and transfer evidence for one inventory transaction.
 #[derive(Clone, Copy)]
 enum Transfer<'a> {
+    /// Move one empty carton and its exclusive inventory link.
+    Carton {
+        /// Expected original address, revision and location.
+        before: world::furniture::State,
+        /// Replacement with the same storage identity.
+        after: world::furniture::State,
+    },
+    /// Exchange one complete root tree with a stationary map object.
+    Stationary {
+        /// Ordered contents before this transaction.
+        source: &'a Stationary,
+        /// Server-owned child, including any descendants.
+        moved: &'a Clothing,
+    },
     /// A new floor placement taken from the player's inventory.
     Drop(
         /// Exact destination to insert.
@@ -552,6 +613,25 @@ impl Transfer<'_> {
     /// and size changes incompatible with this transfer.
     fn validate(self, previous: &[u8], next: &[u8]) -> anyhow::Result<()> {
         let (with, without, group, extra) = match self {
+            Self::Carton { before, after } => {
+                return cartons::validate(previous, next, before, after);
+            }
+            Self::Stationary { source, moved } => {
+                let group = single_group(moved.record())?;
+                if source.deposit(moved)? {
+                    (
+                        previous,
+                        next,
+                        group,
+                        match moved.garment().location.len() {
+                            0 => 0,
+                            n => n + 4,
+                        },
+                    )
+                } else {
+                    (next, previous, group, 0)
+                }
+            }
             Self::Drop(entry) | Self::Pickup(entry) => {
                 entry.validate()?;
                 let group = single_group(&entry.record)?;
@@ -594,7 +674,15 @@ impl Transfer<'_> {
                 );
                 if deposit {
                     // A direct deposit can also remove a UTF location and a short slot.
-                    (previous, next, group, moved.garment().location.len() + 4)
+                    (
+                        previous,
+                        next,
+                        group,
+                        match moved.garment().location.len() {
+                            0 => 0,
+                            n => n + 4,
+                        },
+                    )
                 } else {
                     (next, previous, group, 0)
                 }
@@ -691,8 +779,12 @@ fn replace(
     )?;
     ensure!(changed == 1, "inventory update conflict");
     match transfer {
+        Some(Transfer::Carton { before, after }) => {
+            cartons::apply(&tx, player, reset_id, before, after)?
+        }
         Some(Transfer::Drop(entry)) => entry.insert(&tx, reset_id)?,
         Some(Transfer::Pickup(entry)) => entry.claim(&tx, reset_id)?,
+        Some(Transfer::Stationary { source, moved }) => source.apply(&tx, reset_id, moved)?,
         Some(Transfer::Bag {
             source,
             replacement,

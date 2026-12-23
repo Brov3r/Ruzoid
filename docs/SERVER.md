@@ -31,7 +31,7 @@ invitation can remain pending for 30 seconds. An acceptance consumes
 it once. There is no remote treatment or health disclosure yet.
 
 Before copying to the action queue, the UDP owner allows 32 combined reports
-per second per connection for IDs 16–19, 113 and 183. Excess traffic produces
+per second per connection for IDs 16–19, 113, 134 and 183. Excess traffic produces
 at most one warning per connection every 30 seconds. Only ID 18 may exceed
 the normal 2,400-byte action limit, up to 7,375 bytes for 32 garments and
 a weapon. The tick enforces the narrower per-action limits independently.
@@ -207,6 +207,8 @@ storage. The schema version is recorded in `PRAGMA user_version`.
 | `world_state` | One row with the world seed and creation time. The server derives the reset ID from the saved world. |
 | `characters` | Primary key `(player_id, reset_id, slot)`, world version, X/Y/Z, creation time and a binary character record. The current schema accepts slot zero and version 253. |
 | `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
+| `stationary_containers` | Operator-verified object slots, capacity, optional initial item and durable initialization flag per reset. |
+| `stationary_items` | One version-253 root record per stored tree, keyed to a registered container and ordered by insertion. |
 
 Timestamps are Unix seconds. A new character is inserted before the client
 receives the creation reply. The binary record includes inventory and
@@ -234,6 +236,7 @@ those limits. [Policies](EVENTS.md) may change the duration before acceptance.
 | Bag → root or another bag (120) | 720 ms | Private bag removal (126), addition (125), Done |
 | Bag → floor (120) | 1200 ms | Private bag removal (126), placement (129), Done |
 | Root ↔ bag on the ground (120) | 1000 ms | Removal (126), addition (125), private Done. Only the ground endpoint is public. |
+| Root ↔ stationary container (120) | 1000 ms | Removal (126), addition (125), private Done. Subscribers receive only the stationary change. |
 | Drop (120) | 10 ms | Private removal (126), placement (129), Done |
 | Pick up (120) | 1000 ms | Square removal (132), private addition (125), Done |
 
@@ -296,6 +299,56 @@ Redisplay after unloading and revisiting a chunk in the same session is
 **UNVERIFIED**. A known failure uses a 120 or 122 refusal. A lost
 worker result requires a reload. Cancellation must match the session,
 reference and action family before worker submission.
+
+### Stationary containers
+
+[Moving an empty carton](CARTONS.md) uses the same durable storage key at
+each location. The executable also embeds 40,128 bytes of placement facts
+for 1,950 boxes and 4,738 candidate bare floors. These locations are
+a subset of the base map. The server checks for occupancy at action time.
+The transfer of filled furniture, stacked boxes and rotation are unsupported.
+
+Normal operation requires no registration. The executable contains a
+1,921,923-byte [catalog](../tools/map-discovery.md) of 213,547 candidate
+addresses for Build 42.23.0. Cargo embeds the supplied file. No extraction
+step, game installation, Java, Lua or separate data files are needed to
+build or run Ruzoid. Only regenerating the catalog for a new build needs
+access to local client media. Startup reports the catalog size, distribution
+version and persistent inventory counts.
+
+The server checks an exact address and generates the [initial inventory](INVENTORY.md#stationary-containers-and-initial-loot)
+at the first authorized request. Unopened map slots use no database rows.
+Empty or looted slots stay empty across restarts. The catalog describes
+base-map storage only. The client supplies terrain from its local map.
+
+The optional local command can extend the catalog for the next startup
+at a verified tile with known zero-based object and container indices.
+It cannot override a catalog entry or create furniture.
+
+```text
+server container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]
+```
+
+Omit the last argument to start empty. A supplied schoolbag is generated
+once per registration at startup. Removing it does not cause a refill.
+Repeating a registration fails without overwriting existing state.
+The [inventory guide](INVENTORY.md#stationary-containers-and-initial-loot)
+describes the startup checks. No registration is created automatically,
+and no game installation is required at runtime.
+
+The current limit is 256 registered slots per reset, with capacity 1–32
+instances per slot including descendants. The full encoded contents must
+fit 16 KiB. A known container square cannot also host a Ruzoid floor placement
+until the complete object order for that square is known. Deposits and
+withdrawals require a successful [contents request](protocol/packets/game-134-RequestItemsForContainer.md)
+on this generation. The tick allows eight requests per second and checks
+same-floor reach again before submitting a move. No line-of-sight or
+locked-furniture model exists. Register only public storage.
+
+**UNVERIFIED** with a stock client. The client may consider a container
+explored without sending the expected request, including after a reconnect.
+Ruzoid denies a transfer without a current disclosure. The server cannot
+infer that the player closed a panel from a network timeout.
 
 ### Private support requests
 

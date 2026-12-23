@@ -202,6 +202,7 @@ impl Hub {
             member.intro = None;
             let changes = self.index.upsert(session, position, member.width);
             self.visible_floor(session, Some(previous));
+            self.revisit_stations(session);
             self.notify(changes);
         }
     }

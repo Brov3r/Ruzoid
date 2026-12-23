@@ -41,7 +41,9 @@ keeps the login policy distinct from the announcement of a visible player.
 | Sound, 177, 183 or 184 | Tick after owner and cue validation, including a nearby same-floor tile for 183 | None | Suppress the sound relay. |
 | Equip, 122 | Tick after resolving a root item and staging the requested hand(s), including any worn layer removal | Duration | Preserve both hands and clothing. |
 | Release, 122 | Tick after resolving a held item, including a short release before placement | Duration | Retain every reference to that item. |
-| Move, 120 | Tick after checking the direct parent, subtree, capacity and any ground claim. A ground bag carries its own immutable ID and square. | Duration | Preserve source, destination and subtree together. |
+| Container contents, 134 | Tick after checking membership, rate, same-floor reach and a known object and slot, before a shared load or initial loot generation. Recheck generation and reach before delivery. | None | Suppress the private 125 and leave the generation unsubscribed. Duplicate requests during loading or subscription have no new decision. Newly placed boxes use the same policy for nearby players even when the UI omits 134. An approved request reports Applied after durable initialization and queuing, Rejected on failure or Cancelled on departure. Another authorized viewer may still initialize the same slot. |
+| Furniture, 122 | Tick after validating the session, range, idle tile, pristine sprite, empty disclosed carton or owned package, placement and replay limits. Recheck range at completion. | Duration in whole milliseconds from 10 through 30,000 | A veto, invalid edit, lost range or write failure preserves both locations and uses the private timed rejection. Client cancellation or departure before submission drops the reservation. Publish Applied only after SQLite commits. |
+| Move, 120 | Tick after checking the direct parent, subtree, capacity and any square claim. A stationary endpoint also requires prior disclosure to this generation. | Duration | Preserve source, destination and subtree together. |
 | Unequip, 122 | Tick before accepting a worn garment removal | Duration | Leave clothing and inventory untouched. |
 | Wear, 122 | Tick after validating the owned garment, free slot and save bounds | Duration | Preserve worn references and appearance. |
 | Drop, 120 | Tick before accepting an owned inventory item for a nearby tile | Duration | Leave inventory and floor untouched. |
@@ -51,6 +53,12 @@ Primary-slot reports of worn layers (17, 18) and hands (19) cannot change
 equipment. Private corrections replay the committed state without an
 additional policy decision or a second action outcome. Pending item
 actions suppress these corrections until the authoritative result.
+
+The contents decision describes disclosure, not the lifetime of a client UI.
+There is no verified close notification. A distant viewer receives coalesced
+changes on return without another decision. A committed transfer publishes a
+single outcome after both owners are saved. Initial container population at
+startup is part of world restoration before any session exists.
 
 The author, session, action reference, item, partner and destination are
 immutable. No handler receives credentials, raw packets, a socket, a database

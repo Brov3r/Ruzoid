@@ -111,7 +111,7 @@ impl Join {
     /// The simulation checks individual rates, ownership and values separately.
     /// Timed actions and their cancellation do not spend report permits.
     fn queue_action(&mut self, body: &[u8]) {
-        if let [0x86, 0, id @ (16..=19 | 113 | 183), ..] = body
+        if let [0x86, 0, id @ (16..=19 | 113 | 134 | 183), ..] = body
             && !self.report_rate.admit(32)
         {
             let now = tokio::time::Instant::now();
@@ -163,6 +163,7 @@ impl Join {
                         | 120
                         | 121
                         | 122
+                        | 134
                         | 177
                         | 183
                         | 184

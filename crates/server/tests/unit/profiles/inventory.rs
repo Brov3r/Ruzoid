@@ -2,6 +2,9 @@
 use super::*;
 use crate::profiles::{Job, NewPlayer, initialize, save_position};
 
+#[path = "inventory/stationary.rs"]
+mod stationary_tests;
+
 /// Returns a disposable character database, dictionary and a two-level bag
 /// containing a single belt with a known identity.
 ///
