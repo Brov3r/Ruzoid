@@ -5,6 +5,120 @@ mod commands;
 
 use super::*;
 
+/// Borrows the indicated sanitized test `sample` from the stock client.
+macro_rules! stock {
+    ($sample:literal) => {
+        include_bytes!(concat!(
+            "../../../../../protocol/tests/fixtures/services/",
+            $sample,
+            ".bin"
+        ))
+        .as_slice()
+    };
+}
+
+/// Checks that voice route skew from movement cannot move an actor's audio origin.
+///
+/// # Errors
+///
+/// Propagates setup, routing or delivery failures.
+///
+/// # Panics
+///
+/// Fails if a stale route moves the voice origin or a distant claim is accepted.
+#[test]
+fn skewed_voice_route() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (a, _alice) = member(&mut hub, "A", 0, 100.0)?;
+    let (_, mut bob) = member(&mut hub, "B", 4, 101.0)?;
+    let body = stock!("297-v1460");
+    hub.dispatch(a, body)?;
+    assert_eq!(
+        &*bob.delivery.effects_rx.try_recv()?.body,
+        social::Routing::proximity([100, 100])?.encode(OnlineId(0))?
+    );
+    for (offset, byte) in [(23, 104), (3, 1), (15, 101), (11, 1)] {
+        let mut bad = body.to_vec();
+        bad[offset] = byte;
+        assert!(hub.dispatch(a, &bad).is_err());
+    }
+    assert!(bob.delivery.effects_rx.is_empty());
+    Ok(())
+}
+
+/// Validates the V gesture and attached cues using the admitted generation.
+///
+/// # Errors
+///
+/// Propagates invalid admission, dispatch or missing delivery.
+///
+/// # Panics
+///
+/// Fails if a forged report or unsupported playback variant reaches an observer.
+#[test]
+fn carton_cues_and_wave() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (a, _alice) = member(&mut hub, "A", 0, 100.0)?;
+    let (b, mut bob) = member(&mut hub, "B", 4, 101.0)?;
+    for body in [
+        stock!("87-v2040"),
+        stock!("87-v2041"),
+        stock!("87-v2050"),
+        stock!("177-v78"),
+        stock!("177-v96"),
+        stock!("177-v144"),
+        stock!("177-v156"),
+        stock!("177-v224"),
+        stock!("177-v354"),
+        stock!("177-v2262"),
+        stock!("177-v2296"),
+    ] {
+        assert!(hub.dispatch(b, body).is_err());
+        hub.dispatch(a, body)?;
+        assert_eq!(&*bob.delivery.effects_rx.try_recv()?.body, body);
+    }
+    let mut spoof = stock!("177-v2262").to_vec();
+    spoof.pop();
+    spoof.extend([8, 1]);
+    assert!(hub.dispatch(a, &spoof).is_err());
+    assert!(bob.delivery.effects_rx.is_empty());
+    Ok(())
+}
+
+/// A stock shout authorizes only the paired noise and never a remote source.
+///
+/// # Errors
+///
+/// Propagates admission, dispatch or observation failures.
+///
+/// # Panics
+///
+/// Fails if noise reaches a distant listener or a repeated packet clones the effect.
+#[test]
+fn paired_shout() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (a, _alice) = member(&mut hub, "A", 0, 100.0)?;
+    let (b, mut bob) = member(&mut hub, "B", 4, 101.0)?;
+    let (_, mut far) = member(&mut hub, "Far", 5, 131.0)?;
+    let noise = stock!("180-v2107");
+    let cue = stock!("177-v2107");
+    assert!(hub.dispatch(b, noise).is_err());
+    assert!(hub.dispatch(b, cue).is_err());
+    let mut remote = noise.to_vec();
+    remote[6] = 105;
+    assert!(hub.dispatch(a, &remote).is_err());
+    hub.dispatch(a, noise)?;
+    assert!(bob.delivery.effects_rx.is_empty());
+    hub.dispatch(a, cue)?;
+    assert_eq!(&*bob.delivery.effects_rx.try_recv()?.body, noise);
+    assert_eq!(&*bob.delivery.effects_rx.try_recv()?.body, cue);
+    assert_eq!(&*far.delivery.effects_rx.try_recv()?.body, cue);
+    assert!(hub.dispatch(a, cue).is_err());
+    assert!(bob.delivery.effects_rx.is_empty());
+    assert!(far.delivery.effects_rx.is_empty());
+    Ok(())
+}
+
 /// Real-time updates must include puddles without forcing a climate refresh.
 ///
 /// # Errors
@@ -572,5 +686,190 @@ fn state_and_clock() -> anyhow::Result<()> {
     hub.clock(Duration::from_secs(225));
     assert_eq!(Clock::decode(&bob.delivery.rx.try_recv()?.body)?.hour, 10.0);
     assert_eq!(alice.delivery.rx.len(), 2);
+    Ok(())
+}
+
+/// Replays the authenticated V1557 request and its application-level duplicate.
+///
+/// # Errors
+///
+/// Propagates an unexpected actor admission or first request rejection.
+///
+/// # Panics
+///
+/// Fails on owner substitution, speculative success or duplicate approval.
+#[test]
+fn yard_founder() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (owner, mut viewer) = member(&mut hub, "ForestOwner", 0, 100.0)?;
+    let (other, _peer) = member(&mut hub, "Observer", 4, 100.0)?;
+    let request = include_bytes!("../../../../../protocol/tests/fixtures/social-faction-v1557.bin");
+    assert!(hub.dispatch(other, request).is_err());
+    hub.dispatch(owner, request)?;
+    assert!(hub.dispatch(owner, request).is_err());
+    assert!(viewer.delivery.rx.try_recv().is_err());
+    Ok(())
+}
+
+/// Builds a world with the two accounts used by the faction tests.
+///
+/// # Errors
+///
+/// Propagates schema, account and directory initialization failures.
+fn faction_world() -> anyhow::Result<(rusqlite::Connection, Hub)> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+      CREATE TABLE players(id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+      INSERT INTO players VALUES(1,'ForestOwner'), (5,'Other');
+      CREATE TABLE characters(player_id INTEGER,reset_id INTEGER,slot INTEGER);
+      INSERT INTO characters VALUES(1,17,0),(5,17,0);",
+    )?;
+    let hub = Hub {
+        factions: factions::Directory::load(&db, 17)?,
+        ..Hub::default()
+    };
+    Ok((db, hub))
+}
+
+/// Commits one approved name and checks durable owner-only channel access.
+///
+/// # Errors
+///
+/// Propagates setup, delivery, storage and request failures.
+///
+/// # Panics
+///
+/// Fails on premature delivery, duplicate membership or cross-world access.
+#[test]
+fn faction_persistence_and_channels() -> anyhow::Result<()> {
+    use crate::{events::Decision, udp::auth::Work};
+    let (db, mut hub) = faction_world()?;
+    Arc::get_mut(&mut hub.events)
+        .unwrap()
+        .before(0, |event, edit| {
+            if event.action == Action::CreateFaction
+                && let Edit::Text(title) = edit
+            {
+                **title = "Spruce".to_owned();
+            }
+            Decision::Allow
+        });
+    let (owner, mut viewer) = member(&mut hub, "ForestOwner", 0, 100.0)?;
+    let (other, mut peer) = member(&mut hub, "Other", 4, 100.0)?;
+    let request = include_bytes!("../../../../../protocol/tests/fixtures/social-faction-v1557.bin");
+    hub.dispatch(owner, request)?;
+    let (tx, mut rx) = mpsc::channel(1);
+    hub.settle_factions(&tx, 17);
+    let Work::Faction(job) = rx.try_recv()? else {
+        panic!("missing creation")
+    };
+    assert!(viewer.delivery.rx.is_empty());
+    job.run(&db);
+    hub.settle_factions(&tx, 17);
+    let snapshot = social::faction("Spruce", "ForestOwner", &[], None)?;
+    assert_eq!(
+        &*viewer.delivery.rx.try_recv()?.body,
+        social::join(ChatId(6), Kind::Faction, None)?
+    );
+    assert_eq!(&*viewer.delivery.rx.try_recv()?.body, &**MAIN_TAB);
+    assert_eq!(&*viewer.delivery.rx.try_recv()?.body, snapshot);
+    assert_eq!(&*peer.delivery.rx.try_recv()?.body, snapshot);
+    assert!(peer.delivery.rx.is_empty());
+    assert_eq!(hub.members[&other].mailbox.kind(ChatId(6)), None);
+    assert!(hub.dispatch(owner, request).is_err());
+    let duplicate = b"\x86\x00\xfc\x00\x06spruce\x00\x05Other";
+    assert!(hub.dispatch(other, duplicate).is_err());
+    let mut restarted = Hub {
+        factions: factions::Directory::load(&db, 17)?,
+        ..Hub::default()
+    };
+    let (id, back) = member(&mut restarted, "ForestOwner", 0, 100.0)?;
+    restarted.settle_factions(&tx, 17);
+    assert_eq!(back.delivery.rx.len(), 3);
+    assert!(restarted.dispatch(id, request).is_err());
+    assert!(matches!(
+        restarted.members[&id].mailbox.kind(ChatId(6)),
+        Some(Kind::Faction)
+    ));
+    let mut reset = Hub {
+        factions: factions::Directory::load(&db, 18)?,
+        ..Hub::default()
+    };
+    let (_, fresh) = member(&mut reset, "ForestOwner", 0, 100.0)?;
+    reset.settle_factions(&tx, 18);
+    assert!(fresh.delivery.rx.is_empty());
+    Ok(())
+}
+
+/// Exercises veto, invalid replacement, departure and write failure without publication.
+///
+/// # Errors
+///
+/// Propagates unexpected setup or queue errors.
+///
+/// # Panics
+///
+/// Fails if a denied proposal writes, reaches a client or publishes two outcomes.
+#[test]
+fn faction_rejection_and_departure() -> anyhow::Result<()> {
+    use crate::{events::Decision, udp::auth::Work};
+    thread_local! {
+        /// Ordered immutable creation outcomes for the current test worker.
+        static RESULTS:std::cell::RefCell<Vec<Outcome>>=const{std::cell::RefCell::new(Vec::new())};
+    }
+    for case in 0..4 {
+        let (db, mut hub) = faction_world()?;
+        let (id, viewer) = member(&mut hub, "ForestOwner", 0, 100.0)?;
+        let manager = Arc::get_mut(&mut hub.events).unwrap();
+        RESULTS.with_borrow_mut(Vec::clear);
+        manager.observe(|notice| {
+            if !matches!(notice, Outcome::Left(_)) {
+                RESULTS.with_borrow_mut(|v| v.push(notice))
+            }
+        });
+        match case {
+            0 => manager.before(0, |_, _| Decision::Cancel),
+            1 => manager.before(0, |_, edit| {
+                if let Edit::Text(title) = edit {
+                    **title = "<x>".to_owned();
+                }
+                Decision::Allow
+            }),
+            _ => {}
+        }
+        let request =
+            include_bytes!("../../../../../protocol/tests/fixtures/social-faction-v1557.bin");
+        assert_eq!(hub.dispatch(id, request).is_err(), case == 1);
+        if case == 2 {
+            hub.leave(id);
+        }
+        let (tx, mut rx) = mpsc::channel(1);
+        hub.settle_factions(&tx, 17);
+        if case == 3 {
+            db.execute_batch("CREATE TRIGGER stop BEFORE INSERT ON factions BEGIN SELECT RAISE(ABORT,'full'); END;")?;
+            let Work::Faction(job) = rx.try_recv()? else {
+                panic!("missing creation")
+            };
+            job.run(&db);
+            hub.settle_factions(&tx, 17);
+        }
+        assert!(rx.is_empty() && viewer.delivery.rx.is_empty());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM factions", [], |row| row
+                .get::<_, i64>(0))?,
+            0
+        );
+        let event = Event {
+            session: id,
+            action: Action::CreateFaction,
+        };
+        let expected = if case == 0 || case == 2 {
+            Outcome::Cancelled(event)
+        } else {
+            Outcome::Rejected(event)
+        };
+        RESULTS.with_borrow(|v| assert_eq!(v.as_slice(), [expected]));
+    }
     Ok(())
 }

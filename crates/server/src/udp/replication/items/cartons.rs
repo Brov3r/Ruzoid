@@ -1,4 +1,4 @@
-//! Timed transitions between a standalone cardboard box and a root inventory item.
+//! Timed transitions between single-tile storage furniture and a root inventory item.
 //!
 //! The actor supplies an intent. Only the authoritative map and owned inventory
 //! can establish a sprite, origin and current location. A return to the original
@@ -8,7 +8,10 @@ use super::*;
 use protocol::{
     character::Definitions,
     equipment::{Furniture, FurnitureMode},
-    objects::{SpriteId, furniture::Placement},
+    objects::{
+        SpriteId,
+        furniture::{Placement, box_key, chest_face},
+    },
 };
 use world::furniture::{Address, Layout, Location as Position, Package, State, sprite};
 
@@ -54,7 +57,7 @@ fn tile(address: Address) -> Result<Square, Error> {
 /// # Errors
 ///
 /// Rejects missing metadata or invalid object addresses. Only standalone
-/// cartons at index one above the floor can reach this path.
+/// containers at index one above the floor can reach this path.
 fn notification(origin: Address, square: Square, pickup: bool) -> Result<Body, Error> {
     let object = Object { square, index: 1 };
     if pickup {
@@ -117,7 +120,7 @@ impl Changes {
     }
 }
 
-/// Staging, rollback and visibility for cardboard boxes.
+/// Staging, rollback and visibility for eligible storage furniture.
 impl Hub {
     /// Installs validated `layout` and shared `definitions` before first admission.
     ///
@@ -397,30 +400,42 @@ impl Store {
             z: i8::try_from(z).map_err(|_| Error::Index)?,
         };
         if !reachable(actor.position, square)
-            || request.direction.is_some()
             || self.occupied.contains(&square)
             || self.square(square).next().is_some()
             || self.loading.contains_key(&session)
             || self.opening.contains_key(&slot(square))
-            || self.pending.values().any(|p| {
-                p.transfer
-                    .as_ref()
-                    .is_some_and(|v| v.reservation().0 == square)
-            })
+            || self
+                .pending
+                .values()
+                .any(|p| p.transfer.as_ref().is_some_and(|v| v.reserves(square)))
         {
             return Err(Error::Index);
         }
         let id = actor.id;
         let action = request.action;
+        let destination = address(square);
+        // Check the cursor against the live object before cloning a character,
+        // allocating an item identity or serializing any intended changes.
+        let before = match request.mode {
+            FurnitureMode::Pickup(1) => self.furniture.at(destination),
+            FurnitureMode::Place(item) => self.furniture.held(Package {
+                owner: *owner,
+                item: item.0,
+            }),
+            _ => return Err(Error::Field),
+        }
+        .ok_or(Error::Index)?;
+        let expected = SpriteId(sprite(before.origin).ok_or(Error::Field)?);
+        if box_key(expected) != Some(request.sprite) || chest_face(expected) != request.direction {
+            return Err(Error::Field);
+        }
         let mut next = inventory.clone();
         let mut replies = Vec::with_capacity(3);
         let root = Container::Inventory(Actor::Online(id));
-        let destination = address(square);
-        let (before, after, item, update) = match request.mode {
+        let (after, item, update) = match request.mode {
             FurnitureMode::Pickup(1) => {
                 let station = self.stations.get(&slot(square)).ok_or(Error::Index)?;
-                let before = self.furniture.at(destination).ok_or(Error::Index)?;
-                // Only pristine, server-created cartons are represented in this layout.
+                // Only pristine, server-created packages are represented in this layout.
                 // Repacking retains the stable origin and regenerates the same fixed
                 // condition and health on placement. No client mod data is imported.
                 if station.binding != Some(before)
@@ -443,7 +458,7 @@ impl Store {
                     .map_err(|_| Error::Field)?;
                 let carton = Clothing::carton(
                     item,
-                    sprite(before.origin).ok_or(Error::Field)?,
+                    expected.0,
                     self.cartons.definitions.as_deref().ok_or(Error::Field)?,
                 )?;
                 replies.push(encode(Packet::Add {
@@ -456,37 +471,27 @@ impl Store {
                 next.insert(carton)?;
                 let update = notification(before.origin, square, true)?;
                 replies.push(update.clone());
-                (before, after, item, update)
+                (after, item, update)
             }
             FurnitureMode::Place(item) => {
                 let package = Package {
                     owner: *owner,
                     item: item.0,
                 };
-                let before = self.furniture.held(package).ok_or(Error::Index)?;
                 let after = self
                     .furniture
                     .preview_placement(before, package, destination)
                     .map_err(|_| Error::Index)?;
-                if inventory.held(item) || next.take(item)?.carton_sprite() != sprite(before.origin)
-                {
+                if inventory.held(item) || next.take(item)?.carton_sprite() != Some(expected.0) {
                     return Err(Error::Field);
                 }
                 let update = notification(before.origin, square, false)?;
                 replies.push(update.clone());
                 replies.push(encode(Packet::Remove { target: root, item })?);
-                (before, after, item, update)
+                (after, item, update)
             }
             _ => return Err(Error::Field),
         };
-        if request.sprite
-            != format!(
-                "furniture_storage_02_{}",
-                sprite(before.origin).ok_or(Error::Field)? - 95232
-            )
-        {
-            return Err(Error::Field);
-        }
         let event = Event {
             session,
             action: Action::Furniture {

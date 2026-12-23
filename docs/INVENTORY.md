@@ -134,14 +134,17 @@ and reload, and the official action duration are **UNVERIFIED**.
 
 ## Stationary containers and initial loot
 
-An [embedded address set](../tools/map-discovery.md) identifies 213,547
-candidate slots on 198,831 distinct tiles in the Build 42.23.0 base world.
-There are 202,948 primary and 10,599 secondary slots. The server searches
+An [embedded address set](../tools/map-discovery.md) identifies 220,260
+candidate slots on 202,124 distinct tiles in the Build 42.23.0 base world.
+There are 209,661 primary and 10,599 secondary slots. The server searches
 read-only records by X, Y, Z, object index and container index. No item
 instances, room names, assets or original chunk data are in the records.
 The executable needs no external catalog, map reader or game installation.
-The stock client still loads its own terrain. The [carton layout](CARTONS.md) resolves changes to known boxes before
-base lookup. Other changes to base furniture remain unsupported. Ambiguous tiles and unsupported objects are skipped.
+The stock client still loads its own terrain. The [furniture layout](CARTONS.md)
+resolves changes to supported boxes, crates and small chests before base lookup. A known
+stack can have multiple independent storage keys on one tile. The server
+can authorize access to each slot but never moves a stacked object.
+Ambiguous tiles and unsupported objects are skipped.
 
 On a valid [134 request](protocol/packets/game-134-RequestItemsForContainer.md)
 the tick authorizes each viewer once. Up to 64 distinct cold requests may be
@@ -167,9 +170,9 @@ variation, liquid-bearing loot and automatic refill are outside this version.
 The distribution is specific to Ruzoid. Changes to weights affect only
 uninitialized slots.
 
-The tick caches each encoded initial disclosure. The SQLite worker compares
-the current capacity, ordered records and character snapshot, then changes
-one root row and the character together. A move reserves the whole square,
+The tick caches each encoded initial disclosure. A character move compares
+the current slot capacity, ordered records and character snapshot, then changes
+one storage row and the character together. A move reserves the whole square,
 including any other container slots. Disconnected or out-of-range players
 lose unsubmitted moves. The tick updates its cached contents after commit.
 Known viewers outside interaction range receive coalesced changes on return.
@@ -181,7 +184,8 @@ initial schoolbag and rejected a duplicate registration and unknown item.
 The server answered a loopback RakNet ping on each of two starts. After
 each forced stop, SQLite reported a clean integrity and foreign-key check
 and one identical item ID and record. No stock client or in-flight write
-was involved. Interaction with a real map object remains **UNVERIFIED**.
+was involved. Separately, a stock client in session W confirmed initial
+contents and transfers between a mapped container and player inventory.
 
 [Cold access tests](../crates/server/tests/unit/udp/replication/items/discovery.rs)
 exercise shared generation, transfer contention, restart, transaction rollback,
@@ -191,6 +195,36 @@ releases a mapped snapshot after any pending transfer. A fresh request is
 required after eviction. A client with a stale explored flag may fail to
 request it. Client cache behavior and rendering are **UNVERIFIED**.
 For liquids see [source and item balances](FLUIDS.md).
+
+### Direct storage moves
+
+The [stock requests](protocol/packets/game-120-ItemTransaction.md#direct-transfers-involving-stationary-storage)
+in V236 and V386 transfer a child from a carried bag or a whole loose item
+to a stationary slot. The actor needs an authorized view of the current
+slot revision. The tick checks the carried item's immediate parent or the
+visible floor placement and stages the exact item tree. A withdrawal into
+a carried bag uses the existing capacity and ancestry checks.
+
+A floor deposit reserves both tiles through settlement. The tick checks
+both distances again before submitting the job. The worker claims the exact
+placement, shifts later floor indices and inserts the item into the slot
+in one immediate transaction. This route skips character serialization
+and writes. After commit the actor receives the removal and addition before
+Done. Other viewers get only updates for their authorized endpoints.
+
+W617 and W643 move a direct child between two stationary slots. Each
+slot needs a current authorized view. The tick reserves both squares,
+checks both again before submission and pins the destination as well as
+the source during the write. SQLite compares the ordered contents at the
+original storage keys even for relocated objects. W1061, W1147 and W1177
+target the floor instead. A drop uses the same square reservations, global
+placement budget and checks on earlier visible objects as other drops.
+Both routes commit without rewriting the character. A failed second write
+restores the original source ownership.
+
+The [server tests](../crates/server/tests/unit/udp/replication/items/stationary.rs)
+exercise movement through both endpoints, rollback and replay protection.
+**UNVERIFIED** — stock client acceptance of successful direct moves.
 
 ## Current ownership checks
 

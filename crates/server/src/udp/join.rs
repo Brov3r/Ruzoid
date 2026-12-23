@@ -145,6 +145,14 @@ impl Join {
     /// Rejects a repeated Login, unexpected first request or exhausted queue.
     pub(super) fn receive(&mut self, body: &[u8]) -> Result<(), SessionError> {
         if matches!(self.stage, Stage::Done)
+            && let [0x86, 0, id @ (197 | 199), ..] = body
+        {
+            // Neither a door report nor a player mod table proves authority.
+            // Drop before allocating queue space or deserializing script data.
+            tracing::trace!(packet_id = *id, "denied client object state replacement");
+            return Ok(());
+        }
+        if matches!(self.stage, Stage::Done)
             && matches!(body, [0x86, 0, 255, ..] | [0x86, 1, 1, ..])
         {
             return self.tickets.receive(&self.entry, body);
@@ -164,16 +172,34 @@ impl Join {
                         | 121
                         | 122
                         | 134
+                        | 146
                         | 177
+                        | 180
                         | 183
                         | 184
                         | 187
                         | 208
-                        | 216,
+                        | 216
+                        | 252,
                     ..
                 ] | [0x86, 1, 16 | 18 | 41, ..]
             )
         {
+            if body.starts_with(&[0x86, 0, 134])
+                && !matches!(self.entry, Entry::InWorld { visit: None, .. })
+            {
+                // The stock panel can mark nearby containers explored before
+                // the entry receipt. Only the published tick owner can open one.
+                if matches!(
+                    protocol::objects::requested_container(body),
+                    Ok(protocol::equipment::Container::Object { .. })
+                ) && !self.actions.iter().any(|queued| queued == body)
+                    && self.actions.len() < 8
+                {
+                    self.queue_action(body);
+                }
+                return Ok(());
+            }
             if !matches!(self.entry, Entry::InWorld { visit: None, .. })
                 && !matches!(body, [0x86, 0, 187 | 208 | 216, ..])
             {

@@ -295,6 +295,13 @@ fn perform(
     let station = match (from, to) {
         (Root, Location::Stationary(key)) => Some((root, stations::target(key))),
         (Location::Stationary(key), Root) => Some((stations::target(key), root)),
+        (Location::Stationary(a), Location::Stationary(b)) => {
+            Some((stations::target(a), stations::target(b)))
+        }
+        (Location::Stationary(a), Floor(s)) => Some((
+            stations::target(a),
+            Container::Floor([s.x, s.y, i32::from(s.z)]),
+        )),
         _ => None,
     };
     let status = |phase| match (station, ground, BagTransfer::decode(&body)) {
@@ -310,7 +317,10 @@ fn perform(
         .map_err(|_| Error::Field),
         (_, Some(route), _) => route.reply(ONLINE, phase),
         (_, _, Ok(route)) => route.reply(ONLINE, phase),
-        _ => BagDeposit::decode(&body)?.reply(ONLINE, phase),
+        _ => match StationTransfer::decode(&body) {
+            Ok(route) => route.reply(ONLINE, phase),
+            Err(_) => BagDeposit::decode(&body)?.reply(ONLINE, phase),
+        },
     };
     let event = movement(reference, item, from, to);
     let started = Notice::Started(event, Duration::from_millis(millis));

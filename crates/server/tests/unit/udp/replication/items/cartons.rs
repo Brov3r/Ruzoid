@@ -16,12 +16,16 @@ const DEST: Address = Address {
 };
 
 /// Returns the stationary primary endpoint corresponding to `address`.
+///
+/// # Panics
+///
+/// Fails if the fixture elevation exceeds a signed byte.
 fn endpoint(address: Address) -> StationKey {
     StationKey {
         square: Square {
             x: address.square[0],
-            y: 9964,
-            z: 1,
+            y: address.square[1],
+            z: i8::try_from(address.square[2]).unwrap(),
         },
         object: 1,
         index: 0,
@@ -36,6 +40,16 @@ fn endpoint(address: Address) -> StationKey {
 ///
 /// Fails if a synthetic string exceeds the length prefix.
 fn cursor(id: u8, item: Option<ItemId>) -> Vec<u8> {
+    let address = if item.is_some() { DEST } else { BOX };
+    cursor_at(id, item, address, "furniture_storage_02_18")
+}
+
+/// Requests the `sprite` at `address` with reference `id`, placing `item` if present.
+///
+/// # Panics
+///
+/// Fails if a synthetic string or elevation exceeds its encoding range.
+fn cursor_at(id: u8, item: Option<ItemId>, address: Address, sprite: &str) -> Vec<u8> {
     let mut body = vec![0x86, 0, 122, id, 1, 0, 0];
     let text = |body: &mut Vec<u8>, value: &str| {
         body.extend(u16::try_from(value.len()).unwrap().to_be_bytes());
@@ -52,20 +66,28 @@ fn cursor(id: u8, item: Option<ItemId>) -> Vec<u8> {
     key(&mut body, "character", 8);
     body.extend([0, 4, 0]);
     key(&mut body, "square", 13);
-    let x = if item.is_some() { 10609_i32 } else { 10608 };
+    let [x, y, z] = address.square;
+    let z = i8::try_from(z).unwrap().to_be_bytes();
     body.extend(x.to_be_bytes());
-    body.extend([0, 0, 38, 236, 1]);
+    body.extend(y.to_be_bytes());
+    body.extend(z);
     key(&mut body, "mode", 1);
     text(&mut body, if item.is_some() { "place" } else { "pickup" });
     key(&mut body, "origSpriteName", 1);
-    text(&mut body, "furniture_storage_02_18");
+    text(&mut body, sprite);
     key(&mut body, "object", if item.is_some() { 27 } else { 7 });
     if item.is_none() {
         body.extend([1, 0, 1]);
         body.extend(x.to_be_bytes());
-        body.extend([0, 0, 38, 236, 1]);
+        body.extend(y.to_be_bytes());
+        body.extend(z);
     }
-    key(&mut body, "direction", 27);
+    if sprite == "furniture_storage_02_28" {
+        key(&mut body, "direction", 1);
+        text(&mut body, "S");
+    } else {
+        key(&mut body, "direction", 27);
+    }
     key(&mut body, "item", if item.is_some() { 6 } else { 27 });
     if let Some(item) = item {
         body.extend([7, 0, 0]);
@@ -86,13 +108,34 @@ fn cursor(id: u8, item: Option<ItemId>) -> Vec<u8> {
 ///
 /// Requires both actors, a suitable seed and an unambiguous carton.
 fn ready(empty: bool) -> anyhow::Result<(Scene, Viewer)> {
+    ready_at(BOX, empty)
+}
+
+/// Opens the base slot at `origin` for two observers with a seed matching `empty`.
+///
+/// # Errors
+///
+/// Propagates setup, inventory, disclosure and delivery errors.
+///
+/// # Panics
+///
+/// Requires valid base coordinates, a suitable seed and both actors.
+fn ready_at(origin: Address, empty: bool) -> anyhow::Result<(Scene, Viewer)> {
     let (mut scene, mut peer) = populated()?;
     scene.definitions = crate::wardrobe::world_dictionary()?.1;
-    let slot = world::storage::lookup(BOX.square, 1, 0).unwrap();
+    let slot = world::storage::lookup(origin.square, 1, 0).unwrap();
     let seed = (0_i64..128)
         .map(|i| (i << 32) + 17)
         .find(|seed| {
-            world::loot::roll(seed.cast_unsigned(), BOX.square, 1, 0, slot.profile, 25).is_empty()
+            world::loot::roll(
+                seed.cast_unsigned(),
+                origin.square,
+                1,
+                0,
+                slot.profile,
+                slot.capacity,
+            )
+            .is_empty()
                 == empty
         })
         .unwrap();
@@ -102,10 +145,15 @@ fn ready(empty: bool) -> anyhow::Result<(Scene, Viewer)> {
         Arc::new(crate::wardrobe::world_dictionary()?.1),
     )?;
     for id in [OWNER, PEER] {
-        let position = [10608.5, 9964.5, 1.0];
+        let [x, y, z] = origin.square;
+        let position = [
+            f32::from(u16::try_from(x)?) + 0.5,
+            f32::from(u16::try_from(y)?) + 0.5,
+            f32::from(i8::try_from(z)?),
+        ];
         scene.hub.members.get_mut(&id).unwrap().position = position;
         scene.hub.index.upsert(id, position, 13);
-        scene.hub.open_station(id, endpoint(BOX))?;
+        scene.hub.open_station(id, endpoint(origin))?;
     }
     resolve(&mut scene)?;
     for viewer in [&mut scene.viewer, &mut peer] {
@@ -113,6 +161,263 @@ fn ready(empty: bool) -> anyhow::Result<(Scene, Viewer)> {
     }
     TIMELINE.with_borrow_mut(Vec::clear);
     Ok((scene, peer))
+}
+
+/// Exercises three kinds of crates through storage, replay and sprite checks.
+///
+/// # Errors
+///
+/// Propagates unexpected discovery, delivery, encoding or persistence errors.
+///
+/// # Panics
+///
+/// Fails if a mismatched sprite creates an item or a legitimate move loses ownership.
+#[test]
+fn crate_cursor_checks_origin_and_item() -> anyhow::Result<()> {
+    for (square, expected, key) in [
+        ([946, 11512, 0], 54307, "location_shop_greenes_01_35"),
+        ([386, 9605, 0], 5136, "carpentry_01_16"),
+        ([1779, 14790, 0], 193536, "location_military_generic_01_0"),
+    ] {
+        let origin = Address { square, object: 1 };
+        let mut dest = origin;
+        dest.square[0] += 1;
+        let (mut scene, mut peer) = ready_at(origin, true)?;
+        let fake = "furniture_storage_02_18";
+        scene
+            .hub
+            .dispatch(OWNER, &cursor_at(1, None, origin, fake))?;
+        assert_eq!(drain(&mut scene.viewer, &mut transport()?)?.len(), 1);
+        assert!(
+            scene
+                .saved()?
+                .items()
+                .iter()
+                .all(|i| i.carton_sprite().is_none())
+        );
+        scene
+            .hub
+            .dispatch(OWNER, &cursor_at(2, None, origin, key))?;
+        scene.commit()?;
+        let item = scene
+            .saved()?
+            .items()
+            .iter()
+            .find(|i| i.carton_sprite() == Some(expected))
+            .unwrap()
+            .id();
+        profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+        scene
+            .hub
+            .dispatch(OWNER, &cursor_at(3, Some(item), dest, fake))?;
+        assert_eq!(
+            scene.saved()?.get(item).unwrap().carton_sprite(),
+            Some(expected)
+        );
+        scene
+            .hub
+            .dispatch(OWNER, &cursor_at(4, Some(item), dest, key))?;
+        scene.commit()?;
+        assert!(scene.saved()?.get(item).is_none());
+        let observed = drain(&mut peer, &mut transport()?)?;
+        assert_eq!(observed.len(), 2);
+        let placed = Placement::decode_moved_carton(&observed[1].1)?;
+        assert_eq!(placed.sprite.0, expected);
+        assert_eq!(placed.object.square, endpoint(dest).square);
+        assert_eq!(
+            profiles::restore_cartons(&scene.db, 17)?
+                .at(dest)
+                .unwrap()
+                .origin,
+            origin
+        );
+    }
+    Ok(())
+}
+
+/// Replays W978 on an explored empty chest, rejecting a forged orientation first.
+///
+/// # Errors
+///
+/// Propagates unexpected discovery, delivery, encoding or persistence failures.
+///
+/// # Panics
+///
+/// Fails on acceptance of a changed face, an incorrect item or a changed sprite.
+#[test]
+fn south_chest_cursor() -> anyhow::Result<()> {
+    let origin = Address {
+        square: [15443, 2908, 0],
+        object: 1,
+    };
+    let floor = Address {
+        square: [15443, 2909, 0],
+        object: 1,
+    };
+    let (mut scene, mut peer) = ready_at(origin, true)?;
+    let pickup = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../protocol/tests/fixtures/equipment/chest-w978.bin"
+    ));
+    let mut invalid = *pickup;
+    invalid[3] = 3;
+    invalid[163] = b'N';
+    scene.hub.dispatch(OWNER, &invalid)?;
+    assert!(scene.hub.items.pending.is_empty());
+    assert!(drain(&mut peer, &mut transport()?)?.is_empty());
+    scene.hub.dispatch(OWNER, pickup)?;
+    scene.commit()?;
+    let item = scene
+        .saved()?
+        .items()
+        .iter()
+        .find(|i| i.carton_sprite() == Some(95260))
+        .unwrap()
+        .id();
+    scene.hub.dispatch(
+        OWNER,
+        &cursor_at(5, Some(item), floor, "furniture_storage_02_28"),
+    )?;
+    scene.commit()?;
+    let observed = drain(&mut peer, &mut transport()?)?;
+    assert_eq!(observed.len(), 2);
+    let placed = Placement::decode_moved_carton(&observed[1].1)?;
+    assert_eq!(placed.sprite.0, 95260);
+    assert_eq!(placed.object.square, endpoint(floor).square);
+    assert!(scene.saved()?.get(item).is_none());
+    Ok(())
+}
+
+/// A checked label is edited once, follows its origin and cannot change a stale object.
+///
+/// # Errors
+///
+/// Propagates setup, label, delivery or transaction failures.
+///
+/// # Panics
+///
+/// Fails on duplicate decisions, stale disclosure, loss of a label or unsupported keys.
+#[test]
+fn carton_labels() -> anyhow::Result<()> {
+    use protocol::objects::CartonName;
+    let (mut scene, mut peer) = ready(true)?;
+    let label = CartonName {
+        object: Object {
+            square: endpoint(BOX).square,
+            index: 1,
+        },
+        name: "Tools",
+    };
+    let body = label.encode()?;
+    let edited = CartonName {
+        name: "Spare",
+        ..label
+    };
+    Arc::get_mut(&mut scene.hub.events)
+        .unwrap()
+        .before(2, |event, edit| {
+            if matches!(event.action, Action::RenameCarton(_))
+                && let Edit::Text(name) = edit
+            {
+                **name = "Spare".into();
+            }
+            Decision::Allow
+        });
+    scene.hub.dispatch(OWNER, &body)?;
+    scene.hub.dispatch(OWNER, &edited.encode()?)?;
+    let (jobs, _rx) = mpsc::channel(1);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    for viewer in [&mut scene.viewer, &mut peer] {
+        assert_eq!(drain(viewer, &mut transport()?)?, [(1, edited.encode()?)]);
+    }
+    TIMELINE.with_borrow(|v| {
+        assert_eq!(
+            v.iter()
+                .filter(|n| matches!(
+                    n,
+                    Notice::Applied(Event {
+                        action: Action::RenameCarton(_),
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        )
+    });
+    scene.hub.dispatch(OWNER, &cursor(5, None))?;
+    scene.commit()?;
+    assert!(scene.hub.dispatch(PEER, &body).is_err());
+    assert!(scene.hub.items.carton_label(endpoint(BOX))?.is_none());
+    let id = scene
+        .saved()?
+        .items()
+        .iter()
+        .find(|i| i.carton_sprite() == Some(95250))
+        .unwrap()
+        .id();
+    scene.hub.dispatch(OWNER, &cursor(6, Some(id)))?;
+    scene.commit()?;
+    let projected = scene.hub.items.carton_label(endpoint(DEST))?.unwrap();
+    let after = CartonName::decode(&projected)?;
+    assert_eq!(after.name, "Spare");
+    assert_eq!(after.object.square, endpoint(DEST).square);
+    Ok(())
+}
+
+/// A veto or invalid edit does not rename an object or broadcast an unchecked table.
+///
+/// # Errors
+///
+/// Propagates setup, encoding and output inspection errors.
+///
+/// # Panics
+///
+/// Fails on a missed authorization check, leaked proposal or retained state.
+#[test]
+fn carton_label_rejections() -> anyhow::Result<()> {
+    use protocol::objects::CartonName;
+    let (mut scene, mut peer) = ready(true)?;
+    let label = CartonName {
+        object: Object {
+            square: endpoint(BOX).square,
+            index: 1,
+        },
+        name: "Tools",
+    };
+    Arc::get_mut(&mut scene.hub.events)
+        .unwrap()
+        .before(1, |_, edit| {
+            if let Edit::Text(name) = edit {
+                if name.as_str() == "Tools" {
+                    return Decision::Cancel;
+                }
+                **name = "<BAD>".into();
+            }
+            Decision::Allow
+        });
+    let body = label.encode()?;
+    scene.hub.dispatch(OWNER, &body)?;
+    assert!(
+        scene
+            .hub
+            .dispatch(
+                OWNER,
+                &CartonName {
+                    name: "Other",
+                    ..label
+                }
+                .encode()?
+            )
+            .is_err()
+    );
+    scene.hub.members.get_mut(&PEER).unwrap().position[0] += 2.0;
+    assert!(scene.hub.dispatch(PEER, &body).is_err());
+    scene.hub.leave(OWNER);
+    assert!(scene.hub.dispatch(OWNER, &body).is_err());
+    assert!(scene.hub.items.carton_labels.is_empty());
+    assert!(scene.hub.items.loading.is_empty());
+    assert!(drain(&mut peer, &mut transport()?)?.is_empty());
+    Ok(())
 }
 
 /// Checks owner replies, neighbor updates, restart and the immutable loot origin.

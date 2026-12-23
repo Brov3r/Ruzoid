@@ -14,6 +14,8 @@ use protocol::{
 };
 /// Shared fixed-window limiter for transport admission and tick-side validation.
 pub(super) use services::Rate;
+/// Durable faction snapshots and work requests shared with the database owner.
+pub(super) use services::factions;
 use services::{Delivery, Mailbox};
 use std::{
     collections::{HashMap, VecDeque},
@@ -157,6 +159,8 @@ impl Presence {
 /// Single-owner spatial membership for the current generation of each peer.
 #[derive(Default)]
 pub(super) struct Hub {
+    /// World-scoped group reservations, committed snapshots and late join cursors.
+    pub(super) factions: factions::Directory,
     /// Pending actions and the active world's floor index.
     items: items::Store,
     /// Registration completes before the simulation starts.
@@ -176,6 +180,7 @@ impl Hub {
         let width = presence.width;
         presence.position = position;
         self.members.insert(session, presence);
+        self.factions.subscribe(session);
         self.visible_floor(session, None);
         let changes = self.index.upsert(session, position, width);
         self.notify(changes);
@@ -210,6 +215,7 @@ impl Hub {
     /// Removes `session` and closes its motion source for every former observer.
     pub(super) fn leave(&mut self, session: SessionId) {
         self.cancel_item(session, None);
+        self.factions.depart(session, &self.events);
         self.index.remove(session);
         if let Some(person) = self.members.remove(&session) {
             for (id, other) in person.mailbox.private {

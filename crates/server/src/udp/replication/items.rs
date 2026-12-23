@@ -5,6 +5,7 @@
 //! actions. A committed drop remains in the world after its owner leaves.
 
 mod cartons;
+mod labels;
 mod stationary;
 /// One database worker request for a cold, validated object address.
 pub(in crate::udp) use stationary::Explore;
@@ -26,10 +27,12 @@ use protocol::{
     login::Error,
     objects::{
         BagDeposit, BagRoute, BagTransfer, DepositSource, GroundBagTransfer, Object, Pickup,
-        Response, Square, floor_item, reindex_floor, reject_transfer, transfer_rejection,
+        Response, Square, StationPeer, StationTransfer, floor_item, reindex_floor, reject_transfer,
+        transfer_rejection,
     },
     raknet::Channel,
 };
+use stationary::{Destination, WorldChange};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -67,6 +70,23 @@ impl Job {
     ///
     /// Propagates invalid character state, conflicts or SQLite failures.
     fn commit(&self, db: &mut rusqlite::Connection) -> anyhow::Result<()> {
+        if let Some(Transfer::Stationary(edit)) = &self.transfer
+            && let Some(peer) = &edit.peer
+        {
+            return match peer {
+                WorldChange::Lift(lift) => {
+                    edit.source
+                        .accept_floor(db, self.reset, &lift.source, &edit.moved)
+                }
+                WorldChange::Slot(dest) => {
+                    edit.source
+                        .send_to(db, self.reset, &edit.moved, &dest.source)
+                }
+                WorldChange::Drop(row) => {
+                    edit.source.send_to_floor(db, self.reset, &edit.moved, row)
+                }
+            };
+        }
         let previous = self.previous.to_character()?;
         let next = self.next.to_character()?;
         let player = self.player;
@@ -104,8 +124,8 @@ impl Job {
                 (source, replacement),
                 moved,
             ),
-            Some(Transfer::Pickup { source, .. }) => {
-                profiles::pickup_inventory(db, player, reset, &previous, &next, source)
+            Some(Transfer::Pickup(lift)) => {
+                profiles::pickup_inventory(db, player, reset, &previous, &next, &lift.source)
             }
             Some(Transfer::Drop(drop)) => {
                 profiles::save_inventory(db, player, reset, &previous, &next, Some(drop))
@@ -149,7 +169,7 @@ enum Transfer {
         /// Candidate states and pre-encoded observer notification.
         Arc<cartons::Change>,
     ),
-    /// One root transfer involving a declared stationary object.
+    /// One direct transfer involving at least one authorized stationary slot.
     Stationary(
         /// Shared plans remain immutable across the worker boundary.
         Arc<stationary::Change>,
@@ -173,23 +193,42 @@ enum Transfer {
         Arc<FloorDrop>,
     ),
     /// Remove exactly the instance added to the actor.
-    Pickup {
-        /// Unchanged original placement.
-        source: Arc<FloorDrop>,
-        /// Validated square removal shared by the owner and existing observers.
-        removal: Body,
-    },
+    Pickup(
+        /// Durable claim and its encoded world notification.
+        Lift,
+    ),
+}
+
+/// One loose item reserved for removal from a known tile.
+#[derive(Clone)]
+struct Lift {
+    /// Unchanged original placement compared inside the transaction.
+    source: Arc<FloorDrop>,
+    /// Validated square removal shared by the owner and existing observers.
+    removal: Body,
 }
 
 /// Resolves the immutable identity shared by both owners.
 impl Transfer {
+    /// Checks both endpoints for conflicts with the proposed `square`.
+    fn reserves(&self, square: Square) -> bool {
+        self.reservation().0 == square
+            || matches!(self,Self::Stationary(edit) if edit.other_square()==Some(square))
+    }
+
+    /// Reports whether this reservation consumes another world placement.
+    fn creates_drop(&self) -> bool {
+        matches!(self, Self::Drop(_))
+            || matches!(self,Self::Stationary(edit) if matches!(edit.peer,Some(WorldChange::Drop(_))))
+    }
+
     /// Returns the reserved square and instance that cannot change until settlement.
     fn reservation(&self) -> (Square, ItemId) {
         match self {
             Self::Carton(edit) => (edit.square, edit.item),
             Self::Stationary(edit) => (edit.key.square, edit.moved.id()),
             Self::Drop(row)
-            | Self::Pickup { source: row, .. }
+            | Self::Pickup(Lift { source: row, .. })
             | Self::GroundBag { source: row, .. } => (row.square, row.item),
         }
     }
@@ -301,12 +340,16 @@ impl BagChange {
 pub(super) struct Store {
     /// Object origins and revisions, independent of client-visible indices.
     furniture: world::furniture::Layout,
+    /// Runtime-only labels bounded by the finite set of original cardboard boxes.
+    carton_labels: HashMap<world::furniture::Address, Box<str>>,
     /// Snapshot deltas against the base map and active item dictionary.
     cartons: cartons::Changes,
     /// Declared object slots, current snapshots and authorized spectators.
     stations: HashMap<StationKey, stationary::Station>,
     /// In-flight first disclosures, coalesced by exact object and slot.
     opening: HashMap<StationKey, stationary::Opening>,
+    /// Nearby queries awaiting a matching authoritative position, never a permission.
+    approaching: HashMap<SessionId, Vec<stationary::Interest>>,
     /// Bounded subscriptions for unloading cold map slots per generation.
     visits: HashMap<SessionId, VecDeque<StationKey>>,
     /// Squares where the base object list prevents assuming a floor index of zero.
@@ -379,13 +422,18 @@ fn encode(packet: Packet<'_>) -> Result<Body, Error> {
 /// Describes the requested operation independently of the untrusted envelope.
 #[derive(Clone, Copy)]
 enum Operation {
-    /// Direct move between an admitted actor and a fixed object slot.
-    Stationary {
-        /// Exact declared map endpoint.
-        key: StationKey,
-        /// True for moving from the actor to the map.
-        deposit: bool,
+    /// Move directly from one object into another object or onto a floor.
+    Relocate {
+        /// Disclosed source slot.
+        source: StationKey,
+        /// Separate world endpoint.
+        destination: Destination,
     },
+    /// Direct move between an admitted actor and a fixed object slot.
+    Stationary(
+        /// Both endpoints, including the authenticated player's optional carried bag.
+        stationary::Route,
+    ),
     /// Remove a layer or clear hands before an optional transfer.
     Unequip {
         /// Whether the instance is currently held.
@@ -433,7 +481,8 @@ impl Operation {
     /// Returns the affected square for a transfer, otherwise no ground mutation.
     fn square(self) -> Option<Square> {
         match self {
-            Self::Stationary { key, .. } => Some(key.square),
+            Self::Stationary(route) => Some(route.key.square),
+            Self::Relocate { source, .. } => Some(source.square),
             Self::GroundBag(request) => Some(request.square),
             Self::Drop { square, .. }
             | Self::Pickup {
@@ -450,7 +499,8 @@ impl Operation {
             self,
             Self::Bag { .. }
                 | Self::GroundBag(_)
-                | Self::Stationary { .. }
+                | Self::Stationary(_)
+                | Self::Relocate { .. }
                 | Self::Pickup { .. }
                 | Self::Drop { .. }
         )
@@ -624,6 +674,47 @@ impl Proposal {
                     to: Location::Bag(bag),
                 },
             )
+        } else if let Ok(direct) = StationTransfer::decode(body) {
+            let key = stationary::key(direct.slot())?;
+            let (reference, item, peer, deposit) = match direct.peer() {
+                StationPeer::Bag(request) => (
+                    request.action,
+                    request.item,
+                    Location::Bag(request.bag),
+                    request.route == BagRoute::Retrieve,
+                ),
+                StationPeer::Floor(request) => {
+                    if !actor.known_items.contains(&request.item)
+                        || !reachable(actor.position, request.square)
+                    {
+                        return Err(Error::Index);
+                    }
+                    (
+                        request.action,
+                        request.item,
+                        Location::Floor(request.square),
+                        true,
+                    )
+                }
+            };
+            let slot = Location::Stationary(key);
+            let (from, to) = if deposit { (peer, slot) } else { (slot, peer) };
+            (
+                Operation::Stationary(stationary::Route {
+                    key,
+                    deposit,
+                    direct: Some(direct),
+                }),
+                reference,
+                item,
+                Action::Move {
+                    item,
+                    reference,
+                    from,
+                    to,
+                    unequip: false,
+                },
+            )
         } else if let Ok(request) = GroundBagTransfer::decode(body) {
             if !actor.known_items.contains(&request.bag) {
                 return Err(Error::Index);
@@ -697,6 +788,36 @@ impl Proposal {
                         square,
                     },
                 )
+            } else if matches!(source, Container::Object { .. })
+                && !matches!(destination, Container::Inventory(_))
+            {
+                let source = stationary::key(source)?;
+                let destination = match destination {
+                    Container::Floor([x, y, z]) => Destination::Floor(Square {
+                        x,
+                        y,
+                        z: i8::try_from(z).map_err(|_| Error::Field)?,
+                    }),
+                    _ => Destination::Slot(stationary::key(destination)?),
+                };
+                if !reachable(actor.position, destination.square()) {
+                    return Err(Error::Index);
+                }
+                (
+                    Operation::Relocate {
+                        source,
+                        destination,
+                    },
+                    action,
+                    item,
+                    Action::Move {
+                        item,
+                        reference: action,
+                        unequip: false,
+                        from: Location::Stationary(source),
+                        to: destination.location(),
+                    },
+                )
             } else {
                 let (target, deposit) = match (source, destination) {
                     (Container::Inventory(Actor::Primary), target) => (target, true),
@@ -711,7 +832,11 @@ impl Proposal {
                     (slot, Location::Inventory)
                 };
                 (
-                    Operation::Stationary { key, deposit },
+                    Operation::Stationary(stationary::Route {
+                        key,
+                        deposit,
+                        direct: None,
+                    }),
                     action,
                     item,
                     Action::Move {
@@ -755,6 +880,64 @@ impl Proposal {
         })
     }
 
+    /// Checks `square` against `store` and builds one placement of `garment`.
+    ///
+    /// Accounts for `reserved` in-flight insertions and timestamps the
+    /// authoritative item using the server clock in `hours`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects occupied or full tiles, unseen earlier slots, duplicate
+    /// instances, exhausted global capacity and encoding failures.
+    fn stage_drop(
+        &self,
+        store: &Store,
+        square: Square,
+        garment: Clothing,
+        reserved: usize,
+        hours: f64,
+    ) -> Result<Placed, Error> {
+        let item = self.item;
+        if store.occupied.contains(&square)
+            || store
+                .furniture
+                .reserved([square.x, square.y, i32::from(square.z)])
+        {
+            return Err(Error::Index);
+        }
+        if store.viewers.contains_key(&item) || store.viewers.len() + reserved >= MAX_WORLD_DROPS {
+            return Err(Error::Field);
+        }
+        let mut index = 0;
+        for entry in store.square(square) {
+            if !store
+                .viewers
+                .get(&entry.row.item)
+                .is_some_and(|set| set.contains(&self.event.session))
+            {
+                return Err(Error::Field);
+            }
+            index += 1;
+        }
+        if index >= MAX_SQUARE_DROPS {
+            return Err(Error::Length);
+        }
+        let body = floor_item(
+            garment.item(),
+            square,
+            i32::try_from(index).map_err(|_| Error::Length)?,
+            [0.5, 0.5, 0.0],
+            hours,
+        )?;
+        let row = Arc::new(FloorDrop {
+            item,
+            square,
+            record: garment.record().to_vec(),
+            body,
+        });
+        Ok(Placed::new(row, garment))
+    }
+
     /// Builds both phases of the transaction for `inventory` and `store`.
     ///
     /// The chosen `duration` is bounded again after policy edits. The clock
@@ -787,12 +970,24 @@ impl Proposal {
             if store.loading.contains_key(&self.event.session) {
                 return Err(Error::Field);
             }
+            let other_square = match self.kind {
+                Operation::Relocate { destination, .. } => Some(destination.square()),
+                Operation::Stationary(route) => {
+                    route.direct.and_then(|request| match request.peer() {
+                        StationPeer::Floor(ground) => Some(ground.square),
+                        StationPeer::Bag(_) => None,
+                    })
+                }
+                _ => None,
+            };
             for other in store.pending.values().filter_map(|p| p.transfer.as_ref()) {
-                let (reserved_square, reserved_item) = other.reservation();
-                if reserved_item == item || reserved_square == square {
+                if other.reservation().1 == item
+                    || other.reserves(square)
+                    || other_square.is_some_and(|s| other.reserves(s))
+                {
                     return Err(Error::Field);
                 }
-                reserved += usize::from(matches!(other, Transfer::Drop(_)));
+                reserved += usize::from(other.creates_drop());
             }
         }
         let root = Container::Inventory(Actor::Online(id));
@@ -806,9 +1001,15 @@ impl Proposal {
             })
         };
         let (accept, transfer) = match self.kind {
-            Operation::Stationary { key, deposit } => {
-                let (accepted, edit) =
-                    self.stationary(store, key, deposit, &mut next, millis, &mut replies)?;
+            Operation::Stationary(route) => {
+                let (accepted, edit) = self.stationary(
+                    store,
+                    route,
+                    &mut next,
+                    millis,
+                    &mut replies,
+                    &mut placements,
+                )?;
                 (accepted, Some(Transfer::Stationary(Arc::new(edit))))
             }
             Operation::GroundBag(request) => {
@@ -922,11 +1123,7 @@ impl Proposal {
                     Some(direct) => direct.reply(id, phase),
                     None => request.reply(id, phase),
                 };
-                let square = request.square;
-                let mut entries = store.square(square).enumerate();
-                let (index, placed) = entries
-                    .find(|(_, d)| d.row.item == item)
-                    .ok_or(Error::Index)?;
+                let (placed, lift) = store.lift(request, &mut placements)?;
                 let addition = if let Some(direct) = deposit {
                     let dest = direct.destination();
                     next.insert_into_bag(dest.bag, placed.garment.clone())?;
@@ -937,65 +1134,76 @@ impl Proposal {
                     next.insert(placed.garment.clone())?;
                     root_addition(&placed.garment)?
                 };
-                for (later, entry) in entries {
-                    placements.push(entry.shifted(later - 1)?);
-                }
-                let removal: Body = Response::RemoveItem(Object {
-                    square,
-                    index: i16::try_from(index).map_err(|_| Error::Index)?,
-                })
-                .encode()?
-                .into();
-                replies.push(removal.clone());
+                replies.push(lift.removal.clone());
                 replies.push(addition);
                 replies.push(phases(Phase::Done(millis))?.into());
                 (
                     phases(Phase::Accepted(millis))?.into(),
-                    Some(Transfer::Pickup {
-                        source: placed.row.clone(),
-                        removal,
-                    }),
+                    Some(Transfer::Pickup(lift)),
+                )
+            }
+            Operation::Relocate {
+                source,
+                destination,
+            } => {
+                let mut edit = store.station_change(self.event.session, source, item, None)?;
+                let from = stationary::target(source);
+                let (to, addition, peer) = match destination {
+                    Destination::Slot(key) => {
+                        let dest = store.station_change(
+                            self.event.session,
+                            key,
+                            item,
+                            Some(edit.moved.clone()),
+                        )?;
+                        (
+                            stationary::target(key),
+                            dest.update.body.clone(),
+                            WorldChange::Slot(Box::new(dest)),
+                        )
+                    }
+                    Destination::Floor(square) => {
+                        let placed =
+                            self.stage_drop(store, square, edit.moved.clone(), reserved, hours)?;
+                        let peer = WorldChange::Drop(placed.row.clone());
+                        let addition = placed.body.clone();
+                        placements.push(placed);
+                        (
+                            Container::Floor([square.x, square.y, i32::from(square.z)]),
+                            addition,
+                            peer,
+                        )
+                    }
+                };
+                edit.peer = Some(peer);
+                let status = |phase| {
+                    encode(Packet::Transfer {
+                        action,
+                        phase,
+                        actor: Actor::Online(id),
+                        item,
+                        from,
+                        to,
+                    })
+                };
+                replies.extend([
+                    edit.update.body.clone(),
+                    addition,
+                    status(Phase::Done(millis))?,
+                ]);
+                (
+                    status(Phase::Accepted(millis))?,
+                    Some(Transfer::Stationary(Arc::new(edit))),
                 )
             }
             Operation::Drop { square, bag } => {
-                if store.occupied.contains(&square)
-                    || store
-                        .furniture
-                        .reserved([square.x, square.y, i32::from(square.z)])
-                {
-                    return Err(Error::Index);
-                }
-                if store.viewers.contains_key(&item)
-                    || store.viewers.len() + reserved >= MAX_WORLD_DROPS
-                {
-                    return Err(Error::Field);
-                }
-                let mut index = 0;
-                for entry in store.square(square) {
-                    if !store
-                        .viewers
-                        .get(&entry.row.item)
-                        .is_some_and(|set| set.contains(&self.event.session))
-                    {
-                        return Err(Error::Field);
-                    }
-                    index += 1;
-                }
-                if index >= MAX_SQUARE_DROPS {
-                    return Err(Error::Length);
-                }
                 let garment = if let Some(request) = bag {
                     next.take_from_bag(request.bag, item)?
                 } else {
                     next.take(item)?
                 };
-                let body = floor_item(
-                    garment.item(),
-                    square,
-                    i32::try_from(index).map_err(|_| Error::Length)?,
-                    [0.5, 0.5, 0.0],
-                    hours,
-                )?;
+                let placed = self.stage_drop(store, square, garment, reserved, hours)?;
+                let row = placed.row.clone();
                 let actor = Actor::Online(id);
                 let from = Container::Inventory(actor);
                 let to = Container::Floor([square.x, square.y, i32::from(square.z)]);
@@ -1017,13 +1225,6 @@ impl Proposal {
                     Some(request) => request.removal(id)?.into(),
                     None => encode(Packet::Remove { target: from, item })?,
                 });
-                let row = Arc::new(FloorDrop {
-                    item,
-                    square,
-                    record: garment.record().to_vec(),
-                    body,
-                });
-                let placed = Placed::new(row.clone(), garment);
                 replies.push(placed.body.clone());
                 replies.push(transfer(Phase::Done(millis))?);
                 placements.push(placed);
@@ -1072,6 +1273,42 @@ impl Proposal {
 }
 /// Maintains dense insertion indices per square and ordered updates per recipient.
 impl Store {
+    /// Resolves `request` and stages the shifted square suffix in `placements`.
+    ///
+    /// Returns the authoritative item and the exact database and wire removal.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or mismatched placements and invalid indices. The caller
+    /// discards any staged suffix on failure.
+    fn lift(
+        &self,
+        request: Pickup,
+        placements: &mut Vec<Placed>,
+    ) -> Result<(&Placed, Lift), Error> {
+        let square = request.square;
+        let mut entries = self.square(square).enumerate();
+        let (index, placed) = entries
+            .find(|(_, d)| d.row.item == request.item)
+            .ok_or(Error::Index)?;
+        for (later, entry) in entries {
+            placements.push(entry.shifted(later - 1)?);
+        }
+        let removal = Response::RemoveItem(Object {
+            square,
+            index: i16::try_from(index).map_err(|_| Error::Index)?,
+        })
+        .encode()?
+        .into();
+        Ok((
+            placed,
+            Lift {
+                source: placed.row.clone(),
+                removal,
+            },
+        ))
+    }
+
     /// Iterates over items on `square` in the same order used by SQLite and the client.
     fn square(&self, square: Square) -> impl Iterator<Item = &Placed> {
         self.chunks
@@ -1145,6 +1382,9 @@ impl Hub {
     /// chunks entering the window can contribute new items.
     pub(super) fn visible_floor(&mut self, session: SessionId, old: Option<[f32; 3]>) {
         self.visible_cartons(session, old);
+        if self.items.approaching.contains_key(&session) {
+            self.approach(session, Instant::now());
+        }
         if self.items.chunks.is_empty() {
             return;
         }
@@ -1470,6 +1710,11 @@ impl Hub {
             self.events.emit(Notice::Rejected(request.event));
             return Err(Error::Length);
         }
+        // A client cancellation, range loss or rollback must never reopen
+        // the reference of an accepted transaction for a second decision.
+        if pending.transaction {
+            actor.completed[1] = Some(request.reference);
+        }
         self.items.pending.insert(from, pending);
         self.events.emit(Notice::Started(request.event, duration));
         Ok(())
@@ -1531,6 +1776,7 @@ impl Hub {
                 .transfer
                 .as_ref()
                 .is_some_and(|d| !reachable(actor.position, d.reservation().0)
+                || matches!(d,Transfer::Stationary(edit) if !edit.current(&self.items.stations,session,actor))
                 || matches!(d,Transfer::Carton(edit) if matches!(edit.after.location,world::furniture::Location::Placed(_))
                     && cartons::blocked(&self.index,&self.members,edit.square)))
             {
@@ -1574,12 +1820,14 @@ impl Hub {
         }
         for (session, ok) in finished {
             if let Some(pending) = self.items.pending.remove(&session) {
-                let slot = match &pending.transfer {
-                    Some(Transfer::Stationary(edit)) => Some(edit.key),
-                    _ => None,
+                let slots = match &pending.transfer {
+                    Some(Transfer::Stationary(edit)) => {
+                        [Some(edit.key), edit.destination().map(|dest| dest.key)]
+                    }
+                    _ => [None, None],
                 };
                 self.finish_item(session, pending, ok);
-                if let Some(key) = slot {
+                for key in slots.into_iter().flatten() {
                     self.items.unload_station(key);
                 }
             }
@@ -1778,7 +2026,31 @@ impl Hub {
         let counter = usize::from(pending.transaction);
         match pending.transfer {
             Some(Transfer::Carton(edit)) => self.publish_carton(session, &edit),
-            Some(Transfer::Stationary(edit)) => self.publish_stationary(session, &edit),
+            Some(Transfer::Stationary(edit)) => match &edit.peer {
+                Some(WorldChange::Lift(lift)) => {
+                    self.publish_pickup(
+                        session,
+                        &lift.source,
+                        pending.placements,
+                        lift.removal.clone(),
+                    );
+                    self.publish_stationary(session, &edit);
+                }
+                Some(WorldChange::Slot(dest)) => {
+                    self.publish_stationary(session, &edit);
+                    self.publish_stationary(session, dest);
+                }
+                Some(WorldChange::Drop(row)) => {
+                    self.publish_stationary(session, &edit);
+                    self.items
+                        .chunks
+                        .entry(chunk(row.square))
+                        .or_default()
+                        .extend(pending.placements);
+                    self.publish_drop(session, row);
+                }
+                None => self.publish_stationary(session, &edit),
+            },
             Some(Transfer::Drop(drop)) => {
                 self.items
                     .chunks
@@ -1787,7 +2059,7 @@ impl Hub {
                     .extend(pending.placements);
                 self.publish_drop(session, &drop);
             }
-            Some(Transfer::Pickup { source, removal }) => {
+            Some(Transfer::Pickup(Lift { source, removal })) => {
                 self.publish_pickup(session, &source, pending.placements, removal);
             }
             Some(Transfer::GroundBag {

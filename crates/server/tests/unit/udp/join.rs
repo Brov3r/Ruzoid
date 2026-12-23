@@ -62,6 +62,31 @@ fn early_game_requests() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Client-supplied door health and mod tables do not enter the action queue.
+///
+/// # Errors
+///
+/// Propagates an unexpected disconnect on ignored client reports.
+///
+/// # Panics
+///
+/// Fails if a report is staged for the tick or loading path.
+#[test]
+fn object_claims_are_not_actions() -> anyhow::Result<()> {
+    let mut join = Join {
+        stage: Stage::Done,
+        ..Join::default()
+    };
+    for body in [
+        include_bytes!("../../../../protocol/tests/fixtures/services/197-v721.bin").as_slice(),
+        include_bytes!("../../../../protocol/tests/fixtures/services/199-v54.bin").as_slice(),
+    ] {
+        join.receive(body)?;
+    }
+    assert!(join.actions.is_empty() && join.inbox.is_empty());
+    Ok(())
+}
+
 /// Keeps the registered schoolbag out of both ordinary and forged outfits.
 ///
 /// # Errors
@@ -96,5 +121,29 @@ fn schoolbag_is_not_an_editor_garment() -> anyhow::Result<()> {
         create(&body, &content),
         Err(SessionError::Unexpected)
     ));
+    Ok(())
+}
+
+/// Preserves valid stationary interest during admission without allowing mutations.
+///
+/// # Errors
+///
+/// Propagates a premature session failure.
+///
+/// # Panics
+///
+/// Fails if malformed or duplicate pre-entry requests can displace the query.
+#[test]
+fn initial_container_interest() -> anyhow::Result<()> {
+    let mut join = Join {
+        stage: Stage::Done,
+        ..Join::default()
+    };
+    let request = include_bytes!("../../../../protocol/tests/fixtures/equipment/station-v202.bin");
+    join.receive(&request[..18])?;
+    join.receive(request)?;
+    join.receive(request)?;
+    assert_eq!(join.actions.len(), 1);
+    assert_eq!(join.actions[0], request);
     Ok(())
 }

@@ -343,3 +343,90 @@ fn stationary_automatic_scale() -> anyhow::Result<()> {
 
 #[path = "cartons.rs"]
 mod carton_tests;
+
+/// Replays the V946 inventory request before the V948 movement report.
+///
+/// # Errors
+///
+/// Propagates fixture, packet, database and delivery errors.
+///
+/// # Panics
+///
+/// Fails on remote access, an extra roll, duplicate approval or a lost query.
+#[test]
+fn yard_interest() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let request = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../protocol/tests/fixtures/equipment/station-v946.bin"
+    ));
+    let key = StationKey {
+        square: Square {
+            x: 15443,
+            y: 2907,
+            z: 0,
+        },
+        object: 1,
+        index: 0,
+    };
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [15444.05, 2905.98, 0.0];
+    scene.hub.dispatch(OWNER, request)?;
+    scene.hub.dispatch(OWNER, request)?;
+    assert!(scene.hub.items.opening.is_empty());
+    assert!(scene.hub.items.stations.is_empty());
+    TIMELINE.with_borrow(|v| assert!(v.is_empty()));
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [15444.45, 2907.98, 0.0];
+    scene
+        .hub
+        .visible_floor(OWNER, Some([15444.05, 2905.98, 0.0]));
+    resolve(&mut scene)?;
+    scene.hub.dispatch(OWNER, request)?;
+    let replies = drain(&mut scene.viewer, &mut transport()?)?;
+    assert_eq!(replies.len(), 1);
+    assert!(
+        matches!(Packet::decode(&replies[0].1,Source::Server)?,Packet::Add{target:t,..} if t==target(key))
+    );
+    TIMELINE.with_borrow(|v| {
+        assert_eq!(
+            v.as_slice(),
+            [Notice::Applied(Event {
+                session: OWNER,
+                action: Action::ContainerContents(key)
+            })]
+        )
+    });
+    Ok(())
+}
+
+/// Ensures early interest cannot bypass reach, survive expiry or cross generations.
+///
+/// # Errors
+///
+/// Propagates an unexpected admission or valid query failure.
+///
+/// # Panics
+///
+/// Fails on authorization without a fresh, nearby and known target.
+#[test]
+fn approaching_wardrobe_is_not_a_permission() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let hub = &mut scene.hub;
+    hub.members.get_mut(&OWNER).unwrap().position[0] += 3.0;
+    assert!(hub.dispatch(OWNER, OPEN).is_err());
+    hub.members.get_mut(&OWNER).unwrap().position[0] -= 1.0;
+    let mut forged = OPEN.to_vec();
+    forged[18] = 7;
+    assert!(hub.dispatch(OWNER, &forged).is_err());
+    hub.dispatch(OWNER, OPEN)?;
+    hub.members.get_mut(&OWNER).unwrap().position[0] -= 1.0;
+    hub.approach(OWNER, Instant::now() + Duration::from_secs(2));
+    assert!(hub.items.approaching.is_empty());
+    assert!(hub.items.opening.is_empty());
+    hub.members.get_mut(&OWNER).unwrap().position[0] += 1.0;
+    hub.dispatch(OWNER, OPEN)?;
+    hub.leave(OWNER);
+    assert!(hub.items.approaching.is_empty());
+    assert!(hub.items.opening.is_empty());
+    assert!(hub.dispatch(OWNER, OPEN).is_err());
+    Ok(())
+}

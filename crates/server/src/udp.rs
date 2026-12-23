@@ -607,6 +607,14 @@ pub(super) async fn run(
     let (gate, jobs) = Gate::new(policy);
     let (game, mut simulation) = game::Game::channel(policy.max_players);
     simulation.restore(drops, slots, layout, world.content.definitions.clone())?;
+    let reset = world.content.reset_id;
+    let (db, directory) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let directory = replication::factions::Directory::load(&db, reset)?;
+        Ok((db, directory))
+    })
+    .await
+    .context("faction directory loader failed")??;
+    simulation.restore_factions(directory);
     let definitions = world.content.definitions.clone();
     let worker = tokio::task::spawn_blocking(move || auth::work(db, policy, jobs, &definitions));
     let clock = tokio::spawn(simulation.run(gate.writer(), world.content.reset_id));

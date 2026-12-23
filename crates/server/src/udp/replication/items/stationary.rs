@@ -8,6 +8,16 @@ use crate::profiles::Stationary;
 use protocol::objects::requested_container;
 use world::furniture::{Address, State};
 
+/// One client query that arrived before the corresponding movement report.
+pub(super) struct Interest {
+    /// Exact requested compartment, including floor and both indices.
+    key: StationKey,
+    /// Map identity and revision at receipt, invalidated on a furniture move.
+    binding: State,
+    /// Monotonic deadline that a duplicate cannot extend.
+    expires: Instant,
+}
+
 /// Resolves the stationary fields of a validated protocol or storage `target`.
 ///
 /// # Errors
@@ -45,8 +55,74 @@ pub(super) struct Station {
     pub(super) viewers: HashSet<SessionId>,
 }
 
+/// One storage move with a server-resolved target.
+#[derive(Clone, Copy)]
+pub(super) struct Route {
+    /// Exact slot already disclosed to this session.
+    pub(super) key: StationKey,
+    /// True when the object receives the instance.
+    pub(super) deposit: bool,
+    /// Present when the opposite endpoint bypasses the actor's root inventory.
+    pub(super) direct: Option<StationTransfer>,
+}
+
+/// Destination of a transfer that starts in stationary storage.
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    /// Another accessible storage compartment.
+    Slot(
+        /// Current slot address.
+        StationKey,
+    ),
+    /// A drop at an admissible tile.
+    Floor(
+        /// Target tile.
+        Square,
+    ),
+}
+
+/// Resolves the other location for reservation, range checks and policy.
+impl Destination {
+    /// Returns the tile and floor to reserve.
+    pub(super) fn square(self) -> Square {
+        match self {
+            Self::Slot(key) => key.square,
+            Self::Floor(square) => square,
+        }
+    }
+
+    /// Returns the immutable endpoint passed to event handlers.
+    pub(super) fn location(self) -> Location {
+        match self {
+            Self::Slot(key) => Location::Stationary(key),
+            Self::Floor(square) => Location::Floor(square),
+        }
+    }
+}
+
+/// One additional map endpoint belonging to the same atomic transaction.
+pub(super) enum WorldChange {
+    /// A floor item consumed by the slot.
+    Lift(
+        /// Reserved source.
+        Lift,
+    ),
+    /// The withdrawn instance goes directly to the destination slot.
+    Slot(
+        /// Destination change without a further peer.
+        Box<Change>,
+    ),
+    /// The withdrawn instance becomes one loose item.
+    Drop(
+        /// Authoritative new placement.
+        Arc<FloorDrop>,
+    ),
+}
+
 /// Validated snapshots prepared before the database transaction.
 pub(super) struct Change {
+    /// An additional public change when the player carries no part of the transfer.
+    pub(super) peer: Option<WorldChange>,
     /// Immutable target shared by policy, range checks and publication.
     pub(super) key: StationKey,
     /// Exact precondition checked by the worker.
@@ -58,7 +134,45 @@ pub(super) struct Change {
     /// Encoded replacement for future disclosures.
     snapshot: Body,
     /// One public addition or removal with no private inventory data.
-    update: BagChange,
+    pub(super) update: BagChange,
+}
+
+/// Invariants of a staged map transfer.
+impl Change {
+    /// Returns the second stationary snapshot when a child changes slots.
+    pub(super) fn destination(&self) -> Option<&Self> {
+        match &self.peer {
+            Some(WorldChange::Slot(other)) => Some(other),
+            _ => None,
+        }
+    }
+
+    /// Returns the second tile for locking and end-of-action range checks.
+    pub(super) fn other_square(&self) -> Option<Square> {
+        Some(match self.peer.as_ref()? {
+            WorldChange::Slot(other) => other.key.square,
+            WorldChange::Lift(lift) => lift.source.square,
+            WorldChange::Drop(row) => row.square,
+        })
+    }
+
+    /// Rechecks both snapshots and floor visibility before worker submission.
+    pub(super) fn current(
+        &self,
+        stations: &HashMap<StationKey, Station>,
+        session: SessionId,
+        actor: &Presence,
+    ) -> bool {
+        self.other_square()
+            .is_none_or(|s| reachable(actor.position, s))
+            && (!matches!(self.peer, Some(WorldChange::Lift(_)))
+                || actor.known_items.contains(&self.moved.id()))
+            && std::iter::once(self).chain(self.destination()).all(|edit| {
+                stations.get(&edit.key).is_some_and(|slot| {
+                    slot.viewers.contains(&session) && Arc::ptr_eq(&slot.state, &edit.source)
+                })
+            })
+    }
 }
 
 /// Builds an ID 125 from `items` in server insertion order for `target`.
@@ -77,32 +191,27 @@ fn additions(target: Container, items: &[Clothing]) -> Result<Body, Error> {
     encode(Packet::Add { target, groups })
 }
 
-/// Staging of one direct root transfer without changing committed state.
-impl Proposal {
-    /// Builds the acceptance and candidate change for slot `key`.
+/// Shared validation and snapshot preparation for every slot operation.
+impl Store {
+    /// Stages a direct child removal or an insertion using `incoming`.
     ///
-    /// A `deposit` takes a root from `next`, otherwise the matching direct child
-    /// is inserted. Append the two endpoint changes and completion to `replies`.
-    /// The validated duration `millis` is shared by acceptance and completion.
+    /// The caller checks reach and reserves `key`. Only the current viewer
+    /// `session` can move `item`. Returns a new snapshot and its public delta.
     ///
     /// # Errors
     ///
-    /// Rejects missing or stale views in `store`, invalid ownership, capacity
-    /// or encoding. The caller discards the private staging buffers on failure.
-    pub(super) fn stationary(
+    /// Rejects a stale view, wrong child, overfull slot or oversized message.
+    pub(super) fn station_change(
         &self,
-        store: &Store,
+        session: SessionId,
         key: StationKey,
-        deposit: bool,
-        next: &mut Inventory,
-        millis: i64,
-        replies: &mut Vec<Body>,
-    ) -> Result<(Body, Change), Error> {
-        let session = self.event.session;
-        let station = store.stations.get(&key).ok_or(Error::Index)?;
-        if station.binding != store.binding(key)
+        item: ItemId,
+        incoming: Option<Clothing>,
+    ) -> Result<Change, Error> {
+        let station = self.stations.get(&key).ok_or(Error::Index)?;
+        if station.binding != self.binding(key)
             || !station.viewers.contains(&session)
-            || store
+            || self
                 .missed
                 .get(&session)
                 .is_some_and(|slots| slots.contains_key(&key))
@@ -110,9 +219,11 @@ impl Proposal {
             return Err(Error::Index);
         }
         let mut candidate = (*station.state).clone();
-        let item = self.item;
-        let moved = if deposit {
-            let moved = next.take(item)?;
+        let deposit = incoming.is_some();
+        let moved = if let Some(moved) = incoming {
+            if item != moved.id() {
+                return Err(Error::Index);
+            }
             let mut ids = HashSet::with_capacity(usize::from(candidate.capacity));
             for id in candidate
                 .contents
@@ -132,12 +243,92 @@ impl Proposal {
                 .iter()
                 .position(|v| v.id() == item)
                 .ok_or(Error::Index)?;
-            let moved = candidate.contents.remove(index);
-            next.insert(moved.clone())?;
-            moved
+            candidate.contents.remove(index)
         };
         let wire = target(key);
         let snapshot = additions(wire, &candidate.contents)?;
+        let body = if deposit {
+            additions(wire, std::slice::from_ref(&moved))?
+        } else {
+            encode(Packet::Remove { target: wire, item })?
+        };
+        Ok(Change {
+            peer: None,
+            key,
+            source: station.state.clone(),
+            moved,
+            next: Arc::new(candidate),
+            snapshot,
+            update: BagChange {
+                item,
+                deposit,
+                body,
+            },
+        })
+    }
+}
+
+/// Staging of one storage transfer without changing committed state.
+impl Proposal {
+    /// Builds the acceptance and candidate change for `route`.
+    ///
+    /// Only carried routes modify `next`. World sources stage any shifted
+    /// suffix in `placements`. Append both changes and completion to `replies`.
+    /// The validated duration `millis` is shared by acceptance and completion.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or stale views in `store`, invalid ownership, capacity
+    /// or encoding. The caller discards the private staging buffers on failure.
+    pub(super) fn stationary(
+        &self,
+        store: &Store,
+        route: Route,
+        next: &mut Inventory,
+        millis: i64,
+        replies: &mut Vec<Body>,
+        placements: &mut Vec<Placed>,
+    ) -> Result<(Body, Change), Error> {
+        let Route {
+            key,
+            deposit,
+            direct,
+        } = route;
+        let session = self.event.session;
+        let item = self.item;
+        let peer = direct.map(StationTransfer::peer);
+        let mut floor = None;
+        let incoming = if deposit {
+            let moved = match peer {
+                Some(StationPeer::Bag(request)) => next.take_from_bag(request.bag, item)?,
+                Some(StationPeer::Floor(request)) => {
+                    if !store
+                        .viewers
+                        .get(&item)
+                        .is_some_and(|viewers| viewers.contains(&session))
+                        || store.deferred.contains_key(&(item, session))
+                    {
+                        return Err(Error::Index);
+                    }
+                    let (placed, lift) = store.lift(request, placements)?;
+                    floor = Some(lift);
+                    placed.garment.clone()
+                }
+                None => next.take(item)?,
+            };
+            Some(moved)
+        } else {
+            None
+        };
+        let mut edit = store.station_change(session, key, item, incoming)?;
+        if !deposit {
+            if let Some(StationPeer::Bag(request)) = peer {
+                next.insert_into_bag(request.bag, edit.moved.clone())?;
+            } else {
+                next.insert(edit.moved.clone())?;
+            }
+        }
+        let wire = target(key);
         let actor = Actor::Online(self.id);
         let inventory = Container::Inventory(actor);
         let (from, to) = if deposit {
@@ -146,6 +337,9 @@ impl Proposal {
             (wire, inventory)
         };
         let status = |phase| {
+            if let Some(request) = direct {
+                return request.reply(self.id, phase).map(Body::from);
+            }
             encode(Packet::Transfer {
                 action: self.reference,
                 actor,
@@ -155,29 +349,27 @@ impl Proposal {
                 to,
             })
         };
-        let removal = encode(Packet::Remove { target: from, item })?;
-        let addition = additions(to, std::slice::from_ref(&moved))?;
-        let update = BagChange {
-            item,
-            deposit,
-            body: if deposit {
-                addition.clone()
-            } else {
-                removal.clone()
-            },
+        let other = match (peer, deposit) {
+            (Some(StationPeer::Bag(bag)), true) => bag.removal(self.id)?.into(),
+            (Some(StationPeer::Floor(_)), true) => {
+                floor.as_ref().ok_or(Error::Field)?.removal.clone()
+            }
+            (Some(StationPeer::Bag(bag)), false) => bag
+                .addition(self.id, edit.moved.item())
+                .map_err(|_| Error::Field)?
+                .into(),
+            (_, true) => encode(Packet::Remove { target: from, item })?,
+            (_, false) => additions(to, std::slice::from_ref(&edit.moved))?,
         };
-        replies.extend([removal, addition, status(Phase::Done(millis))?]);
-        Ok((
-            status(Phase::Accepted(millis))?,
-            Change {
-                key,
-                source: station.state.clone(),
-                moved,
-                next: Arc::new(candidate),
-                snapshot,
-                update,
-            },
-        ))
+        edit.peer = floor.map(WorldChange::Lift);
+        let delta = edit.update.body.clone();
+        replies.extend(if deposit {
+            [other, delta]
+        } else {
+            [delta, other]
+        });
+        replies.push(status(Phase::Done(millis))?);
+        Ok((status(Phase::Accepted(millis))?, edit))
     }
 }
 
@@ -223,7 +415,46 @@ impl Hub {
         session: SessionId,
         body: &[u8],
     ) -> Result<(), Error> {
-        self.open_station(session, key(requested_container(body)?)?)
+        let key = key(requested_container(body)?)?;
+        let actor = self.members.get(&session).ok_or(Error::Index)?;
+        if reachable(actor.position, key.square) {
+            if let Some(queue) = self.items.approaching.get_mut(&session) {
+                queue.retain(|entry| entry.key != key);
+            }
+            return self.open_station(session, key);
+        }
+        let [x, y, z] = actor.position.map(f32::floor);
+        let target = key.square;
+        if actor.inventory.is_none()
+            || z != f32::from(target.z)
+            || (x - f32::from(u16::try_from(target.x).map_err(|_| Error::Index)?)).abs() > 2.0
+            || (y - f32::from(u16::try_from(target.y).map_err(|_| Error::Index)?)).abs() > 2.0
+        {
+            return Err(Error::Index);
+        }
+        let binding = self.items.binding(key).ok_or(Error::Index)?;
+        let now = Instant::now();
+        let queue = self.items.approaching.entry(session).or_default();
+        queue.retain(|entry| entry.expires > now);
+        if queue.iter().any(|entry| entry.key == key) {
+            return Ok(());
+        }
+        if queue.len() >= 8 {
+            return Err(Error::Length);
+        }
+        queue.push(Interest {
+            key,
+            binding,
+            expires: now + Duration::from_secs(1),
+        });
+        tracing::trace!(
+            client_id = session.0,
+            ?key,
+            ?x,
+            ?y,
+            "container query awaiting movement"
+        );
+        Ok(())
     }
 
     /// Requests one disclosure for `session` and the active object `key`.
@@ -321,13 +552,16 @@ impl Hub {
             } else {
                 None
             };
+            let label = self.items.carton_label(key)?;
             let station = self.items.stations.get_mut(&key).ok_or(Error::Index)?;
             // Preserve ordering behind any queued object introductions.
-            if let Some(queue) = self.items.loading.get_mut(&session) {
-                if queue.len() >= MAX_WORLD_DROPS {
+            if label.is_some() || self.items.loading.contains_key(&session) {
+                let queue = self.items.loading.entry(session).or_default();
+                if queue.len() + usize::from(label.is_some()) >= MAX_WORLD_DROPS {
                     return Err(Error::Length);
                 }
                 queue.push_back(station.snapshot.clone());
+                queue.extend(label);
             } else if !actor.mailbox.inventory(station.snapshot.clone(), 1) {
                 return Err(Error::Length);
             }
@@ -360,6 +594,7 @@ impl Hub {
 
     /// Invalidates all views and pending disclosures for a departing generation.
     pub(super) fn release_stations(&mut self, session: SessionId) {
+        self.items.approaching.remove(&session);
         if let Some(visits) = self.items.visits.remove(&session) {
             for key in visits {
                 self.items.unsubscribe(session, key);
@@ -499,6 +734,37 @@ impl Hub {
         }
     }
 
+    /// Rechecks pending interest at simulation time `now` for the moving `session`.
+    pub(super) fn approach(&mut self, session: SessionId, now: Instant) {
+        if let Some(position) = self.members.get(&session).map(|actor| actor.position)
+            && let Some(mut pending) = self.items.approaching.remove(&session)
+        {
+            pending.retain(|entry| {
+                let key = entry.key;
+                if now >= entry.expires || position[2].floor() != f32::from(key.square.z) {
+                    return false;
+                }
+                if !reachable(position, key.square) {
+                    return true;
+                }
+                if self.items.binding(key) == Some(entry.binding)
+                    && let Err(error) = self.open_station(session, key)
+                {
+                    tracing::debug!(
+                        client_id = session.0,
+                        ?key,
+                        ?error,
+                        "deferred container query rejected"
+                    );
+                }
+                false
+            });
+            if !pending.is_empty() {
+                self.items.approaching.insert(session, pending);
+            }
+        }
+    }
+
     /// Publishes `edit` after commit, omitting the private replies of `session`.
     pub(super) fn publish_stationary(&mut self, session: SessionId, edit: &Change) {
         let Some(station) = self.items.stations.get_mut(&edit.key) else {
@@ -550,7 +816,7 @@ fn coordinates(key: StationKey) -> [i32; 3] {
 }
 
 /// Returns the player-visible endpoint for `key`.
-fn target(key: StationKey) -> Container {
+pub(super) fn target(key: StationKey) -> Container {
     Container::Object {
         square: coordinates(key),
         object: key.object,
@@ -570,7 +836,7 @@ fn original(binding: State, index: i16) -> Container {
 /// Shared cache eviction and revision checks on the tick owner.
 impl Store {
     /// Resolves `key` using the active layout before consulting base metadata.
-    fn binding(&self, key: StationKey) -> Option<State> {
+    pub(super) fn binding(&self, key: StationKey) -> Option<State> {
         let state = self.furniture.at(Address {
             square: coordinates(key),
             object: key.object,
@@ -598,7 +864,7 @@ impl Store {
             && !self
                 .pending
                 .values()
-                .any(|v| matches!(&v.transfer,Some(Transfer::Stationary(edit)) if edit.key==key))
+                .any(|v| matches!(&v.transfer,Some(Transfer::Stationary(edit)) if edit.key==key || edit.destination().is_some_and(|change|change.key==key)))
         {
             self.stations.remove(&key);
         }

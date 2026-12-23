@@ -4,6 +4,7 @@
 //! only a latency sample and never holds a reference to a world object.
 
 mod commands;
+pub(in crate::udp) mod factions;
 
 use super::{Body, Hub, Presence, Track, WINDOW};
 use crate::events::{Action, Edit, Event, Notice as Outcome};
@@ -11,7 +12,7 @@ use net::{Mode, Session, SessionError};
 use protocol::{
     connected::OnlineId,
     cooperative::Medical,
-    environment::{ChunkObjectStateRequest, PlayWorldSound, SyncPuddles},
+    environment::{ChunkObjectStateRequest, PlayWorldSound, Shout, SyncPuddles},
     login::Error,
     raknet::Channel,
     services::{Clock, Player, Query, Sound, roster},
@@ -81,6 +82,10 @@ pub(super) struct Mailbox {
     ping: Arc<AtomicI16>,
     /// Peer membership by server-issued conversation ID.
     pub(super) private: HashMap<ChatId, SessionId>,
+    /// Faction channel authorized by a committed membership.
+    faction: Option<ChatId>,
+    /// Creation has its own budget independent of chat.
+    founders: Rate,
     /// At most one outstanding medical invitation from a session, with expiry.
     invitation: Option<(SessionId, Instant)>,
     /// Independent per-second allowance for roster generation.
@@ -91,6 +96,12 @@ pub(super) struct Mailbox {
     effects: Rate,
     /// Tighter per-second limit for standalone cues without a known world object.
     tile_sounds: Rate,
+    /// At most one authenticated shout cue per second.
+    shouts: Rate,
+    /// Noise cannot trigger gameplay independently of its player-attached cue.
+    pending_shout: Option<(Shout, Instant)>,
+    /// Separate limit on proposed carton label changes.
+    labels: Rate,
     /// Separate limit on chunk lookups to protect the shared simulation.
     chunks: Rate,
     /// Bounds stationary lookups and first disclosures per generation.
@@ -130,11 +141,16 @@ impl Mailbox {
                 effects_tx,
                 ping: ping.clone(),
                 private: HashMap::new(),
+                faction: None,
+                founders: Rate::default(),
                 invitation: None,
                 lists: Rate::default(),
                 messages: Rate::default(),
                 effects: Rate::default(),
                 tile_sounds: Rate::default(),
+                shouts: Rate::default(),
+                pending_shout: None,
+                labels: Rate::default(),
                 chunks: Rate::default(),
                 containers: Rate::default(),
                 items: Rate::default(),
@@ -155,7 +171,7 @@ impl Mailbox {
     fn send(&self, body: Body, mode: Mode, subject: Option<(OnlineId, SessionId)>) {
         let queue = if matches!(
             &*body,
-            [0x86, 0, 16 | 87 | 177 | 183 | 184 | 210, ..] | [0x86, 1, 41, ..]
+            [0x86, 0, 16 | 87 | 177 | 180 | 183 | 184 | 210, ..] | [0x86, 1, 41, ..]
         ) {
             &self.effects_tx
         } else {
@@ -219,6 +235,7 @@ impl Mailbox {
             0 => Some(Kind::General),
             1 => Some(Kind::Say),
             2 => Some(Kind::Shout),
+            _ if self.faction == Some(id) => Some(Kind::Faction),
             _ => self.private.contains_key(&id).then_some(Kind::Whisper),
         }
     }
@@ -277,7 +294,21 @@ fn distance(a: &Presence, b: &Presence) -> f32 {
 }
 
 /// Limits playback to recorded cues with no arbitrary asset lookup.
-fn allowed(cue: &str) -> bool {
+fn allowed(sound: Sound<'_>) -> bool {
+    let cue = sound.cue;
+    if matches!(
+        cue,
+        "CloseBag"
+            | "EquipBackpackSmall"
+            | "PutItemInBag"
+            | "OpenBag"
+            | "ChestMetalOpen"
+            | "ChestMetalClose"
+            | "CardboardLargeOpen"
+            | "CardboardClose"
+    ) {
+        return sound.stop.is_none() && !sound.material;
+    }
     matches!(
         cue,
         "AttackShove"
@@ -355,6 +386,10 @@ impl Hub {
         let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
         let id = actor.id;
         match body {
+            [0x86, 0, 146, ..] if actor.mailbox.labels.admit(2) => {
+                self.rename_carton(from, body)?
+            }
+            [0x86, 0, 252, ..] if actor.mailbox.founders.admit(2) => self.found(from, body)?,
             [0x86, 0, 134, ..] if actor.mailbox.containers.admit(8) => self.disclose(from, body)?,
             [0x86, 0, 113, ..] if actor.mailbox.messages.admit(4) => self.command(from, body)?,
             [0x86, 0, 187 | 208, ..] => {
@@ -402,7 +437,33 @@ impl Hub {
                     )?;
                 }
             }
+            [0x86, 0, 180, ..] if actor.mailbox.effects.admit(40) => {
+                let noise = Shout::decode(body)?;
+                if noise.player != id
+                    || noise.position.map(f64::from) != actor.position.map(|p| f64::from(p.floor()))
+                {
+                    return Err(Error::Field);
+                }
+                actor.mailbox.pending_shout = Some((noise, Instant::now()));
+            }
             [0x86, 0, 177, .., 2] if actor.mailbox.effects.admit(40) => {
+                if let Ok(player) = Shout::speaker(body) {
+                    if player != id || !actor.mailbox.shouts.admit(1) {
+                        return Err(Error::Field);
+                    }
+                    let position = actor.position;
+                    let noise = actor
+                        .mailbox
+                        .pending_shout
+                        .take()
+                        .filter(|(report, received)| {
+                            received.elapsed() < Duration::from_secs(1)
+                                && report.position.map(f64::from)
+                                    == position.map(|p| f64::from(p.floor()))
+                        })
+                        .map(|(report, _)| report);
+                    return self.shout(from, id, noise);
+                }
                 let (owner, cue) = protocol::services::Voice::decode(body)?;
                 if owner != id {
                     return Err(Error::Index);
@@ -417,7 +478,7 @@ impl Hub {
             }
             [0x86, 0, 177 | 184, ..] if actor.mailbox.effects.admit(40) => {
                 let sound = Sound::decode(body)?;
-                if sound.player != id || !allowed(sound.cue) {
+                if sound.player != id || !allowed(sound) {
                     return Err(Error::Field);
                 }
                 self.sound(from, id, sound.encode(id)?)?;
@@ -428,17 +489,17 @@ impl Hub {
             [0x86, 1, 41, ..] if actor.mailbox.effects.admit(40) => {
                 if let Request::Radio(routing) = Request::decode(body, |_| None)? {
                     let verified = if let Some(route) = routing.routes().next() {
-                        let [x, y] = route.position;
+                        // Accepted coordinates are finite and bounded by 65536.
+                        // ID 297 can lead the independent movement channel.
+                        let [x, y, _] = actor.position.map(|value| value.floor() as i32);
                         if route.frequency != 0
                             || route.distance != 100
-                            || f32::from(u16::try_from(x).map_err(|_| Error::Field)?)
-                                != actor.position[0].floor()
-                            || f32::from(u16::try_from(y).map_err(|_| Error::Field)?)
-                                != actor.position[1].floor()
+                            || route.position[0].abs_diff(x) > 3
+                            || route.position[1].abs_diff(y) > 3
                         {
                             return Err(Error::Field);
                         }
-                        social::Routing::proximity(route.position)?
+                        social::Routing::proximity([x, y])?
                     } else {
                         routing
                     };
@@ -483,6 +544,42 @@ impl Hub {
             _ => return Err(Error::Message),
         }
         Ok(())
+    }
+
+    /// Offers one vocal cue from authenticated `id` and any matching `noise`.
+    ///
+    /// Both envelopes belong to the same decision for generation `from`.
+    /// No client-provided radius, multiplier or stress setting is forwarded.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unrepresentable source identities and positions before any send.
+    fn shout(&self, from: SessionId, id: OnlineId, noise: Option<Shout>) -> Result<(), Error> {
+        self.events.run(
+            Event {
+                session: from,
+                action: Action::Sound,
+            },
+            || {
+                let cue = Shout::voice(id)?;
+                if let Some(noise) = noise {
+                    let [x, y, _] = noise.position.map(f64::from);
+                    let packet: Body = noise.encode()?.into();
+                    for session in self.index.observers(from) {
+                        if let Some(peer) = self.members.get(&session)
+                            && (f64::from(peer.position[0]) - x).powi(2)
+                                + (f64::from(peer.position[1]) - y).powi(2)
+                                <= 30.0 * 30.0
+                        {
+                            peer.mailbox
+                                .send(packet.clone(), Mode::Reliable, Some((id, from)));
+                        }
+                    }
+                }
+                self.nearby(from, id, cue, Mode::Reliable);
+                Ok(())
+            },
+        )
     }
 
     /// Offers a validated player cue `body` from `id` in session `from`.
@@ -611,6 +708,9 @@ impl Hub {
                     }
                 }
             }
+            // The founding member sees their own local echo. No invitations
+            // or further members are authorized in the current group model.
+            Kind::Faction if sender.mailbox.faction == Some(id) => {}
             Kind::Whisper => {
                 let peer = sender.mailbox.private.get(&id).ok_or(Error::Index)?;
                 let recipient = self.members.get(peer).ok_or(Error::Index)?;

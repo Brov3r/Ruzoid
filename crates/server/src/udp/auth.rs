@@ -36,6 +36,11 @@ pub(super) struct Job {
 
 /// Bounded serial work for a single SQLite owner.
 pub(super) enum Work {
+    /// Store an authenticated creation under a world-specific uniqueness constraint.
+    Faction(
+        /// Validated owner and final name with a private completion channel.
+        super::replication::factions::Job,
+    ),
     /// Resolve a checked map slot and durably initialize it at most once.
     Explore(
         /// Shared by all sessions waiting for this slot.
@@ -89,6 +94,10 @@ pub(super) fn work(
 ) {
     while let Some(work) = jobs.blocking_recv() {
         let mut job = match work {
+            Work::Faction(request) => {
+                request.run(&db);
+                continue;
+            }
             Work::Explore(request) => {
                 request.run(&mut db, definitions);
                 continue;

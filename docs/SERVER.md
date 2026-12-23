@@ -208,6 +208,7 @@ storage. The schema version is recorded in `PRAGMA user_version`.
 | `characters` | Primary key `(player_id, reset_id, slot)`, world version, X/Y/Z, creation time and a binary character record. The current schema accepts slot zero and version 253. |
 | `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
 | `stationary_containers` | Operator-verified object slots, capacity, optional initial item and durable initialization flag per reset. |
+| `factions` | Founder account and unique faction name per world reset. |
 | `stationary_items` | One version-253 root record per stored tree, keyed to a registered container and ordered by insertion. |
 
 Timestamps are Unix seconds. A new character is inserted before the client
@@ -302,14 +303,14 @@ reference and action family before worker submission.
 
 ### Stationary containers
 
-[Moving an empty carton](CARTONS.md) uses the same durable storage key at
-each location. The executable also embeds 40,128 bytes of placement facts
-for 1,950 boxes and 4,738 candidate bare floors. These locations are
+[Moving an empty box, crate or small chest](CARTONS.md) uses the same durable
+storage key at each location. The executable also embeds 102,732 bytes of
+placement facts for 4,775 single objects and 12,347 candidate clear floors. These locations are
 a subset of the base map. The server checks for occupancy at action time.
 The transfer of filled furniture, stacked boxes and rotation are unsupported.
 
 Normal operation requires no registration. The executable contains a
-1,921,923-byte [catalog](../tools/map-discovery.md) of 213,547 candidate
+1,982,340-byte [catalog](../tools/map-discovery.md) of 220,260 candidate
 addresses for Build 42.23.0. Cargo embeds the supplied file. No extraction
 step, game installation, Java, Lua or separate data files are needed to
 build or run Ruzoid. Only regenerating the catalog for a new build needs
@@ -345,10 +346,21 @@ on this generation. The tick allows eight requests per second and checks
 same-floor reach again before submitting a move. No line-of-sight or
 locked-furniture model exists. Register only public storage.
 
-**UNVERIFIED** with a stock client. The client may consider a container
-explored without sending the expected request, including after a reconnect.
+Session W confirmed visible loot at spawn and transfers through the player
+inventory. Early queries wait for publication. Up to eight nearby requests
+may wait one second for movement into reach. Neither queue grants access.
+Direct transfers and client cache behavior on reconnect are **UNVERIFIED**.
 Ruzoid denies a transfer without a current disclosure. The server cannot
 infer that the player closed a panel from a network timeout.
+
+### Founder factions
+
+A primary character can create one faction per account in a world reset.
+The server checks the authenticated owner, reserves a unique name, and
+publishes the snapshot and founder chat only after the worker commits.
+The directory holds up to 4,096 factions with at most 128 pending creations.
+Replay is paced on join. Invitations, additional members and shared faction
+chat are not enabled. Client acceptance remains **UNVERIFIED**.
 
 ### Private support requests
 

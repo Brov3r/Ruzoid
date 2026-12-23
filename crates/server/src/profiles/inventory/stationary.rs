@@ -262,6 +262,96 @@ impl Stationary {
         Ok(current.is_none())
     }
 
+    /// Claims a loose item from `floor` and deposits `moved` into this exact slot.
+    ///
+    /// The immediate transaction on `db` rechecks the entire source placement
+    /// and ordered destination in `reset_id`. No character snapshot changes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a mismatched record, stale endpoint, full slot or database error.
+    /// A failed insertion also rolls back the deletion and any shifted indices.
+    pub(crate) fn accept_floor(
+        &self,
+        db: &mut Connection,
+        reset_id: i32,
+        floor: &super::FloorDrop,
+        moved: &Clothing,
+    ) -> anyhow::Result<()> {
+        floor.validate()?;
+        ensure!(
+            floor.item == moved.id() && floor.record == moved.record() && self.deposit(moved)?,
+            "stationary floor source mismatch"
+        );
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        floor.claim(&tx, reset_id)?;
+        self.apply(&tx, reset_id, moved)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Moves a direct child `moved` into `destination` on `db` in `reset_id`.
+    ///
+    /// Both slots are compared in order by their original storage addresses.
+    ///
+    /// # Errors
+    ///
+    /// Rejects aliasing, invalid membership, full slots or stale records.
+    /// SQLite failures roll back both changes.
+    pub(crate) fn send_to(
+        &self,
+        db: &mut Connection,
+        reset_id: i32,
+        moved: &Clothing,
+        destination: &Self,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.target != destination.target
+                && !self.deposit(moved)?
+                && destination.deposit(moved)?,
+            "invalid stationary transfer"
+        );
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.apply(&tx, reset_id, moved)?;
+        destination.apply(&tx, reset_id, moved)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops `moved` at the exact placement `row` on `db` in `reset_id`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale slots, changed records and database errors without
+    /// consuming the source instance.
+    pub(crate) fn send_to_floor(
+        &self,
+        db: &mut Connection,
+        reset_id: i32,
+        moved: &Clothing,
+        row: &super::FloorDrop,
+    ) -> anyhow::Result<()> {
+        let (index, _, _) = row.validate()?;
+        ensure!(
+            row.item == moved.id() && row.record == moved.record() && !self.deposit(moved)?,
+            "invalid stationary drop"
+        );
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count: i32 = tx
+            .prepare_cached(
+                "SELECT count(*) FROM floor_drops WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4",
+            )?
+            .query_row(
+                params![reset_id, row.square.x, row.square.y, row.square.z],
+                |r| r.get(0),
+            )?;
+        ensure!(index == count, "stale stationary drop index");
+        self.apply(&tx, reset_id, moved)?;
+        row.insert(&tx, reset_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Checks the original contents and moves `moved` on `db` in world `reset_id`.
     ///
     /// Runs inside the character transaction. The ordered comparison also detects

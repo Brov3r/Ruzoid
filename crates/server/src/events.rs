@@ -56,6 +56,8 @@ pub(crate) enum Location {
 /// A validated action with immutable target and correlation data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
+    /// Create a faction for the authenticated primary account in this world.
+    CreateFaction,
     /// Pick up or place an empty carton without changing its storage identity.
     Furniture {
         /// Correlation in the timed action namespace.
@@ -72,6 +74,11 @@ pub(crate) enum Action {
     /// First authorized disclosure of stationary contents to this generation.
     ContainerContents(
         /// Registered object and container on the current square.
+        StationKey,
+    ),
+    /// Proposed display name on an already disclosed cardboard box.
+    RenameCarton(
+        /// Checked current location and compartment, fixed throughout dispatch.
         StationKey,
     ),
     /// Password verification succeeded, world transfer has yet to start.
@@ -180,7 +187,7 @@ pub(crate) struct Event {
 pub(crate) enum Edit<'a> {
     /// Cancellation is the only permitted change.
     None,
-    /// Chat text, rechecked for length, markup and controls before delivery.
+    /// Chat text, a faction name or a carton label, rechecked against the action's own text limits.
     Text(
         /// Mutable proposal owned by the sender's action.
         &'a mut String,

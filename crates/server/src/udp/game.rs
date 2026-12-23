@@ -388,6 +388,10 @@ impl Drop for Membership {
 
 /// The loop has one owner even if the Tokio scheduler changes worker threads.
 impl Loop {
+    /// Installs the validated `directory` before the first admission.
+    pub(super) fn restore_factions(&mut self, directory: super::replication::factions::Directory) {
+        self.hub.factions = directory;
+    }
     /// Restores floor `drops`, object `slots` and the sparse carton `layout`.
     ///
     /// Shares the active `definitions` with the tick before the first admission.
@@ -557,6 +561,7 @@ impl Loop {
             timer.tick().await;
             let now = Instant::now();
             if !self.step(now.saturating_duration_since(last)) {
+                self.hub.drain_factions().await;
                 self.hub.drain_items().await;
                 if !self.dirty.is_empty() {
                     jobs.send(Work::Positions {
@@ -569,6 +574,7 @@ impl Loop {
                 return Ok(());
             }
             self.hub.settle(&jobs, reset_id, self.simulation.elapsed());
+            self.hub.settle_factions(&jobs, reset_id);
             self.flush(&jobs, reset_id)?;
             last = now;
         }
