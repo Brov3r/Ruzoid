@@ -275,6 +275,80 @@ fn garments<'a>(r: &mut Reader<'a>) -> Result<Vec<Garment<'a>>, Error> {
     Ok(items)
 }
 
+/// Reads one surface from `r`, returning cleanliness and optional garment condition.
+///
+/// The clothing flag controls the last twelve bytes. A bag ends at the flag.
+///
+/// # Errors
+///
+/// Rejects truncation, invalid flags or fractions, recorded tailoring patches
+/// and negative condition. A dirty surface still consumes every remaining field.
+fn surface(r: &mut Reader<'_>) -> Result<(bool, Option<i32>), Error> {
+    let mut clean = true;
+    for _ in 0..18 {
+        for _ in 0..4 {
+            clean &= !flag(r)?;
+        }
+        clean &= r.number(0.0, 1.0)? == 0.0;
+        clean &= r.number(0.0, 1.0)? == 0.0;
+    }
+    check(byte(r)? == 0)?;
+    if !flag(r)? {
+        return Ok((clean, None));
+    }
+    clean &= r.number(0.0, 100.0)? == 0.0;
+    clean &= r.number(0.0, 100.0)? == 0.0;
+    let condition = r.int()?;
+    check(condition >= 0)?;
+    Ok((clean, Some(condition)))
+}
+
+/// Returns the optional primary weapon ID and blood level at the end of `r`.
+///
+/// # Errors
+///
+/// Rejects truncation, invalid presence flags, reserved IDs and invalid percentages.
+fn weapon_surface(r: &mut Reader<'_>) -> Result<Option<(ItemId, f32)>, Error> {
+    if flag(r)? {
+        Ok(Some((item_id(r)?, r.number(0.0, 100.0)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Compares ID 18 `body` with clean `layers` in display order and no weapon.
+///
+/// Each expected layer gives the initial garment condition or absence for a bag.
+/// A mismatch still validates all client fields before returning false.
+///
+/// # Errors
+///
+/// Rejects non-primary slots, invalid or excessive layer lists, malformed weapon
+/// details, truncation and trailing bytes.
+pub(crate) fn matches_pristine(
+    body: &[u8],
+    mut layers: impl ExactSizeIterator<Item = Option<i32>>,
+) -> Result<bool, Error> {
+    let [0x86, 0, 18, 0, 0, count, input @ ..] = body else {
+        return Err(Error::Message);
+    };
+    let count = usize::from(*count);
+    if count > LIST_LIMIT || body.len() > LIMIT {
+        return Err(Error::Length);
+    }
+    let mut r = Reader(input);
+    let mut matches = layers.len() == count;
+    for _ in 0..count {
+        let (clean, condition) = surface(&mut r)?;
+        matches &= layers.next() == Some(condition) && clean;
+    }
+    matches &= weapon_surface(&mut r)?.is_none();
+    if !r.0.is_empty() {
+        return Err(Error::Length);
+    }
+    Ok(matches)
+}
+
 /// Reads surface details for `owner` from `r` and borrows the validated layers.
 ///
 /// # Errors
@@ -288,24 +362,10 @@ fn visuals<'a>(r: &mut Reader<'a>, owner: Actor) -> Result<Packet<'a>, Error> {
     }
     let layers = r.bytes(n * 230)?.as_chunks::<230>().0;
     for layer in layers {
-        let mut data = Reader(layer);
-        for _ in 0..18 {
-            for _ in 0..4 {
-                flag(&mut data)?;
-            }
-            data.number(0.0, 1.0)?;
-            data.number(0.0, 1.0)?;
-        }
-        check(byte(&mut data)? == 0 && flag(&mut data)?)?;
-        data.number(0.0, 100.0)?;
-        data.number(0.0, 100.0)?;
-        check(data.int()? >= 0)?;
+        let (_, condition) = surface(&mut Reader(layer))?;
+        check(condition.is_some())?;
     }
-    let weapon = if flag(r)? {
-        Some((item_id(r)?, r.number(0.0, 100.0)?))
-    } else {
-        None
-    };
+    let weapon = weapon_surface(r)?;
     Ok(Packet::Visuals {
         actor: owner,
         layers,

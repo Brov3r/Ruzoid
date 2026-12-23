@@ -1,7 +1,7 @@
 //! Ordered profile scan, immediate queue admission and first character commit.
 use super::auth::Gate;
 use super::entry::{Context, Entry};
-use super::replication::Viewer;
+use super::replication::{Rate, Viewer};
 use crate::{
     accounts::PlayerId,
     bootstrap::Content,
@@ -59,6 +59,10 @@ pub(super) struct Join {
     inbox: VecDeque<Vec<u8>>,
     /// Optional requests buffered separately from storage, entry and terrain.
     actions: VecDeque<Vec<u8>>,
+    /// Bounds copies of appearance, equipment, command and tile sound requests.
+    report_rate: Rate,
+    /// Earliest time to diagnose another report flood on this connection.
+    report_warning: Option<tokio::time::Instant>,
     /// Session-local queue for private support tickets.
     tickets: super::tickets::Tickets,
     /// A saved primary character prevents another CreatePlayer.
@@ -102,6 +106,38 @@ impl Join {
         self.returning
     }
 
+    /// Queues a post-admission `body` only within the connection's copy budget.
+    ///
+    /// The simulation checks individual rates, ownership and values separately.
+    /// Timed actions and their cancellation do not spend report permits.
+    fn queue_action(&mut self, body: &[u8]) {
+        if let [0x86, 0, id @ (16..=19 | 113 | 183), ..] = body
+            && !self.report_rate.admit(32)
+        {
+            let now = tokio::time::Instant::now();
+            if self.report_warning.is_none_or(|next| now >= next) {
+                self.report_warning = Some(now + std::time::Duration::from_secs(30));
+                tracing::warn!(
+                    packet_id = *id,
+                    limit_per_second = 32,
+                    "client report budget exceeded"
+                );
+            }
+            return;
+        }
+        // Only a full ID 18 may need 32 garment records and a weapon trailer.
+        let limit = if body.starts_with(&[0x86, 0, 18]) {
+            7 + 32 * 230 + 8
+        } else {
+            2400
+        };
+        if self.actions.len() < 16 && body.len() <= limit {
+            self.actions.push_back(body.to_vec());
+        } else {
+            tracing::trace!(length = body.len(), "ignored excessive player request");
+        }
+    }
+
     /// Accepts one deframed `body` for processing on the next timer pass.
     ///
     /// # Errors
@@ -119,7 +155,20 @@ impl Join {
                 [
                     0x86,
                     0,
-                    19 | 35 | 36 | 87 | 120 | 121 | 122 | 177 | 184 | 187 | 208 | 216,
+                    16..=19
+                        | 35
+                        | 36
+                        | 87
+                        | 113
+                        | 120
+                        | 121
+                        | 122
+                        | 177
+                        | 183
+                        | 184
+                        | 187
+                        | 208
+                        | 216,
                     ..
                 ] | [0x86, 1, 16 | 18 | 41, ..]
             )
@@ -130,11 +179,7 @@ impl Join {
                 tracing::trace!("ignored player action before entry confirmation");
                 return Ok(());
             }
-            if self.actions.len() < 16 && body.len() <= 2400 {
-                self.actions.push_back(body.to_vec());
-            } else {
-                tracing::trace!(length = body.len(), "ignored excessive player request");
-            }
+            self.queue_action(body);
             return Ok(());
         }
         if matches!(self.stage, Stage::Done) && body.starts_with(&[0x86, 0, 15]) {

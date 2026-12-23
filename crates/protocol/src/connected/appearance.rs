@@ -228,8 +228,10 @@ impl Clothing {
 struct Original {
     /// Character prefix up to the inventory group count.
     prefix: Vec<u8>,
-    /// Descriptor and human visual without private player fields.
-    visuals: Vec<u8>,
+    /// Descriptor and human visual in the validated save prefix.
+    visuals: std::ops::Range<usize>,
+    /// Start of the human visual after the descriptor in the same prefix.
+    human_start: usize,
     /// Verified health, XP and post-equipment player settings.
     body: Body,
 }
@@ -248,6 +250,7 @@ struct Original {
 /// fn remove_layer(save: &[u8], definitions: &Definitions, id: ItemId, owner: OnlineId)
 ///     -> Result<(Vec<u8>, Vec<u8>), Error> {
 ///     let mut inventory = Inventory::from_character(save, definitions)?;
+///     let _human = inventory.human_visual()?;
 ///     inventory.set_worn(id, false)?;
 ///     assert!(inventory.get(id).is_some());
 ///     assert!(!inventory.worn(id));
@@ -259,6 +262,8 @@ struct Original {
 ///     assert_eq!(inventory.hand_ids(), [Some(id); 2]);
 ///     assert!(inventory.held(id));
 ///     let _layers = (inventory.sync_clothing(owner)?, inventory.sync_visuals(owner)?);
+///     let local = inventory.sync_visuals(OnlineId(0))?;
+///     assert!(inventory.matches_worn_report(&local)?);
 ///     let _private = inventory.sync_hands(owner)?;
 ///     let _public = inventory.sync_public_hands(owner)?;
 ///     inventory.clear_hands(id)?;
@@ -303,10 +308,11 @@ impl Inventory {
         if reader.int()? != 5 || reader.bytes(2)? != [0, 1] {
             return Err(Error::Field);
         }
-        let start = reader.0;
+        let start = reader.consumed(character)?.len();
         let descriptor = Descriptor::read(&mut reader)?;
+        let human_start = reader.consumed(character)?.len();
         reader.appearance()?;
-        let visuals = reader.consumed(start)?.to_vec();
+        let visuals = start..reader.consumed(character)?.len();
         if reader.text()? != "none" || reader.bytes(1)? != [1] {
             return Err(Error::Field);
         }
@@ -334,6 +340,7 @@ impl Inventory {
             original: Arc::new(Original {
                 prefix,
                 visuals,
+                human_start,
                 body,
             }),
             items,
@@ -599,13 +606,30 @@ impl Inventory {
         Ok(out.0)
     }
 
+    /// Borrows the saved ID 16 visual without the descriptor or clothing. See [`Inventory`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent visual boundaries in the shared save prefix.
+    pub fn human_visual(&self) -> Result<&[u8], Error> {
+        self.original
+            .prefix
+            .get(self.original.human_start..self.original.visuals.end)
+            .ok_or(Error::Length)
+    }
+
     /// Builds public fields for future observer introductions. See [`Inventory`].
     ///
     /// # Errors
     ///
     /// Rejects an unrepresentable count or inconsistent item visual length.
     pub fn appearance(&self) -> Result<Appearance, Error> {
-        let mut visuals = self.original.visuals.clone();
+        let mut visuals = self
+            .original
+            .prefix
+            .get(self.original.visuals.clone())
+            .ok_or(Error::Length)?
+            .to_vec();
         let count = i16::try_from(self.worn_items().count()).map_err(|_| Error::Length)?;
         visuals.extend(count.to_be_bytes());
         for item in self.layers() {
@@ -674,6 +698,34 @@ impl Inventory {
         }
         .encode()
         .map_err(|_| Error::Field)
+    }
+
+    /// Compares a primary-slot ID 17 or 18 `body` to the current worn layers.
+    ///
+    /// Returns false for a well-formed difference. No client fields are applied.
+    /// See [Inventory] for an example.
+    ///
+    /// # Errors
+    ///
+    /// Rejects other actors or IDs, malformed fields, truncation, oversized
+    /// lists and unsupported patch records.
+    pub fn matches_worn_report(&self, body: &[u8]) -> Result<bool, Error> {
+        match body {
+            [0x86, 0, 17, 0, 0, 0] => Ok(self.worn_items().next().is_none()),
+            [0x86, 0, 17, ..] => {
+                let Packet::Clothing { items, .. } =
+                    Packet::decode(body, equipment::Source::Client).map_err(|_| Error::Field)?
+                else {
+                    return Err(Error::Message);
+                };
+                Ok(self.layers().map(Clothing::garment).eq(items))
+            }
+            [0x86, 0, 18, ..] => {
+                equipment::matches_pristine(body, self.layers().map(Clothing::pristine_condition))
+                    .map_err(|_| Error::Field)
+            }
+            _ => Err(Error::Message),
+        }
     }
 
     /// Builds server ID 17 for `actor`, including a zero-count clear. See [Inventory].

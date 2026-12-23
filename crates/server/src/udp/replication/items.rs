@@ -978,6 +978,63 @@ impl Hub {
         }
     }
 
+    /// Refreshes the saved human visual for observers of `from` on an exact echo.
+    ///
+    /// The client `body` never supplies a replacement appearance or OnlineID.
+    /// A veto leaves the owner's model and every observer unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or stale inventory, malformed reports, visual changes
+    /// and unencodable server snapshots before queuing any messages.
+    pub(super) fn human_report(&self, from: SessionId, body: &[u8]) -> Result<(), Error> {
+        let actor = self.members.get(&from).ok_or(Error::Index)?;
+        let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
+        let saved = inventory.human_visual()?;
+        let expected = Packet::HumanVisual {
+            actor: Actor::Primary,
+            visual: saved,
+        };
+        if Packet::decode(body, Source::Client).map_err(|_| Error::Field)? != expected {
+            return Err(Error::Field);
+        }
+        self.events.run(
+            Event {
+                session: from,
+                action: Action::Appearance,
+            },
+            || {
+                let refresh = Packet::HumanVisual {
+                    actor: Actor::Online(actor.id),
+                    visual: saved,
+                }
+                .encode()
+                .map_err(|_| Error::Field)?;
+                self.nearby(from, actor.id, refresh, Mode::Reliable);
+                Ok(())
+            },
+        )
+    }
+
+    /// Checks the worn projection reported in `body` by generation `from`.
+    ///
+    /// Only a committed inventory can supply the correction. Neither a client
+    /// report nor a pending transfer can create an item, change its condition
+    /// or decide another equipment action.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale generations, unsupported reports and unavailable delivery.
+    pub(super) fn layer_report(&self, from: SessionId, body: &[u8]) -> Result<(), Error> {
+        let actor = self.members.get(&from).ok_or(Error::Index)?;
+        let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
+        if !inventory.matches_worn_report(body)? && !self.items.pending.contains_key(&from) {
+            actor.mailbox.restore_layers(inventory, actor.id)?;
+            tracing::debug!(client_id = from.0, "queued private clothing correction");
+        }
+        Ok(())
+    }
+
     /// Accepts only an echo of existing hands from `from`. A divergent
     /// `body` receives one rate-limited, private correction without a decision.
     ///

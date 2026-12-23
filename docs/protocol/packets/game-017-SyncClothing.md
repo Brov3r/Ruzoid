@@ -90,7 +90,19 @@ its saved indices retain their independent order. With no layers, the
 writer emits the actor and a zero count only. The client reconciles
 the list against zero entries, removing prior layers.
 
-**UNVERIFIED** — live empty-list delivery and appearance after a reordered
+## Client reconciliation
+
+A primary-slot report is an observation of the last committed layers.
+Ruzoid compares all instance IDs, types, locations, textures and tints in
+render order. An empty report must end after the count. Only a timed action
+or transfer can change equipment. A well-formed mismatch outside an item
+action can trigger an owner-only ordered pair of 17 and
+[18](game-018-SyncVisuals.md#client-reconciliation), both built from the
+same inventory. This uses the client reconciliation path described above.
+The tick reserves both delivery slots together. Unsupported layouts and
+other local slots receive no reply.
+
+**UNVERIFIED** — live corrective delivery, empty-list delivery and appearance after a reordered
 transfer. [Synthetic checks](../../../crates/protocol/tests/hand_state.rs)
 exercise the empty and schoolbag forms.
 

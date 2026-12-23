@@ -138,7 +138,7 @@ without changing the original five capture columns or counts.
 | 13 | [PlayerUpdateReliable](packets/game-013-PlayerUpdateReliable.md) | SC | RO-5 | RO-5 / RO-5 | RO-5 / RO-5 | Test | Used |
 | 14 | [PlayerUpdateUnreliable](packets/game-014-PlayerUpdateUnreliable.md) | SC | US-5 | – | – | Source | – |
 | 15 | [PlayerDataRequest](packets/game-015-PlayerDataRequest.md) | S | R | R / – | – | Test | Used |
-| 16 | [HumanVisual](packets/game-016-HumanVisual.md) | SC | R | R / R | – | Test | – |
+| 16 | [HumanVisual](packets/game-016-HumanVisual.md) | SC | R | R / R | – | Test | Used |
 | 17 | [SyncClothing](packets/game-017-SyncClothing.md) | SC | RO-0 | RO-0 / RO-0 | – | Test | Used |
 | 18 | [SyncVisuals](packets/game-018-SyncVisuals.md) | SC | RO-0 | RO-0 / RO-0 | – | Test | Used |
 | 19 | [Equip](packets/game-019-Equip.md) | SC | RO-0 | RO-0 / RO-0 | – | Test | Used |
@@ -245,7 +245,7 @@ without changing the original five capture columns or counts.
 | 110 | [MetaData](packets/game-110-MetaData.md) | CL | R | – / R | – | Test | – |
 | 111 | [MetaGrid](packets/game-111-MetaGrid.md) | C | R | – | – | Source | – |
 | 112 | [WorldMessage](packets/game-112-WorldMessage.md) | S | R | – | – | Source | – |
-| 113 | [ReceiveCommand](packets/game-113-ReceiveCommand.md) | S | RO-0 | RO-0 / – | – | Test | – |
+| 113 | [ReceiveCommand](packets/game-113-ReceiveCommand.md) | S | RO-0 | RO-0 / – | – | Test | Used |
 | 114 | [ReloadOptions](packets/game-114-ReloadOptions.md) | C | R | – / R | – | Source | – |
 | 115 | [Kicked](packets/game-115-Kicked.md) | CL | R | – | – | Source | – |
 | 116 | [Ping](packets/game-116-Ping.md) | SCL | U | – | – | Source | – |
@@ -320,7 +320,7 @@ without changing the original five capture columns or counts.
 | 180 | [WorldSoundPacket](packets/game-180-WorldSoundPacket.md) | SC | R | R / R | R / – | Test | – |
 | 181 | [AddAmbient](packets/game-181-AddAmbient.md) | C | R | – | – | Source | – |
 | 182 | [ZombieSound](packets/game-182-ZombieSound.md) | C | R | – | – | Source | – |
-| 183 | [PlayWorldSound](packets/game-183-PlayWorldSound.md) | SC | R | R / R | – | Test | – |
+| 183 | [PlayWorldSound](packets/game-183-PlayWorldSound.md) | SC | R | R / R | – | Test | Used |
 | 184 | [StopSound](packets/game-184-StopSound.md) | SC | R | R / R | R / R | Test | Used |
 | 185 | [PlaySoundEveryPlayer](packets/game-185-PlaySoundEveryPlayer.md) | C | R | – | – | Source | – |
 | 186 | [Statistics](packets/game-186-Statistics.md) | SC | US-0 | US-0 / RS-0 | – | Source | – |

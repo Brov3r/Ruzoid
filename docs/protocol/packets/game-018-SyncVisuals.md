@@ -79,6 +79,22 @@ zero layer count and zero weapon marker. No client condition data
 is applied. **UNVERIFIED** — empty-list delivery and generated layer
 order after transfers on stock clients.
 
+## Client reconciliation
+
+The server checks primary-slot reports against the pristine layer projection.
+The comparison follows the per-layer clothing marker, so a bag consumes 218
+bytes and a garment consumes 230. A zero count still requires the weapon
+marker. The fixed-size clothing codec retains its original scope. The report
+reader validates the optional weapon fields even though a supported starter
+inventory has no weapon. No reported condition, blood, dirt or item identity
+is written to the inventory. Divergence can trigger the private ordered
+[layer correction](game-017-SyncClothing.md#client-reconciliation).
+
+**UNVERIFIED** — client-originated empty and mixed bag reports and the
+client's response to a corrective pair outside a timed action. The checks
+use the shared parser and writer in `SyncVisualsPacket`, the N garment
+fixtures and the T2374 server layout.
+
 [Synthetic generation checks](../../../crates/protocol/tests/hand_state.rs)
 
 **UNVERIFIED** — extra patch records and other non-clothing layer types.

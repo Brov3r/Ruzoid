@@ -3,13 +3,15 @@
 //! The tick keeps channel membership and consent. The transport publishes
 //! only a latency sample and never holds a reference to a world object.
 
+mod commands;
+
 use super::{Body, Hub, Presence, Track, WINDOW};
 use crate::events::{Action, Edit, Event, Notice as Outcome};
 use net::{Mode, Session, SessionError};
 use protocol::{
     connected::OnlineId,
     cooperative::Medical,
-    environment::{ChunkObjectStateRequest, SyncPuddles},
+    environment::{ChunkObjectStateRequest, PlayWorldSound, SyncPuddles},
     login::Error,
     raknet::Channel,
     services::{Clock, Player, Query, Sound, roster},
@@ -45,7 +47,7 @@ struct Notice {
 
 /// One short window per independent class of client work.
 #[derive(Default)]
-struct Rate {
+pub(in crate::udp) struct Rate {
     /// Time at which a fresh allowance starts.
     until: Option<Instant>,
     /// Messages already accepted in the current second.
@@ -55,7 +57,7 @@ struct Rate {
 /// Limits expensive fan-out before allocating a response.
 impl Rate {
     /// Consumes one of `limit` permits or returns false while exhausted.
-    fn admit(&mut self, limit: u8) -> bool {
+    pub(in crate::udp) fn admit(&mut self, limit: u8) -> bool {
         let now = Instant::now();
         if self.until.is_none_or(|end| now >= end) {
             self.until = Some(now + Duration::from_secs(1));
@@ -87,12 +89,18 @@ pub(super) struct Mailbox {
     messages: Rate,
     /// Per-second allowance for visual and audio events.
     effects: Rate,
+    /// Tighter per-second limit for standalone cues without a known world object.
+    tile_sounds: Rate,
     /// Separate limit on chunk lookups to protect the shared simulation.
     chunks: Rate,
     /// Separate limit on staging inventory snapshots. Cancellation is always allowed.
     items: Rate,
     /// Limit private corrections independently of timed actions.
     hands: Rate,
+    /// Bounds model resets on other clients independently of hand reports.
+    appearance: Rate,
+    /// Bounds paired clothing corrections from either client layer report.
+    layers: Rate,
     /// Independent budget for negative transfer replies on invalid requests.
     refusals: Rate,
 }
@@ -124,9 +132,12 @@ impl Mailbox {
                 lists: Rate::default(),
                 messages: Rate::default(),
                 effects: Rate::default(),
+                tile_sounds: Rate::default(),
                 chunks: Rate::default(),
                 items: Rate::default(),
                 hands: Rate::default(),
+                appearance: Rate::default(),
+                layers: Rate::default(),
                 refusals: Rate::default(),
             },
             Delivery {
@@ -141,7 +152,7 @@ impl Mailbox {
     fn send(&self, body: Body, mode: Mode, subject: Option<(OnlineId, SessionId)>) {
         let queue = if matches!(
             &*body,
-            [0x86, 0, 87 | 177 | 184 | 210, ..] | [0x86, 1, 41, ..]
+            [0x86, 0, 16 | 87 | 177 | 183 | 184 | 210, ..] | [0x86, 1, 41, ..]
         ) {
             &self.effects_tx
         } else {
@@ -172,6 +183,31 @@ impl Mailbox {
                 subject: None,
             })
             .is_ok()
+    }
+
+    /// Queues a private layer correction for `inventory` on player `id`.
+    ///
+    /// Reserve both slots before encoding either message. The owner sees
+    /// clothing before its condition data even during queue pressure.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unavailable capacity or invalid projections without sending a prefix.
+    pub(super) fn restore_layers(
+        &self,
+        inventory: &protocol::character::Inventory,
+        id: OnlineId,
+    ) -> Result<(), Error> {
+        let permits = self.tx.try_reserve_many(2).map_err(|_| Error::Length)?;
+        let bodies = [inventory.sync_clothing(id)?, inventory.sync_visuals(id)?];
+        for (permit, body) in permits.zip(bodies) {
+            permit.send(Notice {
+                body: body.into(),
+                mode: Mode::Ordered(Channel(0)),
+                subject: None,
+            });
+        }
+        Ok(())
     }
 
     /// Resolves `id` against public or private membership only.
@@ -316,6 +352,7 @@ impl Hub {
         let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
         let id = actor.id;
         match body {
+            [0x86, 0, 113, ..] if actor.mailbox.messages.admit(4) => self.command(from, body)?,
             [0x86, 0, 187 | 208, ..] => {
                 if Query::decode(body)? == Query::Players && actor.mailbox.lists.admit(1) {
                     self.list(from)?;
@@ -325,6 +362,12 @@ impl Hub {
             [0x86, 0, 216, ..] if actor.mailbox.chunks.admit(16) => {
                 let request = ChunkObjectStateRequest::decode(body)?;
                 self.floor_for(from, &request.chunks);
+            }
+            [0x86, 0, 16, ..] if actor.mailbox.appearance.admit(2) => {
+                self.human_report(from, body)?
+            }
+            [0x86, 0, 17 | 18, ..] if actor.mailbox.layers.admit(4) => {
+                self.layer_report(from, body)?
             }
             [0x86, 0, 19, ..] if actor.mailbox.hands.admit(4) => self.hand_report(from, body)?,
             [0x86, 0, 120, _, 0] => self.item_action(from, body)?,
@@ -361,6 +404,12 @@ impl Hub {
                     return Err(Error::Index);
                 }
                 self.sound(from, id, cue.encode(id)?)?;
+            }
+            [0x86, 0, 183, ..]
+                if actor.mailbox.tile_sounds.admit(2) && actor.mailbox.effects.admit(40) =>
+            {
+                let position = actor.position;
+                self.tile_sound(from, id, position, body)?;
             }
             [0x86, 0, 177 | 184, ..] if actor.mailbox.effects.admit(40) => {
                 let sound = Sound::decode(body)?;
@@ -445,6 +494,52 @@ impl Hub {
             },
             || {
                 self.nearby(from, id, body, Mode::Reliable);
+                Ok(())
+            },
+        )
+    }
+
+    /// Offers a standalone sound from `body` to current observers of `from`.
+    ///
+    /// The sender's approved tile `position` bounds the cue's origin. Delivery
+    /// requires the same visible generation of `id`. A veto suppresses playback.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or indexed cues, unapproved names and remote origins.
+    fn tile_sound(
+        &self,
+        from: SessionId,
+        id: OnlineId,
+        position: [f32; 3],
+        body: &[u8],
+    ) -> Result<(), Error> {
+        let cue = PlayWorldSound::decode(body)?;
+        let [x, y, z] = cue.position.map(f64::from);
+        let [px, py, pz] = position.map(|v| f64::from(v.floor()));
+        if cue.name != "SmashWindow" || (px - x).abs() > 1.0 || (py - y).abs() > 1.0 || pz != z {
+            return Err(Error::Field);
+        }
+        self.events.run(
+            Event {
+                session: from,
+                action: Action::Sound,
+            },
+            || {
+                // Standalone messages use identical framing in both directions.
+                // Only allocate the validated body if a listener is in range.
+                let mut shared = None;
+                for observer in self.index.observers(from) {
+                    if let Some(member) = self.members.get(&observer)
+                        && (f64::from(member.position[0]) - x).abs() <= 70.0
+                        && (f64::from(member.position[1]) - y).abs() <= 70.0
+                    {
+                        let sound = shared.get_or_insert_with(|| Body::from(body));
+                        member
+                            .mailbox
+                            .send(sound.clone(), Mode::Reliable, Some((id, from)));
+                    }
+                }
                 Ok(())
             },
         )

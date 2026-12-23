@@ -523,6 +523,69 @@ fn cancellation_is_scoped_to_timed_actions() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Forged layer changes receive private corrections without changing durable items.
+///
+/// # Errors
+///
+/// Propagates setup, validation, transport and save decoding errors.
+///
+/// # Panics
+///
+/// Fails on an unauthorized mutation, observer broadcast, policy call or excess reply.
+#[test]
+fn private_layer_corrections() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    let mut peer = second(&mut scene, SessionId(13))?;
+    let before = scene.saved()?.to_character()?;
+    let mut wire = transport()?;
+    Arc::get_mut(&mut scene.hub.events)
+        .unwrap()
+        .before(0, |_, _| panic!("report invoked policy"));
+    let mut clothing = scene.live().sync_clothing(OnlineId(0))?;
+    let mut surfaces = scene.live().sync_visuals(OnlineId(0))?;
+    scene.hub.dispatch(OWNER, &clothing)?;
+    scene.hub.dispatch(OWNER, &surfaces)?;
+    assert!(drain(&mut scene.viewer, &mut wire)?.is_empty());
+    clothing[6..10].copy_from_slice(&i32::MAX.to_be_bytes());
+    surfaces[6 + 226..6 + 230].copy_from_slice(&i32::MAX.to_be_bytes());
+    for report in [&clothing, &surfaces] {
+        scene.hub.dispatch(OWNER, report)?;
+        assert_eq!(
+            drain(&mut scene.viewer, &mut wire)?,
+            [
+                (0, scene.live().sync_clothing(OnlineId(4))?),
+                (0, scene.live().sync_visuals(OnlineId(4))?),
+            ]
+        );
+    }
+    assert!(scene.hub.dispatch(OWNER, &clothing).is_err());
+    assert!(drain(&mut peer, &mut transport()?)?.is_empty());
+    assert!(scene.hub.items.pending.is_empty());
+    assert_eq!(scene.live().to_character()?, before);
+    assert_eq!(scene.saved()?.to_character()?, before);
+    Ok(())
+}
+
+/// A pending action takes precedence over a stale client projection.
+///
+/// # Errors
+///
+/// Propagates setup, transfer and delivery errors.
+///
+/// # Panics
+///
+/// Fails on a second reply or a premature change to the authoritative inventory.
+#[test]
+fn suppress_pending_correction() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.hub.dispatch(OWNER, &[0x86, 0, 17, 0, 0, 0])?;
+    assert_eq!(drain(&mut scene.viewer, &mut transport()?)?.len(), 1);
+    assert!(scene.live().worn(scene.item));
+    assert!(scene.saved()?.worn(scene.item));
+    Ok(())
+}
+
 /// Replaying a vetoed transfer must not buy another policy decision.
 ///
 /// # Errors

@@ -25,6 +25,29 @@ a borrowed string. It performs no execution, authorization or logging.
 The fixture retains framing and the slash only. Punctuation replaces all
 command text.
 
-**UNVERIFIED** — full command grammar, privileges and errors.
+## Private information requests
+
+The six N requests precede the six server notices listed under
+[ChatMessageToPlayer](game-273-ChatMessageToPlayer.md). The reference
+`GameServer.receiveReceiveCommand` routes ordinary replies through the
+connection-specific overload of `ChatServer.sendMessageToServerChat`.
+The original command strings are intentionally absent from the fixtures.
+
+Ruzoid accepts exactly `/help` and `/version` from confirmed members.
+These are local, read-only commands. The first names the available commands
+and the second identifies the server package and target game version.
+`HelpCommand` requires `LoginOnServer`, the capability of the ordinary
+[user role](game-304-PlayerRole.md). `PlayersCommand` requires
+`SeePlayersConnected`, which this role lacks. All other well-formed
+requests, including `/players` and commands with arguments, receive the
+same private refusal without reflecting the input or exposing a roster.
+
+Commands share the chat rate limit. Only a permitted command reaches the
+[event manager](../../EVENTS.md), with no text or editable parameters.
+Cancellation suppresses the reply. A full or closed recipient queue fails
+the operation without waiting. Malformed or throttled input gets no reply.
+
+**UNVERIFIED** — stock client display of these local responses, full
+reference grammar, additional privileges and error wording.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/objects.rs)

@@ -34,3 +34,28 @@ observers would require validating the destination object first.
 
 **UNVERIFIED** — Other indices on the wire, asset permissions and actual
 per-cue propagation distances.
+
+## Standalone window sound on Ruzoid
+
+For a local window break, `IsoWindow.smashWindow` calls
+`SoundManager.PlayWorldSound` with `SmashWindow`. The client plays the
+cue locally and `GameClient.PlayWorldSound` sends ID 183 with index −1.
+The [sanitized samples](../../../crates/protocol/tests/fixtures/README.md)
+use a replacement key. The allowlist comes from these call sites.
+`VehicleWindow.damage` returns after sending a client command in multiplayer,
+so a client cannot request `VehicleWindowSmash` through this path.
+
+The tick accepts only `SmashWindow` on the sender's tile or an adjacent
+tile on the same floor. Each session has two attempts per one-second
+window within the shared effect budget. A validated request passes through
+the [sound policy](../../EVENTS.md#current-decisions) once. A veto or invalid
+request produces no output. The original sender gets no echo.
+
+Ruzoid shares one reliable unordered cue among current observers within
+70 tiles of the sound on each horizontal axis, following the position
+check in `UdpConnection.RelevantTo`. Delivery requires the same visible
+sender generation. This conservative policy omits clip-specific extensions
+and loading-area overrides. It authorizes playback only. It cannot verify
+the presence of a window and changes neither glass nor AI noise.
+
+**UNVERIFIED** — Playback on a second stock client connected to Ruzoid.

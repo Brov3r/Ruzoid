@@ -33,10 +33,12 @@ keeps the login policy distinct from the announcement of a visible player.
 | --- | --- | --- | --- |
 | Admission, 1 | UDP owner after credential verification and account processing, before sending world data | None | Send the existing generic refusal 102. An automatically registered account can already exist. |
 | Chat, 272 | Tick after membership and sender checks | Text | Suppress 273. The author may already see a local echo. |
+| Command, 113 | Tick after primary admission and recognition of a supported read-only command | None | Suppress the private server message (273). Unknown commands receive a generic private refusal before dispatch. |
 | Whisper, 274 | Tick after partner and capacity checks | None | Create no membership and send neither 270 nor 275. |
 | Medical, 35 or 36 | Tick after distance, generation and invitation checks | None | Neither create nor consume consent. |
 | Animation, 87 | Tick after owner and visual-state validation | None | Suppress the visual relay. |
-| Sound, 177 or 184 | Tick after owner and cue validation | None | Suppress the sound relay. |
+| Appearance, 16 | Tick after matching the primary player's saved human visual | None | Suppress the refresh for observers. No save or equipment change occurs. |
+| Sound, 177, 183 or 184 | Tick after owner and cue validation, including a nearby same-floor tile for 183 | None | Suppress the sound relay. |
 | Equip, 122 | Tick after resolving a root item and staging the requested hand(s), including any worn layer removal | Duration | Preserve both hands and clothing. |
 | Release, 122 | Tick after resolving a held item, including a short release before placement | Duration | Retain every reference to that item. |
 | Move, 120 | Tick after checking the exact carried parent, subtree, capacity and any ground claim | Duration | Preserve source, destination and subtree together. |
@@ -44,6 +46,11 @@ keeps the login policy distinct from the announcement of a visible player.
 | Wear, 122 | Tick after validating the owned garment, free slot and save bounds | Duration | Preserve worn references and appearance. |
 | Drop, 120 | Tick before accepting an owned inventory item for a nearby tile | Duration | Leave inventory and floor untouched. |
 | Pickup, 120 | Tick after checking the known instance, range, capacity and competing claims on the square | Duration | Preserve the floor item and inventory. |
+
+Primary-slot reports of worn layers (17, 18) and hands (19) cannot change
+equipment. Private corrections replay the committed state without an
+additional policy decision or a second action outcome. Pending item
+actions suppress these corrections until the authoritative result.
 
 The author, session, action reference, item, partner and destination are
 immutable. No handler receives credentials, raw packets, a socket, a database

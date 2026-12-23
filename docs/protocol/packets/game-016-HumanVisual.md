@@ -41,6 +41,17 @@ requests a model reset for the next frame. N10124–10127 also contain
 The reliable unordered human appearance is independent of those ordered
 lists. It identifies neither an inventory instance nor a timed operation.
 
-**UNVERIFIED** — nested body visuals on this message and modded appearances.
+## Server authority
+
+After world entry Ruzoid accepts a refresh only for primary slot zero.
+The entire visual must match the saved version-253 HumanVisual, excluding
+the preceding descriptor and following clothing list. A matching request
+can trigger a reliable refresh with the authenticated OnlineID for current
+observers. The sender receives no echo. A different visual, malformed body
+or expired session produces no broadcast or save. This restricts the
+reference server's relay to appearances already authorized by the server.
+
+**UNVERIFIED** — live refresh on Ruzoid, nested body visuals on this message
+and modded appearances.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)

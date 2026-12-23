@@ -99,8 +99,8 @@ complete game envelopes into ordered typed fields, including count and
 discriminator values. Encoding validates the same layout and field types.
 The sender is explicit. Truncation, unknown branches, invalid flags, invalid
 UTF and extra bytes fail closed. Local limits are 1 MiB per envelope and
-65,536 fields. No new layout is enabled in the live game dispatcher and
-no policy callback runs for offline parsing. The packet pages specify
+65,536 fields. The live game dispatcher does not invoke this reference
+decoder. Offline parsing runs no policy callbacks. The packet pages specify
 unsupported conditional branches. Gameplay, authorization and delivery
 still need separate evidence and implementation.
 

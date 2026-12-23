@@ -24,6 +24,8 @@ use crate::{connected::OnlineId, create::Reader, login};
 
 mod decode;
 mod encode;
+/// Checks a complete primary-slot layer report against the worn projection.
+pub(crate) use decode::matches_pristine;
 /// Shared item framing for server additions to carried bags.
 pub(crate) use encode::sized_item;
 /// Source-derived server projections for empty slots and pristine layers.

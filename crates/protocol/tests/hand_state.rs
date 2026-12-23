@@ -222,6 +222,17 @@ fn private_bag() -> Result<(), Box<dyn std::error::Error>> {
     let visuals = inv.sync_visuals(player)?;
     assert_eq!(visuals.len(), 7 + 4 * 230 + 218);
     assert_eq!(&visuals[6 + 4 * 230..], &[0; 219]);
+    let report = inv.sync_visuals(OnlineId(0))?;
+    assert!(inv.matches_worn_report(&report)?);
+    assert!(inv.matches_worn_report(&inv.sync_clothing(OnlineId(0))?)?);
+    let mut invalid = report.clone();
+    invalid[6 + 4 * 230 + 217] = 1;
+    assert!(inv.matches_worn_report(&invalid).is_err());
+    assert!(
+        inv.matches_worn_report(&report[..report.len() - 1])
+            .is_err()
+    );
+    assert!(inv.matches_worn_report(&visuals).is_err());
     inv.equip(bag, Hand::Both)?;
     let owner = inv.sync_hands(player)?;
     let public = inv.sync_public_hands(player)?;
@@ -295,8 +306,48 @@ fn layer_order() -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(inv.sync_clothing(actor)?, [0x86, 0, 17, 0, 4, 0]);
     assert_eq!(inv.sync_visuals(actor)?, [0x86, 0, 18, 0, 4, 0, 0]);
+    assert!(inv.matches_worn_report(&[0x86, 0, 17, 0, 0, 0])?);
+    assert!(inv.matches_worn_report(&[0x86, 0, 18, 0, 0, 0, 0])?);
+    assert!(inv.matches_worn_report(&[0x86, 0, 17, 0, 0, 0, 0]).is_err());
     assert!(inv.sync_clothing(OnlineId(-1)).is_err());
     assert!(inv.sync_visuals(OnlineId(1024)).is_err());
+    Ok(())
+}
+
+/// Checks captured reports and malformed data after an already divergent layer.
+///
+/// # Errors
+///
+/// Propagates an invalid starter save or rejection of a valid fixture.
+///
+/// # Panics
+///
+/// Fails if a different inventory, weapon, dirty layer or malformed suffix matches.
+#[test]
+fn validate_layer_reports() -> Result<(), Error> {
+    let (inv, _) = starter()?;
+    for body in [
+        include_bytes!("fixtures/equipment/clothing.bin").as_slice(),
+        include_bytes!("fixtures/equipment/layers-weapon.bin").as_slice(),
+    ] {
+        assert!(!inv.matches_worn_report(body)?);
+        for end in 0..body.len() {
+            assert!(inv.matches_worn_report(&body[..end]).is_err());
+        }
+        assert!(inv.matches_worn_report(&[body, &[0]].concat()).is_err());
+    }
+    let mut report = inv.sync_visuals(OnlineId(0))?;
+    assert!(inv.matches_worn_report(&report)?);
+    report[6] = 1;
+    assert!(!inv.matches_worn_report(&report)?);
+    report[6 + 230 + 4..6 + 230 + 8].copy_from_slice(&f32::NAN.to_be_bytes());
+    assert!(inv.matches_worn_report(&report).is_err());
+    assert!(
+        inv.matches_worn_report(&[0x86, 0, 18, 0, 0, 33, 0])
+            .is_err()
+    );
+    assert!(inv.matches_worn_report(&[0x86, 0, 18, 0, 0, 0, 2]).is_err());
+    assert!(inv.matches_worn_report(&[0; 16_385]).is_err());
     Ok(())
 }
 

@@ -43,6 +43,8 @@ pub(crate) enum Action {
         /// Server-issued channel identity.
         ChatId,
     ),
+    /// An authenticated player requested a private informational command reply.
+    Command,
     /// An authenticated session requested a new conversation.
     Whisper(
         /// Intended partner, resolved before checking the policy.
@@ -50,7 +52,9 @@ pub(crate) enum Action {
     ),
     /// An observer-visible state transition.
     Animation,
-    /// A known player-attached cue.
+    /// A refresh of a previously authorized human visual for current observers.
+    Appearance,
+    /// A known player-attached cue or a nearby standalone tile sound.
     Sound,
     /// A medical request or response with a resolved nearby peer.
     Medical {

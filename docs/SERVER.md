@@ -12,10 +12,29 @@ to two live sessions, with up to 16 partners per player. A departure
 revokes both memberships. **UNVERIFIED** — whether a remaining client's
 old tab is reusable after the other party reconnects.
 
+After entry, [command requests](protocol/packets/game-113-ReceiveCommand.md)
+share the four-per-second social budget. `/help` and `/version` return
+private server messages. Other commands, arguments and administrative
+requests receive a fixed private refusal. The server never logs or echoes
+the submitted text. These two commands cannot change world state.
+
+The [standalone sound](protocol/packets/game-183-PlayWorldSound.md) relay
+accepts only `SmashWindow` at most one tile away per horizontal axis on
+the same floor. It allows two attempts per second within the shared effect
+budget. Only current observers within 70 tiles per axis can receive it.
+This cosmetic cue cannot break a window or create AI noise. The server
+currently has no window index to prove a window exists at that tile.
+
 An examination requires two visible players within two tiles on each
 horizontal axis, with vertical separation below one level. A single
 invitation can remain pending for 30 seconds. An acceptance consumes
 it once. There is no remote treatment or health disclosure yet.
+
+Before copying to the action queue, the UDP owner allows 32 combined reports
+per second per connection for IDs 16–19, 113 and 183. Excess traffic produces
+at most one warning per connection every 30 seconds. Only ID 18 may exceed
+the normal 2,400-byte action limit, up to 7,375 bytes for 32 garments and
+a weapon. The tick enforces the narrower per-action limits independently.
 
 Each second, one player may request one roster, issue four social requests
 and submit up to 40 presentation and radio events. A separate bounded
@@ -240,6 +259,15 @@ tile per horizontal axis on the same floor at acceptance and submission.
 The tick reserves the instance and square to prevent competing moves.
 Timed and transfer counters advance independently. A committed or policy-vetoed
 reference cannot immediately run again. A new connection has a fresh generation.
+
+The tick accepts up to two [human visual](protocol/packets/game-016-HumanVisual.md)
+reports per second. Only an exact match to the saved visual can refresh
+observers. Four combined reports of [clothing](protocol/packets/game-017-SyncClothing.md)
+and [surface details](protocol/packets/game-018-SyncVisuals.md) per second
+can request reconciliation. A well-formed mismatch outside a pending action
+gets a private ordered correction if both queue slots are available. No
+report can equip a new item, change an ID or set condition or blood levels.
+Client behavior after these corrections remains **UNVERIFIED**.
 
 The SQLite worker serializes and compares the previous character snapshot
 before replacement. It preserves the latest position at offsets 10 through

@@ -33,6 +33,15 @@ connections. N4929 and N5509 each result in one delivery to the other client.
 N4769 shows no recipient delivery. Server-authored notices may target a
 specific connection.
 
+For [command replies](game-113-ReceiveCommand.md), Ruzoid uses reliable
+unordered delivery to the requesting session alone. The server channel
+is ID 5 in the [initial membership](game-270-PlayerJoinChat.md).
+`ServerChatMessage` supplies author `Server` and sets the server-author
+flag. The connection-specific `ChatServer.sendMessageToServerChat` creates
+a non-alert message. The sanitized N43489 fixture verifies the framing
+and both flags, with replacement author and text. Neither a user-selected
+author nor raw command input enters this reply.
+
 Ruzoid delivered Say S1482→1484, General S1616→1618 and Shout
 S2803→2808 and S2817→2819 to a nearby client. All four deliveries
 match the respective requests after the three-byte envelope header.

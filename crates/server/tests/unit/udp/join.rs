@@ -1,7 +1,66 @@
-//! Inventory authorization at editor submission.
+//! Inventory authorization at editor submission and world entry.
 use super::*;
 use crate::{bootstrap, settings::Settings};
 use rusqlite::Connection;
+
+/// Checks per-generation input limits before the tick receives a report.
+///
+/// # Panics
+///
+/// Fails if excess reports take another queue slot, postpone the diagnostic
+/// deadline, block cancellation after draining or throttle a different session.
+#[test]
+fn report_ingress() {
+    let mut join = Join::default();
+    let mut report = vec![0; 7 + 32 * 230 + 8];
+    report[..3].copy_from_slice(&[0x86, 0, 18]);
+    join.queue_action(&report);
+    assert_eq!(join.actions.pop_front().unwrap(), report);
+    report.push(0);
+    join.queue_action(&report);
+    report[2] = 17;
+    join.queue_action(&report[..2401]);
+    assert!(join.actions.is_empty());
+    for _ in 3..32 {
+        join.queue_action(&[0x86, 0, 16]);
+        assert!(join.actions.pop_front().is_some());
+    }
+    join.queue_action(&[0x86, 0, 183]);
+    let warning = join.report_warning.unwrap();
+    join.queue_action(&[0x86, 0, 113]);
+    assert_eq!(join.report_warning, Some(warning));
+    assert!(join.actions.is_empty());
+    join.queue_action(&[0x86, 0, 121, 1, 0, 0, 0]);
+    assert_eq!(join.actions.len(), 1);
+    let mut other = Join::default();
+    other.queue_action(&[0x86, 0, 113]);
+    assert_eq!(other.actions.len(), 1);
+}
+
+/// Player actions cannot consume a queue slot before the world entry receipt.
+///
+/// # Errors
+///
+/// Propagates an unexpected disconnect while discarding early requests.
+///
+/// # Panics
+///
+/// Fails on an early action or an accidental change to the startup roster path.
+#[test]
+fn early_game_requests() -> anyhow::Result<()> {
+    let mut join = Join {
+        stage: Stage::Done,
+        ..Join::default()
+    };
+    for id in [16, 17, 18, 19, 113, 120, 122, 183] {
+        join.receive(&[0x86, 0, id, 0, 0, 0])?;
+    }
+    assert!(join.actions.is_empty());
+    assert!(join.inbox.is_empty());
+    join.receive(&[0x86, 0, 187])?;
+    assert_eq!(join.actions.len(), 1);
+    Ok(())
+}
 
 /// Keeps the registered schoolbag out of both ordinary and forged outfits.
 ///

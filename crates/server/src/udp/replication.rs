@@ -12,6 +12,8 @@ use protocol::{
     movement::{Motion, player_timeout},
     raknet::Channel,
 };
+/// Shared fixed-window limiter for transport admission and tick-side validation.
+pub(super) use services::Rate;
 use services::{Delivery, Mailbox};
 use std::{
     collections::{HashMap, VecDeque},
@@ -41,7 +43,7 @@ type Body = Arc<[u8]>;
 pub(super) struct Presence {
     /// Ownership and server-issued inventory, available after publication.
     pub(super) inventory: Option<(world::simulation::PlayerId, protocol::character::Inventory)>,
-    /// Last completed timed and transfer references, in independent namespaces.
+    /// Last committed or policy-vetoed timed and transfer references, independently.
     completed: [Option<protocol::equipment::ActionId>; 2],
     /// Durable floor instances already announced to this generation.
     known_items: std::collections::HashSet<protocol::equipment::ItemId>,
