@@ -58,3 +58,14 @@ For a transfer between two carried bags the private removal identifies only
 the source bag and the direct child. It precedes the destination addition,
 as derived from [Transaction.updateItem](game-120-ItemTransaction.md#direct-deposits-and-rejection).
 This combination is **UNVERIFIED** in captures.
+
+## Bags on the ground
+
+For a [direct retrieval](game-120-ItemTransaction.md#bags-on-the-ground),
+`Transaction.updateItem` sends a removal to relevant connections.
+`RemoveInventoryItemFromContainerPacket.setData` and `write` use the
+kind-2 endpoint (square and bag item ID), i16 count 1 and the i32 child
+ID. The complete envelope is 23 bytes. `processClient` removes the child
+from the resolved container and marks it explored. The reverse route
+uses the usual private kind-7 removal. **UNVERIFIED** in captures for
+a bag on the ground.

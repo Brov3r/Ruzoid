@@ -108,6 +108,42 @@ apply the changes. Transaction status alone cannot perform the transfer.
 
 [Pickup fixture tests](../../../crates/protocol/tests/pickup.rs)
 
+## Bags on the ground
+
+The Build 42.23.0 source distinguishes a child of a dropped bag from
+the whole-bag pickup above. `InventoryItem.getOutermostContainer` stops
+at the floor. `ContainerID.set` and `findObject` therefore identify
+the bag by kind 2, its square (i32 X, i32 Y, i8 Z) and its i32 item ID.
+The ID of the internal container never replaces the bag's item ID.
+`TransactionManager.getItemId` returns the **child** ID for a transfer
+from inside the bag. The −1 sentinel still selects the entire world item.
+
+The supported request is one direct transfer between kind 7 (primary
+inventory) and kind 2. Both directions use the 33-byte request described
+above, with the child ID in the entry and no option bits. Ruzoid requires
+positive, distinct bag and child IDs as in its saved inventory. The two
+endpoints occur in source then destination order. `ItemTransactionPacket`
+accepts by writing both endpoints in the same order with the actor's
+OnlineID replacing each local reference. Accept is 41 bytes.
+
+After a successful move, `Transaction.updateItem` clears a kind-2 source
+for a non-floor destination, even when the bag stays on the ground.
+`TransactionManager.update` writes Done using this changed state.
+
+| Route | Ordered changes before Done | Done endpoints | Done bytes |
+| --- | --- | --- | ---: |
+| Store | Private 126, [ground 125](game-125-AddInventoryItemToContainer.md#bags-on-the-ground) | 7 → 2 | 41 |
+| Retrieve | [Ground 126](game-126-RemoveInventoryItemFromContainer.md#bags-on-the-ground), private 125 | 0 → 7 | 28 |
+
+Both server states retain the child ID, flag 4 and i64 duration in
+milliseconds. Only the actor receives the transaction states. Changing
+the contents leaves the world object in place, without 129 or 132.
+
+**UNVERIFIED** on the wire. The [layout tests](../../../crates/protocol/tests/ground_bag.rs)
+use source-derived cases and do not count as additional fixture coverage.
+The client's behavior for nested ground bags and multi-item requests
+remains outside this subset.
+
 ## Object containers
 
 N7767–7795 and N7850–7890 concern the same object and container indices.

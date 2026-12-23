@@ -29,9 +29,10 @@ use crate::{
 
 pub mod inspection;
 mod transfer;
-/// Single-item transfers involving carried bags or loose world objects.
+/// Single-item transfers involving carried bags, dropped bags or loose world objects.
 pub use transfer::{
-    BagDeposit, BagRoute, BagTransfer, DepositSource, Pickup, reject_transfer, transfer_rejection,
+    BagDeposit, BagRoute, BagTransfer, DepositSource, GroundBagTransfer, Pickup, reject_transfer,
+    transfer_rejection,
 };
 
 /// Numeric world sprite identifier used by [Response::Sprite].

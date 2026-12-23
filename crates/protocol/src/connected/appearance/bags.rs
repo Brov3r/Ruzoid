@@ -464,6 +464,86 @@ impl Inventory {
         self.edit_bag(bag, Change::Add(item))
     }
 
+    /// Borrows the direct children of an independent floor `bag` for its lifetime.
+    ///
+    /// The two trees already satisfy their own budgets. Applying the character
+    /// count limit to their union would reject legal transfers from a full pack.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a worn or non-container root and any shared identity, including
+    /// descendants unrelated to the requested move.
+    fn ground_contents<'a>(&self, bag: &'a Clothing) -> Result<&'a [Clothing], Error> {
+        let contents = bag.record.bag.as_ref().ok_or(Error::Field)?;
+        if bag.equipped
+            || self
+                .ids()
+                .any(|id| id == bag.id() || contents.descendants.contains(&id))
+        {
+            return Err(Error::Field);
+        }
+        Ok(&contents.children)
+    }
+
+    /// Moves an unequipped root `item` and its descendants into a floor `bag`.
+    ///
+    /// The caller checks access to the floor record in the same world and
+    /// commits both snapshots together. The bag keeps its own identity.
+    ///
+    /// # Errors
+    ///
+    /// Leaves both owners unchanged on a missing, worn or held source, a worn
+    /// or invalid destination, shared IDs or a bag exceeding its size, count,
+    /// depth or weight limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Clothing, Inventory}, equipment::ItemId, login::Error};
+    /// fn store_and_retrieve(owner: &mut Inventory, bag: &mut Clothing, item: ItemId)
+    ///     -> Result<(), Error>
+    /// {
+    ///     owner.deposit_on_ground(bag, item)?;
+    ///     assert!(owner.get(item).is_none());
+    ///     assert!(bag.ids().any(|id| id == item));
+    ///     owner.withdraw_from_ground(bag, item)?;
+    ///     assert!(owner.get(item).is_some());
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn deposit_on_ground(&mut self, bag: &mut Clothing, item: ItemId) -> Result<(), Error> {
+        let source = self.get(item).ok_or(Error::Index)?;
+        if source.equipped || self.held(item) {
+            return Err(Error::Field);
+        }
+        self.ground_contents(bag)?;
+        let next = bag.changed(bag.id(), Change::Add(source.clone()))?;
+        self.items.retain(|root| root.id() != item);
+        *bag = next;
+        Ok(())
+    }
+
+    /// Appends a direct child `item` of a floor `bag` to the inventory root.
+    ///
+    /// The transferred subtree remains intact and unequipped. Apply the same
+    /// authorization and persistence rules as in [`Self::deposit_on_ground`].
+    ///
+    /// # Errors
+    ///
+    /// Leaves both owners unchanged for a missing direct child, worn or invalid
+    /// container, shared IDs or a character exceeding the count or save limit.
+    pub fn withdraw_from_ground(&mut self, bag: &mut Clothing, item: ItemId) -> Result<(), Error> {
+        let child = self
+            .ground_contents(bag)?
+            .iter()
+            .find(|child| child.id() == item)
+            .ok_or(Error::Index)?;
+        let next = bag.changed(bag.id(), Change::Remove(item))?;
+        self.insert(child.clone())?;
+        *bag = next;
+        Ok(())
+    }
+
     /// Moves a direct child `item` of `from` into distinct bag `to`.
     ///
     /// Both bags must belong to this character. Staging permits moving

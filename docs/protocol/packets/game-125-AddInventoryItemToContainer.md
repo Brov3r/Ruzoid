@@ -112,6 +112,18 @@ arbitrary repetition counts and other container types remain **UNVERIFIED**.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)
 
+## Bags on the ground
+
+For a [direct deposit](game-120-ItemTransaction.md#bags-on-the-ground),
+`Transaction.updateItem` sends the addition to relevant connections.
+`AddInventoryItemToContainerPacket.setData` and `write` put the kind-2
+endpoint (square and bag item ID) before the compressed items. A single
+child uses i16 group count 1, i32 quantity 1 and a size-prefixed version-253
+record. `ContainerID.findObject` resolves the bag on that tile and
+`processClient` adds the child to its contents. This notification carries
+no private player inventory. The reverse route uses the usual private
+kind-7 addition. **UNVERIFIED** in captures for a bag on the ground.
+
 ## Owned schoolbags
 
 Ruzoid's canonical instance is a server-selected subset of the Build 42.23.0

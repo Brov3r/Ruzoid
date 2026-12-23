@@ -1,4 +1,4 @@
-//! Ordered single-item transfers involving loose objects and carried bags.
+//! Ordered single-item transfers involving loose objects, carried bags and dropped bags.
 
 use super::{Error, OnlineId, Reader, Square, Writer, take};
 use crate::equipment::{self, ActionId, Item, ItemId, Phase};
@@ -421,6 +421,163 @@ impl BagTransfer {
         self.endpoint(&mut w, player);
         w.0.extend(1_i16.to_be_bytes());
         w.int(self.item.0);
+        Ok(w.0)
+    }
+}
+
+/// A direct transfer between a player's root inventory and a bag on the ground.
+///
+/// The source-derived layout is unverified in captures. See [Self::decode].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundBagTransfer {
+    /// Nonzero transaction reference scoped to the current session.
+    pub action: ActionId,
+    /// Instance moved into or out of the bag.
+    pub item: ItemId,
+    /// Instance of the bag that stays on the square.
+    pub bag: ItemId,
+    /// Tile and floor containing the bag.
+    pub square: Square,
+    /// True for a deposit, false for retrieval into the root inventory.
+    pub deposit: bool,
+}
+
+/// Source-derived ID 120 requests and replies for a single child.
+impl GroundBagTransfer {
+    /// Reads a primary-slot request from the complete game envelope `body`.
+    ///
+    /// The caller verifies reach, ownership, direct parentage and capacity.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or extra bytes, unsupported routes or options, invalid
+    /// identities and out-of-bounds squares. The whole-item pickup sentinel
+    /// is handled separately by [Pickup].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, equipment::{Item, Phase}, objects::GroundBagTransfer};
+    /// let body = [134,0,120,1,1,0,0,0,0,0,1,0,0,0,5,7,0,0,2,0,0,0,10,0,0,0,12,0,0,0,0,6,0];
+    /// let deposit = GroundBagTransfer::decode(&body)?;
+    /// assert!(deposit.deposit);
+    /// let item = Item { id: deposit.item, registry: 17, fields: &[0] };
+    /// assert_eq!(deposit.update(item)?.len(), 35);
+    /// assert_eq!(deposit.reply(OnlineId(4), Phase::Done(720))?.len(), 41);
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        let (action, entry, r) = request(body)?;
+        let (deposit, mut r) = match r.0 {
+            [7, 0, 0, 2, rest @ ..] => (true, Reader(rest)),
+            [2, rest @ ..] => (false, Reader(rest)),
+            _ => return Err(Error::Field),
+        };
+        let square = Square::read(&mut r)?;
+        let bag = ItemId(r.int()?);
+        if !deposit && take::<3>(&mut r.0)? != [7, 0, 0] {
+            return Err(Error::Field);
+        }
+        if r.0 != [0] {
+            return Err(Error::Field);
+        }
+        let transfer = Self {
+            action,
+            item: ItemId(entry),
+            bag,
+            square,
+            deposit,
+        };
+        transfer.validate()?;
+        Ok(transfer)
+    }
+
+    /// Checks the shared action, instance and placement constraints.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an absent action, nonpositive or equal IDs and invalid coordinates.
+    fn validate(self) -> Result<(), Error> {
+        if self.action.0 == 0 || self.item.0 <= 0 || self.bag.0 <= 0 || self.item == self.bag {
+            return Err(Error::Field);
+        }
+        self.square.validate()
+    }
+
+    /// Appends the kind-2 endpoint to `w` using the containing item's ID.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid coordinates after writing the endpoint kind.
+    fn endpoint(self, w: &mut Writer) -> Result<(), Error> {
+        w.0.push(2);
+        self.square.write(w)?;
+        w.int(self.bag.0);
+        Ok(())
+    }
+
+    /// Encodes the private server `phase` for `player`. See [Self::decode].
+    ///
+    /// Retrieval clears the source on completion while retaining the child ID.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid instances, square, reference or player, a client request
+    /// phase and negative durations in milliseconds.
+    pub fn reply(self, player: OnlineId, phase: Phase) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        reply(self.action, player, self.item.0, phase, |w| {
+            if self.deposit {
+                inventory(w, player);
+                self.endpoint(w)?;
+            } else {
+                if matches!(phase, Phase::Done(_)) {
+                    w.0.push(0);
+                } else {
+                    self.endpoint(w)?;
+                }
+                inventory(w, player);
+            }
+            Ok(())
+        })
+    }
+
+    /// Encodes the public ground-bag change for the authoritative child `item`.
+    ///
+    /// A deposit sends one sized record in ID 125. A withdrawal sends only
+    /// the item ID in ID 126. Deliver the change to viewers of the bag after
+    /// commit, separately from the player's private inventory. See [Self::decode].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid transfer fields, a mismatched child ID or, for a
+    /// deposit, a negative dictionary key or record outside 8 to 4096 bytes.
+    pub fn update(self, item: Item<'_>) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        if item.id != self.item {
+            return Err(Error::Field);
+        }
+        let size = if self.deposit {
+            if item.registry < 0 || item.fields.is_empty() {
+                return Err(Error::Field);
+            }
+            if item.fields.len() > 4089 {
+                return Err(Error::Length);
+            }
+            34 + item.fields.len()
+        } else {
+            23
+        };
+        let mut w = Writer(Vec::with_capacity(size));
+        w.0.extend([0x86, 0, if self.deposit { 125 } else { 126 }]);
+        self.endpoint(&mut w)?;
+        w.0.extend(1_i16.to_be_bytes());
+        if self.deposit {
+            w.int(1);
+            equipment::sized_item(&mut w.0, item).map_err(|_| Error::Length)?;
+        } else {
+            w.int(item.id.0);
+        }
         Ok(w.0)
     }
 }
