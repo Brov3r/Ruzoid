@@ -152,3 +152,13 @@ The subsequent fix stages release and transfer together. The fix, hand
 selection, nested bags and recovery of a filled bag on a stock client
 remain **UNVERIFIED** in game. These observations use the UI, transaction
 logs and isolated saves. They add no fixture coverage.
+
+## Storage yard checks on Ruzoid
+
+Sessions V and W used an unmodified 42.23.0 client with Steam disabled.
+W confirmed visible loot on entry and transfers through player inventory.
+Direct storage transfers, drops to the floor and picking up a south-facing
+small chest failed in W. Replay tests cover those requests after the fixes.
+The client also rejected conflicting skirt and shorts layers. Acceptance of
+the corrected visuals, direct transfers, [furniture moves](../CARTONS.md)
+and two-player persistence remains **UNVERIFIED**.

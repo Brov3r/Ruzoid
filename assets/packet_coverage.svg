@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 836 164" width="836" height="164" role="img" aria-labelledby="title description">
     <title id="title">Vanilla packet coverage for Project Zomboid Build 42.23.0</title>
-    <desc id="description">103 of 306 fixture-tested (33.7%), 203 source-only, 0 remaining. 57 tested and used, 46 tested but unused.</desc>
+    <desc id="description">106 of 306 fixture-tested (34.6%), 200 source-only, 0 remaining. 61 tested and used, 45 tested but unused.</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
         <rect id="outlined" x="3" y="3" width="10" height="10" rx="1"/>
@@ -15,7 +15,7 @@
     </style>
     <path d="M1 -28V94" stroke="#9299a3" stroke-opacity=".4"/>
     <text x="22" y="-12">Game packets</text>
-    <text x="834" y="-12" text-anchor="end" class="count">103/306 tested on captured bytes (33.7%)</text>
+    <text x="834" y="-12" text-anchor="end" class="count">106/306 tested on captured bytes (34.6%)</text>
     <g fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2">
         <use href="#outlined" x="20" y="0"><title>Checksum</title></use>
         <use href="#outlined" x="180" y="0"><title>GoogleAuthKey</title></use>
@@ -109,7 +109,6 @@
         <use href="#outlined" x="676" y="32"><title>SyncItemActivated</title></use>
         <use href="#outlined" x="692" y="32"><title>GlobalObjects</title></use>
         <use href="#outlined" x="708" y="32"><title>ReceiveModData</title></use>
-        <use href="#outlined" x="724" y="32"><title>ReceiveContainerModData</title></use>
         <use href="#outlined" x="740" y="32"><title>GlobalModData</title></use>
         <use href="#outlined" x="756" y="32"><title>GlobalModDataRequest</title></use>
         <use href="#outlined" x="788" y="32"><title>SyncItemModData</title></use>
@@ -144,9 +143,7 @@
         <use href="#outlined" x="612" y="48"><title>StopRain</title></use>
         <use href="#outlined" x="660" y="48"><title>IsoRegionServerPacket</title></use>
         <use href="#outlined" x="708" y="48"><title>SyncThumpable</title></use>
-        <use href="#outlined" x="724" y="48"><title>SyncIsoObject</title></use>
         <use href="#outlined" x="740" y="48"><title>ClientCommand</title></use>
-        <use href="#outlined" x="756" y="48"><title>ObjectModData</title></use>
         <use href="#outlined" x="772" y="48"><title>ObjectChange</title></use>
         <use href="#outlined" x="804" y="48"><title>ZombieDescriptors</title></use>
         <use href="#outlined" x="820" y="48"><title>StartFire</title></use>
@@ -250,8 +247,9 @@
         <use href="#outlined" x="292" y="48"><title>PlayerInjuries</title></use>
         <use href="#outlined" x="308" y="48"><title>PlayerEffects</title></use>
         <use href="#outlined" x="324" y="48"><title>PlayerXp</title></use>
-        <use href="#outlined" x="452" y="48"><title>WorldSoundPacket</title></use>
         <use href="#outlined" x="692" y="48"><title>SyncNonPvpZone</title></use>
+        <use href="#outlined" x="724" y="48"><title>SyncIsoObject</title></use>
+        <use href="#outlined" x="756" y="48"><title>ObjectModData</title></use>
         <use href="#outlined" x="788" y="48"><title>BloodSplatter</title></use>
         <use href="#outlined" x="36" y="64"><title>UpdateItemSprite</title></use>
         <use href="#outlined" x="132" y="64"><title>UpdateOverlaySprite</title></use>
@@ -260,8 +258,6 @@
         <use href="#outlined" x="676" y="64"><title>FactionInvite</title></use>
         <use href="#outlined" x="692" y="64"><title>FactionAccept</title></use>
         <use href="#outlined" x="740" y="64"><title>FactionChangeTag</title></use>
-        <use href="#outlined" x="788" y="64"><title>FactionCreate</title></use>
-        <use href="#outlined" x="804" y="64"><title>FactionSync</title></use>
         <use href="#outlined" x="116" y="80"><title>RequestTrading</title></use>
         <use href="#outlined" x="196" y="80"><title>TradingUIUpdateState</title></use>
         <use href="#outlined" x="532" y="80"><title>SafezoneClaim</title></use>
@@ -303,7 +299,9 @@
         <use href="#cell" x="452" y="32"><title>AddItemToMap</title></use>
         <use href="#cell" x="500" y="32"><title>RemoveItemFromSquare</title></use>
         <use href="#cell" x="532" y="32"><title>RequestItemsForContainer</title></use>
+        <use href="#cell" x="724" y="32"><title>ReceiveContainerModData</title></use>
         <use href="#cell" x="404" y="48"><title>PlaySound</title></use>
+        <use href="#cell" x="452" y="48"><title>WorldSoundPacket</title></use>
         <use href="#cell" x="500" y="48"><title>PlayWorldSound</title></use>
         <use href="#cell" x="516" y="48"><title>StopSound</title></use>
         <use href="#cell" x="564" y="48"><title>ScoreboardUpdate</title></use>
@@ -315,6 +313,8 @@
         <use href="#cell" x="116" y="64"><title>SyncEquippedRadioFreq</title></use>
         <use href="#cell" x="212" y="64"><title>ChunkObjectStateRequest</title></use>
         <use href="#cell" x="244" y="64"><title>FishingData</title></use>
+        <use href="#cell" x="788" y="64"><title>FactionCreate</title></use>
+        <use href="#cell" x="804" y="64"><title>FactionSync</title></use>
         <use href="#cell" x="20" y="80"><title>AddTicket</title></use>
         <use href="#cell" x="52" y="80"><title>ViewTickets</title></use>
         <use href="#cell" x="244" y="80"><title>InitPlayerChat</title></use>
@@ -331,9 +331,9 @@
     <use href="#cell" x="20" y="108" fill="#9299a3" fill-opacity=".4"/>
     <text class="count" x="42" y="122">Not implemented · 0</text>
     <use href="#outlined" x="244" y="108" fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2"/>
-    <text class="count" x="266" y="122">Source only · 203</text>
+    <text class="count" x="266" y="122">Source only · 200</text>
     <use href="#outlined" x="432" y="108" fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2"/>
-    <text class="count" x="454" y="122">Tested, unused · 46</text>
+    <text class="count" x="454" y="122">Tested, unused · 45</text>
     <use href="#cell" x="636" y="108" fill="#26a641"/>
-    <text class="count" x="658" y="122">Tested and used · 57</text>
+    <text class="count" x="658" y="122">Tested and used · 61</text>
 </svg>

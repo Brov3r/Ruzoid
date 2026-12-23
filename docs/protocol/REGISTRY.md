@@ -8,8 +8,8 @@ It covers game messages inside RakNet. The transport has a [separate reference](
 | --- | ---: | --- |
 | Registry | 306 | Ordinals 0 through 305. All linked packet settings and inline handlers resolved. |
 | Documented with a dedicated page | 306 | One page per ordinal, including nested strike records. |
-| With at least one tested captured form | 103 | All 103 names agree with the registry. A test may cover a single direction or subtype. |
-| Source-derived, no captured test | 203 | Includes 40 earlier observations without a fixture and 163 additional reference layouts. **UNVERIFIED** on the wire. |
+| With at least one tested captured form | 106 | All 106 names agree with the registry. A test may cover a single direction or subtype. |
+| Source-derived, no captured test | 200 | Includes earlier observations without a fixture. **UNVERIFIED** on the wire. |
 
 ## How to read the comparison
 
@@ -42,10 +42,9 @@ empty replies. It says nothing about simulation completeness. For instance, 209
 is checked without granting client-supplied levels. A server may also send data
 outside the five recordings after a subsequent implementation change.
 For [134](packets/game-134-RequestItemsForContainer.md), the captured corpse
-request is parsed and denied. The enabled stationary form is source-derived
-and **UNVERIFIED** on the wire. The two columns describe the ID as a whole.
-New cursor, carton and liquid variants of existing IDs are source-derived.
-They add no fixture coverage.
+request is parsed and denied. V and W confirm stationary queries, transfer
+intents and selected furniture cursors. Client acceptance of direct transfers,
+furniture placement and liquid updates remains **UNVERIFIED**.
 The later T/U inventory checks inform the packet pages and fixture status,
 without changing the original five capture columns or counts.
 
@@ -112,9 +111,8 @@ without changing the original five capture columns or counts.
 2. **Use existing confirmed forms.** Add stationary player refresh and fuller
    responses to 15 as authoritative state becomes available. Faction create,
    invite, accept, tag and sync (252, 245, 246, 249, 253) already have fixtures.
-   S3389 received no 253 or faction chat join. Implement ownership, uniqueness,
-   persistence and channel permissions together. These are independent of
-   terrain generation.
+   Check founder creation and chat replay on a stock client, then implement
+   invitations and membership with durable channel permissions.
 3. **Build state before exposing effects.** Implement health and progression
    before granting examination, skill or damage effects. Apply map privacy to
    118. Establish per-square object identities, changes and chunk revisions
@@ -283,7 +281,7 @@ without changing the original five capture columns or counts.
 | 143 | [SyncItemActivated](packets/game-143-SyncItemActivated.md) | SC | RO-1 | – | – | Source | – |
 | 144 | [GlobalObjects](packets/game-144-GlobalObjects.md) | SC | R | R / RO-0 | – | Source | – |
 | 145 | [ReceiveModData](packets/game-145-ReceiveModData.md) | SC | R | – | – | Source | – |
-| 146 | [ReceiveContainerModData](packets/game-146-ReceiveContainerModData.md) | SC | R | – | – | Source | – |
+| 146 | [ReceiveContainerModData](packets/game-146-ReceiveContainerModData.md) | SC | R | – | – | Test | Used |
 | 147 | [GlobalModData](packets/game-147-GlobalModData.md) | SC | R | – | – | Source | – |
 | 148 | [GlobalModDataRequest](packets/game-148-GlobalModDataRequest.md) | S | R | – | – | Source | – |
 | 149 | [SyncItemFields](packets/game-149-SyncItemFields.md) | SC | R | R / R | – | Test | – |
@@ -322,7 +320,7 @@ without changing the original five capture columns or counts.
 | 177 | [PlaySound](packets/game-177-PlaySound.md) | SC | R | R / R | R / R | Test | Used |
 | 178 | [RangedWeaponSound](packets/game-178-RangedWeaponSound.md) | SC | R | – | – | Source | – |
 | 179 | [LoopedRangedWeaponSound](packets/game-179-LoopedRangedWeaponSound.md) | SC | R | – | – | Source | – |
-| 180 | [WorldSoundPacket](packets/game-180-WorldSoundPacket.md) | SC | R | R / R | R / – | Test | – |
+| 180 | [WorldSoundPacket](packets/game-180-WorldSoundPacket.md) | SC | R | R / R | R / – | Test | Used |
 | 181 | [AddAmbient](packets/game-181-AddAmbient.md) | C | R | – | – | Source | – |
 | 182 | [ZombieSound](packets/game-182-ZombieSound.md) | C | R | – | – | Source | – |
 | 183 | [PlayWorldSound](packets/game-183-PlayWorldSound.md) | SC | R | R / R | – | Test | Used |
@@ -339,9 +337,9 @@ without changing the original five capture columns or counts.
 | 194 | [IsoRegionClientRequestFullUpdate](packets/game-194-IsoRegionClientRequestFullUpdate.md) | S | R | R / – | R / – | Test | Used |
 | 195 | [SyncNonPvpZone](packets/game-195-SyncNonPvpZone.md) | SC | R | R / R | – | Test | – |
 | 196 | [SyncThumpable](packets/game-196-SyncThumpable.md) | SC | R | – | – | Source | – |
-| 197 | [SyncIsoObject](packets/game-197-SyncIsoObject.md) | SC | R | R / R | – | Source | – |
+| 197 | [SyncIsoObject](packets/game-197-SyncIsoObject.md) | SC | R | R / R | – | Test | – |
 | 198 | [ClientCommand](packets/game-198-ClientCommand.md) | SC | R | R / R | R / – | Source | – |
-| 199 | [ObjectModData](packets/game-199-ObjectModData.md) | SC | RO-1 | RO-1 / RO-1 | – | Source | – |
+| 199 | [ObjectModData](packets/game-199-ObjectModData.md) | SC | RO-1 | RO-1 / RO-1 | – | Test | – |
 
 ### IDs 200–249
 
@@ -404,8 +402,8 @@ without changing the original five capture columns or counts.
 | ---: | --- | --- | --- | --- | --- | --- | --- |
 | 250 | [FactionChangeTitle](packets/game-250-FactionChangeTitle.md) | SC | R | – | – | Source | – |
 | 251 | [FactionDisband](packets/game-251-FactionDisband.md) | SC | R | – | – | Source | – |
-| 252 | [FactionCreate](packets/game-252-FactionCreate.md) | S | R | R / – | R / – | Test | – |
-| 253 | [FactionSync](packets/game-253-FactionSync.md) | C | R | – / R | – | Test | – |
+| 252 | [FactionCreate](packets/game-252-FactionCreate.md) | S | R | R / – | R / – | Test | Used |
+| 253 | [FactionSync](packets/game-253-FactionSync.md) | C | R | – / R | – | Test | Used |
 | 254 | [FactionStats](packets/game-254-FactionStats.md) | SC | R | – | – | Source | – |
 | 255 | [AddTicket](packets/game-255-AddTicket.md) | S | R | R / – | – | Test | Used |
 | 256 | [ViewedTicket](packets/game-256-ViewedTicket.md) | S | R | – | – | Source | – |
