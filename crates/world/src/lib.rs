@@ -15,7 +15,10 @@
 use serde::Deserialize;
 use thiserror::Error;
 
+pub mod furniture;
+pub mod loot;
 pub mod simulation;
+pub mod storage;
 pub mod visibility;
 
 /// A profession name and the ordered XYZ positions available to it. See [regions].
