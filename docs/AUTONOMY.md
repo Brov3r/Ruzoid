@@ -80,12 +80,18 @@ five-byte coordinate keys as unsigned base-128 integers, retaining remaining
 fields, and compressed each stream separately. Both decoded streams matched
 the original bytes exactly. The experiment covers only these two tables.
 
-The Windows x64 release build with [physical movement](COLLISION.md)
+The earlier Windows x64 release build with [physical movement](COLLISION.md)
 measured 32,198,144 bytes. A local ZIP size check with only `Ruzoid.exe`
 and DEFLATE level 9 produced 21,405,518 bytes and round-tripped exactly.
 The embedded [terrain masks](../tools/map-collision.md) occupy 21,337,031
 bytes and occur once in the executable. Lookups read the compact index
 in place. Cost under sustained player load remains **UNVERIFIED**.
+The additional [structure index](../tools/map-structures.md) occupies
+13,404,880 bytes. With [persistent construction](CONSTRUCTION.md) the
+offline Windows x64 release build measured 45,752,832 bytes. Both map
+indexes occurred exactly once. A one-entry ZIP with DEFLATE level 9
+measured 32,335,282 bytes and reproduced the executable byte for byte.
+No runtime import is required.
 Keep mutable saves out of cache replacement. Never rewrite the binary
 or unpack executable code.
 
@@ -107,7 +113,7 @@ measurement excludes the new geometry and window indexes.
 | Vehicles | [One autonomous CarNormal](VEHICLES.md#operating-sedan), 41 component slots, doors, four seats, ignition, bounded driver updates, passenger positions, lights, horn, heater, six cargo slots, audio and persisted pose and charge. Four saved wreck profiles support private collision authority corrections. | Verify cargo display, signal feedback and remote interpolation with the real client. [Ground collision](VEHICLES.md#ground-collision-checks) has server tests. Driver reconciliation, trailer links, mechanical damage, engine failure and fuel simulation remain open. |
 | Environment and community | Active world time persists, including idle checkpoints with a connected player. Dry conditions vary with seed and date. Faction membership, renaming, owner transfers and dissolution are durable. Whisper and faction grants expire when their owners leave. Sessions have speech colors and faction flags. The weather station reports temperature and humidity hourly. Registered stationary battery radios run on active game minutes. Faction positions are opt-in. Accepted pairs can settle eligible root items with an [atomic journal](SERVER.md#trade-history). | Storms, farming, utilities, wider trade, territory, radio and two-client verification. |
 | Persistence | [SQLite](SERVER.md#sqlite-layout) holds world identity, a dictionary binding, version-253 characters, floor drops, stationary storage and other services. [Cartons](CARTONS.md) store sparse furniture revisions. [Transfers](INVENTORY.md) can atomically move owned item trees. | Cross-version migrations, global editable terrain, exploration history and persistent zombie population remain outstanding. Account schema version 3 and save version 253 have different meanings. |
-| Map | The [scanner](../tools/map-discovery.md) uses [shared object order](../tools/map-order.md) across 4,065 cells. The [independent census](../tools/map-audit.md#results-for-build-42230) reconciles 284,929 inventory slots, 2,874 passive troughs, 104,845 panes and 90,855 door sections. The server indexes 4,775 movable objects, 12,347 furniture destinations, 518 plants, 71 refrigerator overlays and 4,016 table lamps. | An embedded [terrain index](../tools/map-collision.md) supports walking and physical access. Arbitrary construction, procedural basements and changed-chunk reconstruction remain incomplete. |
+| Map | The [scanner](../tools/map-discovery.md) uses [shared object order](../tools/map-order.md) across 4,065 cells. The [independent census](../tools/map-audit.md#results-for-build-42230) reconciles 284,929 inventory slots, 2,874 passive troughs, 104,845 panes and 90,855 door sections. The server indexes 4,775 movable objects, 12,347 furniture destinations, 518 plants, 71 refrigerator overlays and 4,016 table lamps. | An embedded [terrain index](../tools/map-collision.md) supports walking and physical access. [Persistent construction](CONSTRUCTION.md) covers plain wall demolition, wooden frames, wall upgrades and sided plank barricades. Multipart edits, procedural basements and general chunk reconstruction remain incomplete. |
 | Map interactions | Static checks allow a strike on 97,427 panes and a first indoor opening on 51,421. Impacts account for movable furniture and the side of approach. [Door state](protocol/packets/game-197-SyncIsoObject.md#indexed-garage-groups) supports 76,078 single leaves, 2,898 complete garages and 336 reversible double doors. A group has one revision across all sections. | Live operation throughout the map is **UNVERIFIED**. Explicit saved locks and runtime obstructions take precedence. Incomplete groups, unavailable approaches, unsupported key state and uncertain panel movement remain restricted. |
 | Zombies | [Loading](../crates/protocol/src/loading.rs) prepares 500 outfit seeds and an empty reanimated-player list. Four zombie-related IDs in the group below have captured tests. | No live zombie path. [World noise](protocol/packets/game-180-WorldSoundPacket.md) currently has no AI consumer. |
 

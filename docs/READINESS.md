@@ -34,7 +34,10 @@ uses two captured reports through different sections, commits both
 transitions and checks replay after reload. A live Ruzoid client has yet
 to confirm this scenario. [Walking and access](COLLISION.md) have separate
 server tests for blocked transfers, corrections, stair landings and
-committed edges. A matching address alone does not establish live behavior.
+committed edges. The [construction tests](../crates/server/tests/unit/udp/replication/items/building.rs)
+exercise new frames, demolition, wooden upgrades, a second entry after a
+restart, sided barricades and database rollback. A matching address alone
+does not establish live behavior.
 
 ## Acceptance checks
 
@@ -58,7 +61,7 @@ committed edges. A matching address alone does not establish live behavior.
 | Buildings and map | Find appropriate loot in all supported storage families | Partial | [Some indexed slots start empty](../tools/map-audit.md#results-for-build-42230) |
 | Buildings and map | Have walls block movement and access through them | Test | [wall_blocks_motion_and_transfer](../crates/server/tests/unit/udp/replication/items.rs) |
 | Buildings and map | Open all sections of a garage door together | Test | [garage_members_share_one_revision](../crates/server/tests/unit/udp/replication/items/doors.rs) |
-| Buildings and map | Build a new wall and return after restart | Missing | [Build requests are refused](protocol/REGISTRY.md#runtime-routing) |
+| Buildings and map | Build a new wall and return after restart | Test | [build_wall_and_restart](../crates/server/tests/unit/udp/replication/items/building.rs) |
 | Health and combat | Bandage an injured arm, reconnect and replace the dressing | Live | [Dressing and injury state](protocol/SOLO.md#observations) |
 | Health and combat | Step on glass barefoot and receive a single wound | Test | [glass_step_requires_entry_and_commits_once](../crates/server/tests/unit/udp/replication/items/glass.rs) |
 | Health and combat | Accept a nearby player's medical examination request | Test | [medical_consent](../crates/server/tests/unit/udp/replication/services.rs) |
