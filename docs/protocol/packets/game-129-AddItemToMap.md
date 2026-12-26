@@ -260,3 +260,79 @@ Picking up an already moved object can attach additional data through
 `saveThumpableParameters`. That variant, customized objects and reconstruction
 of live object order remain **UNVERIFIED**. The synthetic layout checks do
 not establish which placement was observed in N.
+
+## Wooden construction
+
+The server sends a complete special object after first placement or
+when introducing the current square to a new observer. Delivery is
+reliable ordered on channel 1, as specified by `AddItemToMapPacket`.
+The insertion tail always contains i32 X, Y, Z in tiles, i32 index in
+the complete object list, true for special objects and false for world
+inventory. `IsoObject.loadFromRemoteBuffer` inserts at indices from zero
+through the current list length, appending otherwise. A sender must know
+the actual ordinal, including every earlier insertion and removal.
+Inserting before a curtain or another object shifts subsequent indices.
+
+### Plank barricade
+
+`ISBarricadeAction`, `BuildRecipeCode` and `IsoBarricade.AddBarricadeToObject`
+create a separate object on the actor's side of an opening. On the host
+square it follows the door or window immediately. On the opposite side
+it precedes the first matching curtain or follows the last solid floor.
+Without either landmark the client appends. For a north edge, the opposite
+square is one tile north. For a west edge it is one tile west. The facing
+always points back toward the opening.
+
+| Offset | Network field |
+| ---: | --- |
+| 3 | Serialized flag 1 and class 27 from the object factory |
+| 5 | Direction byte, north 0, west 2, south 4, east 6 |
+| 6 | Slot count 4, including unused slots |
+| 7 | Four i16 health values in insertion order, zero for unused slots |
+| 15 | Two i16 zero values for metal sheet and bars |
+| 19 | Special-object insertion tail, 18 bytes |
+
+`IsoBarricade.save/load` uses this 37-byte form without a base sprite.
+The client chooses one from the direction and remaining planks. Later
+planks use [200](game-200-ObjectChange.md#wooden-barricade-state).
+
+### Timber wall and frame
+
+Build 42.23.0 `ISBuildIsoEntity` creates a thumpable. The
+`BuildRecipeCode.fenceOrWall.OnCreate` handler places it immediately
+after the last solid floor. A stage replacement first
+[removes](game-132-RemoveItemFromSquare.md#removing-construction) the
+old object. Corner posts are separate objects. The following projection
+is for single-edge walls. Sprite IDs come from the corresponding
+`SpriteConfig` west and north faces and the first tile-definition IDs.
+Maximum HP is base plus the Woodwork level times the per-level increment.
+`CraftRecipe.getHighestRelevantSkillLevel` considers XP awards as well
+as prerequisites. These five scripts have zero bonus health.
+
+| Script name | West | North | Base HP | Increment | Minimum level |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WoodenWallFrame | 91236 | 91237 | 50 | 20 | 2 |
+| WoodenWallLvl1 | 82988 | 82989 | 450 | 20 | 2 |
+| WoodenWallLvl2 | 82984 | 82985 | 550 | 20 | 4 |
+| WoodenWallLvl3 | 82968 | 82969 | 650 | 20 | 6 |
+| LogWall | 91216 | 91217 | 500 | 50 | 0 |
+
+After the marker and ID, the reduced version-253 record follows the
+readers in `IsoObject.load` and `IsoThumpable.load` in this order.
+
+1. Serialized flag 1, class 18, i32 sprite ID, base flags 0x24 for
+   outline and name, name flag 8 and a UTF script name with u16 byte count.
+2. A big-endian u64 mask. Set 4 for north, 8 for nondefault maximum HP,
+   16 for partial health, 32 for closed sprite, 131072 for dismantlable,
+   262144 for plasterable level 3, 16777216 for thumpable, 33554432 for
+   hoppable frame or log wall, and bit 38 for the generic sound.
+3. Optional i32 maximum HP (default 500), optional i32 remaining HP
+   (default maximum), i32 closed sprite ID and UTF `ZombieThumpGeneric`.
+   The sound spelling differs from the omission test in `IsoThumpable.save`.
+4. The 18-byte special-object insertion tail.
+
+The server projects only its own typed state. Optional entity components,
+Lua tables, salvage and crafting history are absent. [Health updates](game-197-SyncIsoObject.md#wooden-wall-health)
+address an existing wall. **UNVERIFIED** on stock traffic for both
+construction variants, including stage recognition and dismantling UI
+without the optional components. Layout tests are source-derived.

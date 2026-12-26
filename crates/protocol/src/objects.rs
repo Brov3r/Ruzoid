@@ -27,6 +27,8 @@ use crate::{
     world::Writer,
 };
 
+/// Wooden wall and barricade projections for introduced map squares.
+pub mod construction;
 mod door;
 /// A checked door state claim. See [`DoorReport::decode`].
 pub use door::{DoorReport, GarageReport};
@@ -47,7 +49,7 @@ pub use transfer::{
 };
 
 /// Numeric world sprite identifier used by [Response::Sprite].
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpriteId(
     /// Nonnegative server-selected sprite key.
     pub i32,

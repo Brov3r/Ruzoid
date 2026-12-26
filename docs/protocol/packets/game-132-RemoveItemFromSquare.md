@@ -89,3 +89,14 @@ these placements by itself.
 
 **UNVERIFIED** — paired furniture movement, client-side handling of the new
 class-0 placement subset, and reconciliation after reconnect or chunk reload.
+
+## Removing construction
+
+`IsoBarricade.removePlank` removes the object on the last plank.
+`ISBuildIsoEntity` removes an earlier stage on the same square before
+inserting its successor. A server uses the ordinary 14-byte form above
+with the current pre-removal index on reliable ordered channel 1.
+All higher indices shift down by one. The next
+[placement](game-129-AddItemToMap.md#wooden-construction) needs the
+resulting order. This message never credits building materials.
+**UNVERIFIED** on live traffic for these object classes.

@@ -337,3 +337,20 @@ The common suffix is covered by the captured ordinary report. No
 double-door or 100-point gate transition has been captured on Ruzoid.
 Live material-specific effects, incomplete pairs, moving obstructions
 and replay before all involved chunks have loaded are **UNVERIFIED**.
+
+## Wooden wall health
+
+`IsoThumpable.setHealth` calls `IsoObject.sync` for a placed object.
+For a surviving [wooden wall](game-129-AddItemToMap.md#timber-wall-and-frame)
+the server uses reliable unordered delivery. The 44-byte projection
+starts with the usual three i32 tile coordinates, signed byte index
+0 through 127, presence 1, state 0 and class 18. The class shares
+`IsoObject.syncIsoObjectSend` for f32 water reserve 0, boolean fluid
+container false and i32 health. No durability, rope or appliance state
+is installed. `IsoThumpable.syncIsoObjectSend` then writes four false
+flags for open and lock modes, i32 key ID −1, i32 health again, i16
+last toggle player −1 and two false failed-toggle flags. A wall has no
+player door toggle. The client checks the class and index before
+applying the health. This is separate from changing a lock via 196.
+**UNVERIFIED** on live traffic for this class. The server must establish
+the observer's object order before issuing the update.
