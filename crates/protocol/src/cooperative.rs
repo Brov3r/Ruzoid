@@ -164,9 +164,9 @@ pub enum Packet<'a> {
         enabled: bool,
         /// Previous safety state.
         previous: bool,
-        /// Remaining cooldown in game timer units.
+        /// Remaining combat cooldown in real seconds.
         cooldown: f32,
-        /// Remaining toggle time in game timer units.
+        /// Remaining toggle time in real seconds.
         toggle: f32,
     },
     /// Request or acceptance sent from a local player, IDs 35 and 36.
@@ -263,6 +263,76 @@ fn flag(value: u8) -> Result<bool, Error> {
     Ok(value == 1)
 }
 
+/// Returns the slot and parsed stage from a cooperative `body` without granting access.
+///
+/// # Errors
+///
+/// Rejects a wrong envelope, out-of-range or inconsistent slots, invalid
+/// names, coordinates, grid widths or unexpected lengths.
+fn slot_request(body: &[u8]) -> Result<(u8, Packet<'_>), Error> {
+    match body {
+        [0x86, 0, 8, 1, slot @ 0..=3, rest @ ..] => {
+            let mut r = Reader(rest);
+            let name = r.text().map_err(|_| Error::Field)?;
+            username(name)?;
+            let position = [
+                r.number(0., 65536.).map_err(|_| Error::Field)?,
+                r.number(0., 65536.).map_err(|_| Error::Field)?,
+            ];
+            check(position.iter().all(|n| *n < 65536.))?;
+            if !r.0.is_empty() {
+                return Err(Error::Length);
+            }
+            Ok((
+                *slot,
+                Packet::Connect {
+                    username: name,
+                    position,
+                },
+            ))
+        }
+        [0x86, 0, 8, 2, slot @ 0..=3, repeated, width @ 12..=20] if slot == repeated => {
+            Ok((*slot, Packet::Ready { width: *width }))
+        }
+        _ => Err(Error::Message),
+    }
+}
+
+/// Encodes a private refusal for a valid cooperative request in `body`.
+///
+/// Use only after the living primary character entered a single-player
+/// connection with all additional cooperative slots disabled. The reply
+/// includes no client-provided name or coordinates.
+///
+/// # Errors
+///
+/// Rejects malformed or out-of-range requests before constructing a reply.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::cooperative::{Error,occupied_reply};
+/// let denial=occupied_reply(&[0x86,0,8,2,1,1,13])?;
+/// assert!(denial.starts_with(&[0x86,0,9,0,1]));
+/// # Ok::<(),Error>(())
+/// ```
+pub fn occupied_reply(body: &[u8]) -> Result<Vec<u8>, Error> {
+    let (slot, _) = slot_request(body)?;
+    let reason = if slot == 0 {
+        "Primary character already connected."
+    } else {
+        "Additional local players are disabled."
+    };
+    let mut reply = vec![0x86, 0, 9, 0, slot];
+    reply.extend(
+        i16::try_from(reason.len())
+            .map_err(|_| Error::Length)?
+            .to_be_bytes(),
+    );
+    reply.extend_from_slice(reason.as_bytes());
+    Ok(reply)
+}
+
 /// Validates the complete message before returning an operation.
 impl<'a> Packet<'a> {
     /// Decodes a complete game `body` from the client.
@@ -276,24 +346,7 @@ impl<'a> Packet<'a> {
     /// names, world fields, flags, timers and entity references.
     pub fn decode_client(body: &'a [u8]) -> Result<Self, Error> {
         match body {
-            [0x86, 0, 8, 1, 0, rest @ ..] => {
-                let mut r = Reader(rest);
-                let name = r.text().map_err(|_| Error::Field)?;
-                username(name)?;
-                let position = [
-                    r.number(0.0, 65536.0).map_err(|_| Error::Field)?,
-                    r.number(0.0, 65536.0).map_err(|_| Error::Field)?,
-                ];
-                check(position.iter().all(|n| *n < 65536.0))?;
-                if !r.0.is_empty() {
-                    return Err(Error::Length);
-                }
-                Ok(Self::Connect {
-                    username: name,
-                    position,
-                })
-            }
-            [0x86, 0, 8, 2, 0, 0, width @ 12..=20] => Ok(Self::Ready { width: *width }),
+            [0x86, 0, 8, _, 0, ..] => slot_request(body).map(|(_, request)| request),
             [0x86, 0, 23, rest @ ..] => Self::safety(rest, false),
             [0x86, 0, 35 | 36, ..] => {
                 let (kind, target) = Medical::decode(body)?;

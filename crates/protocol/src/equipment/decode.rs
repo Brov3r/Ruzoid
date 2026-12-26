@@ -3,8 +3,71 @@
 use super::*;
 use crate::login::take;
 
+#[path = "bandage.rs"]
+mod bandage;
+/// Checked self-treatment arguments for the primary player.
+pub use bandage::{ApplyBandage, Dressing};
+#[path = "handcraft.rs"]
+mod handcraft;
+#[path = "object_action.rs"]
+mod object_action;
+/// Authenticated requests targeting a stationary object or a farming square.
+pub use object_action::{ObjectAction, ObjectActionKind, PlowAction};
 #[path = "tables.rs"]
 mod tables;
+
+/// Returns the action reference and building window requested by `player` in `body`.
+///
+/// The caller still checks the current pane, approach tile and free hands.
+///
+/// # Errors
+///
+/// Rejects an incomplete or oversized game message, a foreign character,
+/// a different action, an invalid square or any vehicle part.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{connected::OnlineId, equipment::{ActionId, smash_window}};
+/// let request = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+///     "/tests/fixtures/equipment/window-smash.bin"));
+/// let (reference, window) = smash_window(request, OnlineId(0))?;
+/// assert_eq!(reference, ActionId(4));
+/// assert_eq!(window.index, 2);
+/// # Ok::<(), protocol::equipment::Error>(())
+/// ```
+pub fn smash_window(
+    body: &[u8],
+    player: OnlineId,
+) -> Result<(ActionId, crate::objects::Object), Error> {
+    let Packet::TimedRequest {
+        action,
+        kind: "ISSmashWindow",
+        arguments,
+        ..
+    } = Packet::decode(body, Source::Client)?
+    else {
+        return Err(Error::Message);
+    };
+    let mut r = Reader(arguments);
+    check(r.int()? == 3)?;
+    argument(&mut r, "character", 8)?;
+    check(short(&mut r)? == player.0 && byte(&mut r)? == 0)?;
+    argument(&mut r, "window", 7)?;
+    check(byte(&mut r)? == 1)?;
+    let index = index(&mut r)?;
+    let [x, y, z] = square(&mut r)?;
+    let z = i8::try_from(z).map_err(|_| Error::Field)?;
+    argument(&mut r, "vehiclePart", 27)?;
+    check(r.0.is_empty())?;
+    Ok((
+        action,
+        crate::objects::Object {
+            square: crate::objects::Square { x, y, z },
+            index,
+        },
+    ))
+}
 
 /// Checks a supported wire field `condition`.
 ///
@@ -395,12 +458,7 @@ fn transfer<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error>
             if from != to && item.0 > 0 => {}
         _ => return Err(Error::Unsupported),
     }
-    let phase = match (source, state, byte(r)?) {
-        (Source::Client, 1, 0) => Phase::Request,
-        (Source::Server, 2, 4) => Phase::Accepted(duration(r, false)?),
-        (Source::Server, 3, 4) => Phase::Done(duration(r, false)?),
-        _ => return Err(Error::Unsupported),
-    };
+    let phase = transfer_phase(r, source, state)?;
     Ok(Packet::Transfer {
         action,
         phase,
@@ -409,6 +467,69 @@ fn transfer<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>, Error>
         from,
         to,
     })
+}
+
+/// Resolves the shared transaction `state` and consumes the options in `r`.
+///
+/// # Errors
+///
+/// Rejects unsupported options for `source` or malformed server durations.
+fn transfer_phase(r: &mut Reader<'_>, source: Source, state: u8) -> Result<Phase, Error> {
+    match (source, state, byte(r)?) {
+        (Source::Client, 1, 0) => Ok(Phase::Request),
+        (Source::Server, 2, 4) => Ok(Phase::Accepted(duration(r, false)?)),
+        (Source::Server, 3, 4) => Ok(Phase::Done(duration(r, false)?)),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+/// Bounded two-entry parsing, independent of the single-entry codec.
+impl StationPair {
+    /// Checks the entire ID 120 `body` from `source`. See [the example](Self).
+    ///
+    /// # Errors
+    ///
+    /// Rejects wrong lengths, phases, repeated IDs, mismatched endpoints,
+    /// foreign player references and every entry count except two.
+    pub fn decode(body: &[u8], source: Source) -> Result<Self, Error> {
+        let expected = match source {
+            Source::Client => 54,
+            Source::Server => 62,
+        };
+        if body.len() != expected {
+            return Err(Error::Length);
+        }
+        let mut r = Reader(body.strip_prefix(&[0x86, 0, 120]).ok_or(Error::Message)?);
+        let action = ActionId(byte(&mut r)?);
+        let state = byte(&mut r)?;
+        let owner = actor(&mut r, source)?;
+        check(action.0 != 0 && r.int()? == 2)?;
+        let first = item_id(&mut r)?;
+        let from = container(&mut r, source)?;
+        let to = container(&mut r, source)?;
+        let (target, deposit) = match (from, to) {
+            (Container::Inventory(id), slot @ Container::Object { .. }) if id == owner => {
+                (slot, true)
+            }
+            (slot @ Container::Object { .. }, Container::Inventory(id)) if id == owner => {
+                (slot, false)
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        let second = item_id(&mut r)?;
+        check(first.0 > 0 && second.0 > 0 && first != second)?;
+        check(container(&mut r, source)? == from && container(&mut r, source)? == to)?;
+        let phase = transfer_phase(&mut r, source, state)?;
+        check(r.0.is_empty())?;
+        Ok(Self {
+            action,
+            actor: owner,
+            items: [first, second],
+            target,
+            deposit,
+            phase,
+        })
+    }
 }
 
 /// Reads server additions from `r`, retaining item payloads by reference.

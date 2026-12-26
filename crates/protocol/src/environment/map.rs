@@ -1,8 +1,8 @@
-//! The fixed-width server grid and compact or detailed world-map markers.
+//! The server grid and compact or detailed world-map markers.
 use super::{Error, check, fields, finish, flag, horizontal, online};
 use crate::{connected::OnlineId, login::take, world::Writer};
 
-/// Primary player's 13-chunk map window with no corrupt chunks.
+/// Primary player's 13- or 15-chunk map window with no corrupt chunks.
 ///
 /// # Examples
 ///
@@ -10,6 +10,7 @@ use crate::{connected::OnlineId, login::take, world::Writer};
 /// use protocol::environment::{Error, ServerMap};
 /// let grid = ServerMap { center: [1200, 3400], loaded: [false; 9] };
 /// assert_eq!(ServerMap::decode(&grid.encode()?)?, grid);
+/// assert_eq!(ServerMap::decode_with_width(&grid.encode_with_width(15)?)?, (grid, 15));
 /// # Ok::<(), Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,32 +30,52 @@ impl ServerMap {
     /// Rejects other envelopes, slots or widths, malformed or excessive
     /// fields, invalid coordinates or flags, and nonzero corruption counts.
     pub fn decode(body: &[u8]) -> Result<Self, Error> {
+        Self::decode_with_width(body).map(|(grid, _)| grid)
+    }
+
+    /// Reads the grid and its width in chunks from `body`. See [`ServerMap`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects widths other than 13 and 15 and invalid fields as in [`Self::decode`].
+    pub fn decode_with_width(body: &[u8]) -> Result<(Self, u8), Error> {
         let mut input = fields(body, 39)?;
         check(input.bytes(1)? == [0])?;
         let center = [input.int()?, input.int()?];
         check(center.into_iter().all(|n| (0..65536).contains(&n)))?;
-        check(input.bytes(1)? == [13])?;
+        let [width] = take(&mut input.0)?;
+        check(matches!(width, 13 | 15))?;
         let mut loaded = [false; 9];
         for cell in &mut loaded {
             *cell = flag(&mut input)?;
         }
         check(input.int()? == 0)?;
         finish(input)?;
-        Ok(Self { center, loaded })
+        Ok((Self { center, loaded }, width))
     }
 
-    /// Builds the server envelope with nine cell flags. See [`ServerMap`].
+    /// Builds the original 13-chunk envelope with nine cell flags. See [`ServerMap`].
     ///
     /// # Errors
     ///
     /// Rejects out-of-world center coordinates.
     pub fn encode(self) -> Result<Vec<u8>, Error> {
+        self.encode_with_width(13)
+    }
+
+    /// Builds a nine-cell envelope for the negotiated `width` in chunks. See [`ServerMap`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects widths other than 13 and 15 or out-of-world center coordinates.
+    pub fn encode_with_width(self, width: u8) -> Result<Vec<u8>, Error> {
+        check(matches!(width, 13 | 15))?;
         let mut out = Writer(vec![0x86, 0, 39, 0]);
         for n in self.center {
             check((0..65536).contains(&n))?;
             out.int(n);
         }
-        out.0.push(13);
+        out.0.push(width);
         out.0.extend(self.loaded.map(u8::from));
         out.int(0);
         Ok(out.0)
@@ -81,6 +102,35 @@ impl MapRequest {
         let player = online(i16::from_be_bytes(take(&mut input.0)?))?;
         finish(input)?;
         Ok(Self(player))
+    }
+
+    /// Reads the distinct detail targets in `body` in client order.
+    ///
+    /// The count is bounded by the maximum number of admitted players.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty, oversized, repeated, invalid or incorrectly sized requests.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, environment::{MapRequest, Error}};
+    /// let ids = MapRequest::targets(&[0x86, 0, 118, 0, 2, 0, 4, 0, 8])?;
+    /// assert_eq!(ids, [OnlineId(4), OnlineId(8)]);
+    /// # Ok::<(), Error>(())
+    /// ```
+    pub fn targets(body: &[u8]) -> Result<Vec<OnlineId>, Error> {
+        let mut input = fields(body, 118)?;
+        let count = usize::from(u16::from_be_bytes(take(&mut input.0)?));
+        check((1..=128).contains(&count) && input.0.len() == count * 2)?;
+        let mut targets = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = online(i16::from_be_bytes(take(&mut input.0)?))?;
+            check(!targets.contains(&id))?;
+            targets.push(id);
+        }
+        Ok(targets)
     }
 
     /// Encodes the one-player request. See [`MapMarker`].
@@ -206,7 +256,51 @@ impl<'a> MapMarker<'a> {
     ///
     /// Rejects invalid identities, revisions, names, access power and coordinates.
     pub fn encode(self) -> Result<Vec<u8>, Error> {
-        let mut out = Writer(vec![0x86, 0, 118, u8::from(self.details.is_some()), 0, 1]);
+        Self::batch(&[self])
+    }
+
+    /// Encodes `markers` as one compact or detailed server list.
+    ///
+    /// # Errors
+    ///
+    /// Rejects mixed forms, duplicated identities, invalid marker fields or
+    /// lists outside the supported one through 128 player range.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{connected::OnlineId, environment::{Error, MapMarker}};
+    /// let point = MapMarker { player: OnlineId(4), revision: 1, position: [10.,20.], details: None };
+    /// let body = MapMarker::batch(&[point, MapMarker { player: OnlineId(8), ..point }])?;
+    /// assert_eq!(body.len(), 30);
+    /// # Ok::<(), Error>(())
+    /// ```
+    pub fn batch(markers: &[Self]) -> Result<Vec<u8>, Error> {
+        check((1..=128).contains(&markers.len()))?;
+        let detailed = markers.first().ok_or(Error::Length)?.details.is_some();
+        let mut out = Writer(vec![0x86, 0, 118, u8::from(detailed)]);
+        out.0.extend(
+            i16::try_from(markers.len())
+                .map_err(|_| Error::Length)?
+                .to_be_bytes(),
+        );
+        let mut seen = [false; 1024];
+        for marker in markers {
+            let index = usize::try_from(marker.player.0).map_err(|_| Error::Field)?;
+            let slot = seen.get_mut(index).ok_or(Error::Field)?;
+            check(!*slot && marker.details.is_some() == detailed)?;
+            *slot = true;
+            marker.write(&mut out)?;
+        }
+        Ok(out.0)
+    }
+
+    /// Appends one authorized record to `out` without a second envelope.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid fields. Discard partial output on failure.
+    fn write(self, out: &mut Writer) -> Result<(), Error> {
         out.0.extend(online(self.player.0)?.0.to_be_bytes());
         check(self.revision >= 0)?;
         out.0.extend(self.revision.to_be_bytes());
@@ -224,6 +318,6 @@ impl<'a> MapMarker<'a> {
         if self.details.is_some() {
             out.0.extend([0; 3]);
         }
-        Ok(out.0)
+        Ok(())
     }
 }

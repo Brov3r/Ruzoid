@@ -27,6 +27,12 @@ use crate::{
     world::Writer,
 };
 
+mod door;
+/// A checked door state claim. See [`DoorReport::decode`].
+pub use door::DoorReport;
+mod opening;
+/// Intact ordinary panes and attached curtain updates. See [WindowReport].
+pub use opening::{WindowReport, curtain_state, floor_curtain_state};
 /// Source-derived empty furniture placements for game ID 129.
 pub mod furniture;
 pub mod inspection;
@@ -34,10 +40,10 @@ mod labels;
 /// A checked carton rename proposal. See [`CartonName`].
 pub use labels::CartonName;
 mod transfer;
-/// Single-item transfers involving carried bags, dropped bags or loose world objects.
+/// Single-item transfers involving bags, vehicles, stationary slots or loose objects.
 pub use transfer::{
     BagDeposit, BagRoute, BagTransfer, DepositSource, GroundBagTransfer, Pickup, StationPeer,
-    StationTransfer, reject_transfer, transfer_rejection,
+    StationTransfer, VehicleTransfer, reject_transfer, transfer_rejection,
 };
 
 /// Numeric world sprite identifier used by [Response::Sprite].
@@ -109,10 +115,10 @@ impl VehicleRequest {
     ///
     /// # Errors
     ///
-    /// Rejects negative IDs, unrecognized masks and truncated pairs.
-    fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
+    /// Rejects IDs outside the client table, unrecognized masks and truncated pairs.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, Error> {
         let id = VehicleId(i16::from_be_bytes(take(&mut r.0)?));
-        if id.0 < 0 {
+        if !(0..i16::MAX).contains(&id.0) {
             return Err(Error::Index);
         }
         let flags = match i16::from_be_bytes(take(&mut r.0)?) {
@@ -358,6 +364,63 @@ pub struct Object {
     pub index: i16,
 }
 
+/// Projects the custom light settings of a validated switch.
+impl Object {
+    /// Builds the initial reliable ID 214 of an independent table lamp.
+    ///
+    /// Supply the catalog's three `rgb` sprite channels. The stock lamp
+    /// has a bulb and uses grid power, with no installed battery.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid map coordinates, floor or object index.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::objects::{Object, Square};
+    /// let lamp = Object { square: Square { x: 10772, y: 10274, z: 0 }, index: 3 };
+    /// assert_eq!(lamp.table_lamp([181, 45, 70])?.len(), 56);
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn table_lamp(self, rgb: [u8; 3]) -> Result<Vec<u8>, Error> {
+        let [red, green, blue] = rgb.map(|channel| f32::from(channel) / 255.0);
+        self.lamp(
+            [true, true, false, false],
+            Some("Base.LightBulb"),
+            [0.0, 0.00025, red, green, blue],
+        )
+    }
+
+    /// Serializes the switch `flags`, optional full `bulb` type and five `values`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid addresses, out-of-range floats and oversized names.
+    fn lamp(
+        self,
+        flags: [bool; 4],
+        bulb: Option<&str>,
+        values: [f32; 5],
+    ) -> Result<Vec<u8>, Error> {
+        if self.index < 0 || values.iter().any(|x| !(0.0..=1.0).contains(x)) {
+            return Err(Error::Field);
+        }
+        let mut w = Writer(vec![0x86, 0, 214, 1]);
+        w.0.extend(self.index.to_be_bytes());
+        self.square.write(&mut w)?;
+        w.0.extend(flags.map(u8::from));
+        w.0.push(u8::from(bulb.is_some()));
+        if let Some(name) = bulb {
+            w.utf(name)?;
+        }
+        for value in values {
+            w.0.extend(value.to_be_bytes());
+        }
+        Ok(w.0)
+    }
+}
+
 /// Client request borrowing any command from the envelope for `'a`.
 ///
 /// See the [module example](crate::objects). Commands can contain secrets
@@ -385,7 +448,7 @@ pub enum Request<'a> {
         /// Remote player to resolve against the active medical check.
         subject: OnlineId,
     },
-    /// A bounded list of distinct vehicle requests.
+    /// Up to two distinct vehicle requests. See [crate::vehicles::requests] for larger lists.
     Vehicles {
         /// First requested vehicle.
         first: VehicleRequest,
@@ -478,20 +541,9 @@ impl<'a> Request<'a> {
                 Self::Inspect { start, subject }
             }
             68 => {
-                let count = r.count(2)?;
-                if count == 0 || r.0.len() != 4 * count {
-                    return Err(Error::Length);
-                }
-                let first = VehicleRequest::read(&mut r)?;
-                let second = if count == 2 {
-                    let other = VehicleRequest::read(&mut r)?;
-                    if first.id == other.id {
-                        return Err(Error::Index);
-                    }
-                    Some(other)
-                } else {
-                    None
-                };
+                let mut entries = crate::vehicles::batch::<2>(&mut r)?;
+                let first = entries.next().ok_or(Error::Length)?;
+                let second = entries.next();
                 Self::Vehicles { first, second }
             }
             89 => {
@@ -588,14 +640,14 @@ pub enum Response<'a> {
     Overlay {
         /// Target of the overlay.
         object: Object,
-        /// Server-selected sprite name.
+        /// Server-selected sprite name, empty to remove an existing overlay.
         name: &'a str,
     },
     /// The current list of vehicle towing links is empty.
     EmptyTowing,
     /// Unregister a vehicle from the recipient's local world.
     VehicleRemove(
-        /// Existing vehicle to remove.
+        /// Existing vehicle to remove, in the range 0 through 32,766.
         VehicleId,
     ),
     /// Apply the window smash to a known object.
@@ -628,7 +680,7 @@ impl Response<'_> {
     ///
     /// # Errors
     ///
-    /// Rejects invalid squares or indices, negative vehicle IDs, blank or
+    /// Rejects invalid squares or indices, vehicle IDs outside 0 through 32,766, blank or
     /// control-bearing notices and UTF-8 text beyond the signed short limit.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut w = Writer(vec![0x86, 0]);
@@ -646,19 +698,7 @@ impl Response<'_> {
                 object,
                 flags,
                 values,
-            } => {
-                if object.index < 0 || values.iter().any(|x| !(0.0..=1.0).contains(x)) {
-                    return Err(Error::Field);
-                }
-                w.0.extend([214, 1]);
-                w.0.extend(object.index.to_be_bytes());
-                object.square.write(&mut w)?;
-                w.0.extend(flags.map(u8::from));
-                w.0.push(0);
-                for value in values {
-                    w.0.extend(value.to_be_bytes());
-                }
-            }
+            } => return object.lamp(flags, None, values),
             Self::Halo {
                 player,
                 text,
@@ -714,7 +754,7 @@ impl Response<'_> {
                 w.0.push(0);
             }
             Self::Overlay { object, name } => {
-                if object.index < 0 || name.is_empty() {
+                if object.index < 0 {
                     return Err(Error::Field);
                 }
                 w.0.extend([211, 1]);
@@ -730,7 +770,7 @@ impl Response<'_> {
                 w.int(0);
             }
             Self::VehicleRemove(id) => {
-                if id.0 < 0 {
+                if !(0..i16::MAX).contains(&id.0) {
                     return Err(Error::Index);
                 }
                 w.0.push(76);

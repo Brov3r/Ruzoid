@@ -1,4 +1,8 @@
-//! Ordered single-item transfers involving loose objects, carried bags and dropped bags.
+//! Ordered single-item transfers involving loose objects, bags and vehicle cargo.
+
+mod vehicle;
+/// Direct single-item movement between one vehicle part and the root inventory.
+pub use vehicle::VehicleTransfer;
 
 use super::{Error, OnlineId, Reader, Square, Writer, take};
 use crate::equipment::{self, ActionId, Item, ItemId, Phase};

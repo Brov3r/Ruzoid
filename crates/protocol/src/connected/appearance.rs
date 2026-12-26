@@ -10,8 +10,17 @@ use crate::{
 };
 use std::sync::Arc;
 
+mod alarm;
+/// Idle schedule for the nonwearable clock in a version-253 item record.
+pub use alarm::Alarm;
 mod bags;
 mod cartons;
+mod effects;
+mod fields;
+mod lights;
+mod progress;
+mod rotation;
+mod wound;
 
 /// Version-253 ComboItem header, initialization and wet cooldown mask, and f32 zero.
 const HOUSEHOLD_FIELDS: [u8; 9] = [0x40, 0x02, 0, 0x20, 0, 0, 0, 0, 0];
@@ -30,6 +39,8 @@ struct Record {
     visual_len: usize,
     /// Base-qualified definition name.
     kind: String,
+    /// Full unequipped weight in thousandths, including any bag contents.
+    weight: u16,
     /// Canonical location from the server definition, empty for nonwearable items.
     location: String,
     /// Base and alternate texture indices in save order.
@@ -40,7 +51,7 @@ struct Record {
     bag: Option<Box<bags::Bag>>,
 }
 
-/// A validated garment, schoolbag, household item or carried carton. See [`Inventory`].
+/// A validated garment, schoolbag, supply, clock or carried carton. See [`Inventory`].
 ///
 /// Cloning shares immutable data for staging changes. Only the server
 /// may authorize transfer of an item between inventories.
@@ -59,7 +70,8 @@ impl Clothing {
     /// Reserve a positive instance `id` across the world before publishing the
     /// record. A schoolbag starts empty. Other clothing uses a white tint and
     /// leaves texture selection to the client except for the belt's base texture.
-    /// [Household items](crate::character::HOUSEHOLD_ITEMS) have no visual or slot.
+    /// [Household items](crate::character::HOUSEHOLD_ITEMS) and
+    /// [catalog supplies](Definitions::register_plain) have no visual or slot.
     ///
     /// # Errors
     ///
@@ -89,7 +101,13 @@ impl Clothing {
         if kind == bags::KEY {
             return Self::schoolbag(id, definitions);
         }
+        if let Some(registry) = definitions.plain.registry(kind) {
+            return Self::plain(id, registry, &HOUSEHOLD_FIELDS, definitions);
+        }
         let (registry, asset, _) = definitions.clothing.get(kind).ok_or(Error::Field)?;
+        if let Some((uses, _)) = lights::limits(kind) {
+            return Self::plain(id, *registry, &lights::fields(false, uses), definitions);
+        }
         if household_weight(kind).is_some() {
             return Self::plain(id, *registry, &HOUSEHOLD_FIELDS, definitions);
         }
@@ -115,21 +133,35 @@ impl Clothing {
             .clothing
             .iter()
             .filter(|(_, entry)| entry.0 == registry);
-        let (kind, (_, asset, location)) = entries.next().ok_or(Error::Field)?;
-        let valid = if kind == cartons::KEY {
-            cartons::sprite(fields).is_some()
-        } else {
-            household_weight(kind).is_some() && fields == HOUSEHOLD_FIELDS
-        };
-        if id.0 <= 0
-            || registry < 0
-            || entries.next().is_some()
-            || !asset.is_empty()
-            || !location.is_empty()
-            || !valid
-        {
+        if id.0 <= 0 || registry < 0 {
             return Err(Error::Field);
         }
+        let (kind, weight) = match (definitions.plain.record(registry), entries.next()) {
+            (Some((key, weight, _)), None)
+                if rotation::supply(fields) && !definitions.clothing.contains_key(key) =>
+            {
+                (key, weight)
+            }
+            (None, Some((key, (_, asset, location))))
+                if asset.is_empty() && location.is_empty() && entries.next().is_none() =>
+            {
+                if key == alarm::KEY && alarm::read(fields).is_some() {
+                    (key.as_str(), 1000)
+                } else if let Some((_, weight)) = lights::limits(key) {
+                    lights::read(key, fields).ok_or(Error::Field)?;
+                    (key.as_str(), weight)
+                } else if key == cartons::KEY && cartons::sprite(fields).is_some() {
+                    // Carried cartons never enter a bag.
+                    (key.as_str(), 0)
+                } else {
+                    let weight = household_weight(key)
+                        .filter(|_| rotation::supply(fields))
+                        .ok_or(Error::Field)?;
+                    (key.as_str(), weight * 100)
+                }
+            }
+            _ => return Err(Error::Field),
+        };
         let mut bytes = Vec::with_capacity(7 + fields.len());
         bytes.extend(registry.to_be_bytes());
         bytes.push(0xff);
@@ -143,6 +175,7 @@ impl Clothing {
                 fields: fields.to_vec(),
                 visual_len: 0,
                 kind: format!("Base.{kind}"),
+                weight,
                 location: String::new(),
                 textures: [-1; 2],
                 rgb: [255; 3],
@@ -182,13 +215,23 @@ impl Clothing {
         if id.0 <= 0 {
             return Err(Error::Field);
         }
-        if item.0 == HOUSEHOLD_FIELDS
-            || definitions
-                .clothing
-                .get(cartons::KEY)
-                .is_some_and(|entry| entry.0 == registry)
+        if rotation::supply(item.0)
+            || definitions.plain.record(registry).is_some()
+            || [cartons::KEY, alarm::KEY]
+                .iter()
+                .chain(&lights::KEYS)
+                .any(|key| {
+                    definitions
+                        .clothing
+                        .get(*key)
+                        .is_some_and(|entry| entry.0 == registry)
+                })
         {
-            return Self::plain(id, registry, item.0, definitions);
+            let plain = Self::plain(id, registry, item.0, definitions)?;
+            if depth > 0 && plain.lit() {
+                return Err(Error::Field);
+            }
+            return Ok(plain);
         }
         if definitions
             .clothing
@@ -206,8 +249,10 @@ impl Clothing {
         let kind = item.text()?;
         let key = kind.strip_prefix("Base.").ok_or(Error::Field)?;
         let (expected, asset, location) = definitions.clothing.get(key).ok_or(Error::Field)?;
-        if matches!(key, bags::KEY | cartons::KEY)
+        if matches!(key, bags::KEY | cartons::KEY | alarm::KEY)
+            || lights::KEYS.contains(&key)
             || household_weight(key).is_some()
+            || definitions.plain.registry(key).is_some()
             || flags & !6 != 9
             || registry != *expected
             || !item.text()?.is_empty()
@@ -250,6 +295,7 @@ impl Clothing {
                 bytes: record.to_vec(),
                 visual_len,
                 kind: kind.to_owned(),
+                weight: bags::garment_weight(kind),
                 location: location.clone(),
                 textures,
                 rgb,
@@ -262,6 +308,58 @@ impl Clothing {
     /// Returns this item's positive inventory identity. See [`Inventory`].
     pub fn id(&self) -> ItemId {
         self.record.id
+    }
+
+    /// Returns the full unequipped weight in thousandths, including any bag contents.
+    ///
+    /// The value comes from the authenticated item definition or the validated
+    /// bag record, independent of which hand, slot or container currently owns it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Clothing, Definitions}, equipment::ItemId};
+    /// let mut definitions = Definitions::default();
+    /// definitions.register_plain("Paperclip", 3407, 10)?;
+    /// let item = Clothing::loot(ItemId(1), "Paperclip", &definitions)?;
+    /// assert_eq!(item.weight_milli(), 10);
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn weight_milli(&self) -> u16 {
+        self.record.weight
+    }
+
+    /// Returns one member's unequipped weight in thousandths for a matching pair.
+    ///
+    /// Requires two distinct canonical plain records of the same dictionary type.
+    /// Returns absence for unsupported state, bags, clothing, cartons, aliases and
+    /// weights outside the reviewed range. The owner still verifies custody.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Clothing, Definitions}, equipment::ItemId};
+    /// let mut defs = Definitions::default();
+    /// defs.register_plain("Paperclip", 3407, 10)?;
+    /// let a = Clothing::loot(ItemId(1), "Paperclip", &defs)?;
+    /// let b = Clothing::loot(ItemId(2), "Paperclip", &defs)?;
+    /// assert_eq!(a.plain_pair_weight_milli(&b), Some(10));
+    /// assert_eq!(a.plain_pair_weight_milli(&a), None);
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn plain_pair_weight_milli(&self, other: &Self) -> Option<u16> {
+        let a = &self.record;
+        let b = &other.record;
+        (a.id != b.id
+            && self.flashlight().is_none()
+            && a.registry == b.registry
+            && a.kind == b.kind
+            && a.weight == b.weight
+            && (1..=15_000).contains(&a.weight)
+            && [a, b]
+                .iter()
+                .all(|v| v.fields == HOUSEHOLD_FIELDS && v.location.is_empty() && v.bag.is_none()))
+        .then_some(a.weight)
     }
 
     /// Borrows the item bytes without a size or group prefix. See [`Inventory`].
@@ -342,6 +440,7 @@ impl Clothing {
 }
 
 /// Immutable save sections retained across wear changes.
+#[derive(Clone)]
 struct Original {
     /// Character prefix up to the inventory group count.
     prefix: Vec<u8>,
@@ -351,6 +450,25 @@ struct Original {
     human_start: usize,
     /// Verified health, XP and post-equipment player settings.
     body: Body,
+}
+
+/// A non-owning identity for the immutable survivor data behind [Inventory].
+///
+/// See [Inventory::vitals_revision]. This token does not retain any inventory
+/// items or extend the lifetime of the saved survivor.
+pub struct VitalsRevision(
+    /// Keeps the identity unique even after the last owner releases the save.
+    std::sync::Weak<Original>,
+);
+
+/// Allows reuse of owner snapshots across equipment-only changes.
+impl VitalsRevision {
+    /// Returns whether `inventory` still has the same validated survivor record.
+    ///
+    /// See [Inventory::vitals_revision] for cache invalidation on a wound.
+    pub fn matches(&self, inventory: &Inventory) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&inventory.original))
+    }
 }
 
 /// A server-owned saved inventory with worn and held item references.
@@ -399,6 +517,51 @@ pub struct Inventory {
 
 /// Server-side ownership checks and persistent wear changes.
 impl Inventory {
+    /// Tracks the current saved health, XP, effects and statistics together.
+    ///
+    /// A mutation of the shared save detaches it from this revision. A
+    /// separately restored character always has a new identity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::Inventory, login::Error};
+    /// fn strike(player: &Inventory) -> Result<(), Error> {
+    ///     let version = player.vitals_revision();
+    ///     assert!(version.matches(player));
+    ///     let injured = player.with_window_wound(2, false, 15.0, 1.8)?;
+    ///     assert!(!version.matches(&injured));
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn vitals_revision(&self) -> VitalsRevision {
+        VitalsRevision(Arc::downgrade(&self.original))
+    }
+
+    /// Returns saved body-part health percentages in anatomy order. See [Inventory].
+    ///
+    /// The values are finite and bounded to zero through 100 inclusive.
+    /// Health is private to the owner unless an inspection is authorized.
+    pub fn health(&self) -> [f32; 17] {
+        self.body_parts().each_ref().map(|part| part.health)
+    }
+
+    /// Borrows the 17 saved body parts in anatomy order. See [Inventory].
+    ///
+    /// Use only for the owner and inspections with active consent.
+    pub fn body_parts(&self) -> &[crate::vitals::Part; 17] {
+        &self.original.body.parts
+    }
+
+    /// Reads the server-verified XP block for an owner snapshot. See [Inventory].
+    ///
+    /// # Errors
+    ///
+    /// Rejects records outside the supported [XP](crate::vitals::Xp) limits.
+    pub fn experience(&self) -> Result<crate::vitals::Xp, crate::vitals::Error> {
+        crate::vitals::Xp::from_record(&self.original.body.experience)
+    }
+
     /// Loads an owned inventory from a Ruzoid `character` and trusted `definitions`.
     ///
     /// Accepts the output of [`crate::character::initial`] and subsequent
@@ -410,7 +573,36 @@ impl Inventory {
     /// invalid dictionary or equipment references, incompatible layers, malformed
     /// fields and trailing data. Use [Self::restore_character] for older saves.
     pub fn from_character(character: &[u8], definitions: &Definitions) -> Result<Self, Error> {
-        let (inventory, displaced) = Self::restore_character(character, definitions)?;
+        Self::from_character_checked(character, definitions, |_, _| true)
+    }
+
+    /// Loads a `character` against `definitions` and an additional editor rule.
+    ///
+    /// The `allows` predicate receives the saved profession and up to 64 distinct
+    /// trait names, including automatic grants. It must have no side effects.
+    /// The remaining save may still be invalid when the predicate runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::from_character] and [Error::Field]
+    /// if the editor choices violate the caller's policy.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{character::{Definitions, Inventory}, login::Error};
+    /// fn load_default(save: &[u8], defs: &Definitions) -> Result<Inventory, Error> {
+    ///     Inventory::from_character_checked(save, defs, |job, traits| {
+    ///         job == "base:unemployed" && traits.is_empty()
+    ///     })
+    /// }
+    /// ```
+    pub fn from_character_checked(
+        character: &[u8],
+        definitions: &Definitions,
+        allows: impl FnOnce(&str, &[&str]) -> bool,
+    ) -> Result<Self, Error> {
+        let (inventory, displaced) = Self::read_character(character, definitions, allows)?;
         if displaced != 0 {
             return Err(Error::Field);
         }
@@ -441,6 +633,21 @@ impl Inventory {
     pub fn restore_character(
         character: &[u8],
         definitions: &Definitions,
+    ) -> Result<(Self, usize), Error> {
+        Self::read_character(character, definitions, |_, _| true)
+    }
+
+    /// Reads `character` using `definitions` and checks the design with `allows`.
+    ///
+    /// Returns an inventory and the number of conflicting layers displaced.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [Self::restore_character] errors and rejects disallowed choices.
+    fn read_character(
+        character: &[u8],
+        definitions: &Definitions,
+        allows: impl FnOnce(&str, &[&str]) -> bool,
     ) -> Result<(Self, usize), Error> {
         if character.len() > MAX_SAVE {
             return Err(Error::Length);
@@ -476,7 +683,8 @@ impl Inventory {
             .iter()
             .map(|item| item.record.location.as_str())
             .collect();
-        let (mut body, indices) = verified_xp(reader.0, &descriptor, &locations, definitions)?;
+        let (mut body, indices) =
+            verified_xp(reader.0, &descriptor, &locations, definitions, allows)?;
         let mut hands = [None; 2];
         for (hand, index) in hands.iter_mut().zip(indices) {
             if let Some(index) = index {
@@ -486,6 +694,12 @@ impl Inventory {
                 }
                 *hand = Some(item.id());
             }
+        }
+        if items
+            .iter()
+            .any(|item| item.lit() && !hands.contains(&Some(item.id())))
+        {
+            return Err(Error::Field);
         }
         let mut displaced = 0;
         for index in body.worn.drain(..) {
@@ -560,8 +774,24 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged if `id` is missing from the root or identifies a carton.
+    /// Leaves the inventory unchanged if `id` is missing from the root,
+    /// identifies a carton or would displace a powered light.
     pub fn equip(&mut self, id: ItemId, hand: Hand) -> Result<bool, Error> {
+        let [primary, secondary] = self.hands;
+        let other = |slot: Option<ItemId>| slot.filter(|&old| old != id && primary != secondary);
+        let next = match hand {
+            Hand::Primary => [Some(id), other(secondary)],
+            Hand::Secondary => [other(primary), Some(id)],
+            Hand::Both => [Some(id); 2],
+        };
+        if self
+            .hands
+            .iter()
+            .flatten()
+            .any(|&old| !next.contains(&Some(old)) && self.get(old).is_some_and(Clothing::lit))
+        {
+            return Err(Error::Field);
+        }
         let item = self
             .items
             .iter_mut()
@@ -570,13 +800,6 @@ impl Inventory {
         if item.carton_sprite().is_some() {
             return Err(Error::Field);
         }
-        let [primary, secondary] = self.hands;
-        let other = |slot: Option<ItemId>| slot.filter(|&old| old != id && primary != secondary);
-        let next = match hand {
-            Hand::Primary => [Some(id), other(secondary)],
-            Hand::Secondary => [other(primary), Some(id)],
-            Hand::Both => [Some(id); 2],
-        };
         let changed = self.hands != next;
         item.equipped = false;
         self.hands = next;
@@ -589,10 +812,10 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged if `id` is absent from the root inventory.
+    /// Leaves the inventory unchanged if `id` is absent or a powered light.
     pub fn clear_hands(&mut self, id: ItemId) -> Result<bool, Error> {
-        if self.get(id).is_none() {
-            return Err(Error::Index);
+        if self.get(id).ok_or(Error::Index)?.lit() {
+            return Err(Error::Field);
         }
         Ok(self.release(id))
     }
@@ -613,7 +836,9 @@ impl Inventory {
             + 12
             + body.before.len()
             + body.history.len()
+            + 12
             + body.after.len()
+            + body.crafts.size()
             + self
                 .items
                 .iter()
@@ -701,13 +926,16 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged if the instance is absent.
+    /// Leaves the inventory unchanged if the instance is absent or a powered light.
     pub fn take(&mut self, id: ItemId) -> Result<Clothing, Error> {
         let index = self
             .items
             .iter()
             .position(|item| item.id() == id)
             .ok_or(Error::Index)?;
+        if self.items.get(index).is_some_and(Clothing::lit) {
+            return Err(Error::Field);
+        }
         self.release(id);
         let mut item = self.items.remove(index);
         item.equipped = false;
@@ -720,9 +948,12 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// Leaves the inventory unchanged on a duplicate ID, more than 32 items
-    /// or a resulting save above 32 KiB.
+    /// Leaves the inventory unchanged on a powered light, a duplicate ID,
+    /// more than 32 items or a resulting save above 32 KiB.
     pub fn insert(&mut self, mut item: Clothing) -> Result<(), Error> {
+        if item.lit() {
+            return Err(Error::Field);
+        }
         bags::validate(self.ids().chain(item.ids()))?;
         if self.size() + 8 + item.record().len() > MAX_SAVE {
             return Err(Error::Length);
@@ -769,6 +1000,8 @@ impl Inventory {
             out.int(i32::from(*index));
         }
         out.0.extend_from_slice(&self.original.body.history);
+        out.0.extend(self.original.body.hours.to_be_bytes());
+        out.int(0);
         out.0
             .push(u8::try_from(self.worn_items().count()).map_err(|_| Error::Length)?);
         for (index, item) in self.items.iter().enumerate() {
@@ -785,6 +1018,7 @@ impl Inventory {
             out.0.extend(index.to_be_bytes());
         }
         out.0.extend_from_slice(&self.original.body.after);
+        self.original.body.crafts.write(&mut out, None)?;
         if out.0.len() > MAX_SAVE {
             return Err(Error::Length);
         }
@@ -962,6 +1196,17 @@ impl Inventory {
 
 /// Constructs observer data once per character load.
 impl Appearance {
+    /// Returns the saved forename and surname for an authorized observer.
+    ///
+    /// Both names borrow the original descriptor. See [`crate::connected::RemotePlayer`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects a malformed descriptor prefix or invalid names.
+    pub fn names(&self) -> Result<(&str, &str), Error> {
+        Descriptor::names(&self.visuals)
+    }
+
     /// Validates a server-generated `character` against the current world's `definitions`.
     ///
     /// Returns public appearance and XP fields for worn layers only.

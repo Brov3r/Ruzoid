@@ -263,3 +263,42 @@ fn malformed_messages() {
     assert!(Packet::Ready { width: 21 }.encode().is_err());
     assert!(Packet::decode_server(include_bytes!("fixtures/cooperative/missing.bin")).is_err());
 }
+
+/// Verifies both stock request stages and the conditional refusal fields.
+///
+/// # Errors
+///
+/// Propagates valid request or reply construction failures.
+///
+/// # Panics
+///
+/// Fails on slot confusion, missing reason, malformed input or accidental access.
+#[test]
+fn occupied_slots() -> Result<(), Error> {
+    use protocol::cooperative::occupied_reply;
+    for body in [
+        include_bytes!("fixtures/cooperative/connect.bin").as_slice(),
+        include_bytes!("fixtures/cooperative/ready.bin").as_slice(),
+    ] {
+        let denial = occupied_reply(body)?;
+        assert_eq!(&denial[..5], &[0x86, 0, 9, 0, 0]);
+        assert_eq!(
+            usize::from(u16::from_be_bytes([denial[5], denial[6]])),
+            denial.len() - 7
+        );
+        assert_eq!(&denial[7..], b"Primary character already connected.");
+        coverage::record(body);
+        for end in 0..body.len() {
+            assert!(occupied_reply(&body[..end]).is_err());
+        }
+        assert!(occupied_reply(&[body, &[0]].concat()).is_err());
+    }
+    for slot in 1..=3 {
+        let request = [0x86, 0, 8, 2, slot, slot, 13];
+        assert_eq!(&occupied_reply(&request)?[..5], &[0x86, 0, 9, 0, slot]);
+        assert!(Packet::decode_client(&request).is_err());
+    }
+    assert!(occupied_reply(&[0x86, 0, 8, 2, 1, 2, 13]).is_err());
+    assert!(occupied_reply(&[0x86, 0, 8, 2, 4, 4, 13]).is_err());
+    Ok(())
+}

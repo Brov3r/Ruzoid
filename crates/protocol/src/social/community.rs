@@ -185,3 +185,54 @@ pub fn tickets(items: &[Ticket<'_>]) -> Result<Vec<u8>, Error> {
     }
     Ok(w.0)
 }
+
+/// Encodes an offer from online `sender` to `destination` using a saved `item`.
+///
+/// The caller checks the active pair and root inventory ownership. The length
+/// covers just the version-253 record, including any item-specific suffix.
+///
+/// # Errors
+///
+/// Rejects an invalid or repeated participant, a nonpositive instance ID,
+/// a container or a record outside the supported 1–4096 byte range.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{character::{Clothing, Definitions}, connected::OnlineId,
+///     equipment::ItemId, social::trade_offer};
+/// let mut defs = Definitions::default();
+/// defs.register_plain("Paperclip", 3407, 10)?;
+/// let item = Clothing::loot(ItemId(100), "Paperclip", &defs)?;
+/// let offer = trade_offer(OnlineId(8), OnlineId(4), &item)?;
+/// assert_eq!(&offer[11..], item.record());
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+pub fn trade_offer(
+    sender: crate::connected::OnlineId,
+    destination: crate::connected::OnlineId,
+    item: &crate::character::Clothing,
+) -> Result<Vec<u8>, Error> {
+    let record = item.record();
+    if sender == destination
+        || ![sender, destination]
+            .iter()
+            .all(|id| (0..1024).contains(&id.0))
+        || item.id().0 <= 0
+        || item.is_bag()
+        || item.carton_sprite().is_some()
+        || !(1..=4096).contains(&record.len())
+    {
+        return Err(Error::Field);
+    }
+    let mut w = envelope(264);
+    w.0.extend(sender.0.to_be_bytes());
+    w.0.extend(destination.0.to_be_bytes());
+    w.0.extend(
+        i32::try_from(record.len())
+            .map_err(|_| Error::Field)?
+            .to_be_bytes(),
+    );
+    w.0.extend_from_slice(record);
+    Ok(w.0)
+}

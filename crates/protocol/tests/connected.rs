@@ -8,6 +8,64 @@ use protocol::{
     login::Error,
 };
 
+/// Changes only the ten verified safety bytes in owner and observer introductions.
+///
+/// # Errors
+///
+/// Propagates valid profile, notification and introduction encoding failures.
+///
+/// # Panics
+///
+/// Fails on an incorrect flag, timer, field boundary or accepted invalid timer.
+#[test]
+fn safety_in_introductions() -> Result<(), Error> {
+    use protocol::connected::Safety;
+    let local = new_player();
+    let (save, definitions) = survivor()?;
+    let appearance = Appearance::from_character(&save, &definitions)?;
+    let remote = RemotePlayer {
+        online_id: OnlineId(4),
+        bare_hands: BareHandsId(101),
+        position: [1201.5, 3400.25, 0.0],
+        username: "Second",
+        hours_survived: 0.125,
+        appearance: &appearance,
+    };
+    let state = Safety {
+        enabled: false,
+        toggle: 1.5,
+        ..Safety::default()
+    };
+    let observed = include_bytes!("fixtures/cooperative/safety-remote.bin");
+    assert_eq!(state.notification(OnlineId(4))?, observed);
+    let mut expected = local.encode()?;
+    expected[286..296].copy_from_slice(&observed[5..]);
+    assert_eq!(local.encode_with_safety(state)?, expected);
+    let mut expected = remote.encode()?;
+    // The sanitized remote account name is two bytes shorter than M3753.
+    expected[468..478].copy_from_slice(&observed[5..]);
+    assert_eq!(remote.encode_with_safety(state)?, expected);
+    for timer in [-1.0, f32::NAN, f32::INFINITY] {
+        assert!(
+            local
+                .encode_with_safety(Safety {
+                    cooldown: timer,
+                    ..state
+                })
+                .is_err()
+        );
+        assert!(
+            remote
+                .encode_with_safety(Safety {
+                    toggle: timer,
+                    ..state
+                })
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
 /// Returns the independent inputs corresponding to the sanitized A697 response.
 fn new_player() -> ConnectedPlayer<'static> {
     ConnectedPlayer {
@@ -211,6 +269,22 @@ fn remote_survivor() -> Result<(), Error> {
     }
     assert_eq!(body, captured);
     coverage::record(captured);
+    let mut preferences =
+        remote.encode_with_preferences(Default::default(), [0.25, 0.5, 0.0], [false, true])?;
+    for start in [86, 558] {
+        preferences[start..start + 27].rotate_left(14);
+    }
+    let mut expected = captured.to_vec();
+    let offset = expected.len() - 31;
+    expected[offset..offset + 14].copy_from_slice(b"\x3e\x80\0\0\x3f\0\0\0\0\0\0\0\0\x01");
+    assert_eq!(preferences, expected);
+    for value in [f32::NAN, f32::INFINITY, -0.5, 1.01] {
+        assert!(
+            remote
+                .encode_with_preferences(Default::default(), [1.0, value, 0.0], [true, false])
+                .is_err()
+        );
+    }
     let invalid = RemotePlayer {
         online_id: OnlineId(-1),
         ..remote

@@ -339,6 +339,19 @@ pub(super) struct Descriptor<'a> {
 
 /// Shared descriptor parsing for character creation and observer introductions.
 impl<'a> Descriptor<'a> {
+    /// Borrows the forename and surname from the descriptor prefix in `visuals`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an invalid descriptor ID, truncated names or malformed UTF-8.
+    pub(super) fn names(visuals: &'a [u8]) -> Result<(&'a str, &'a str), Error> {
+        let mut reader = Reader(visuals);
+        if reader.int()? < 0 {
+            return Err(Error::Field);
+        }
+        Ok((reader.name()?, reader.name()?))
+    }
+
     /// Consumes one descriptor from `reader`, borrowing the variable-length fields.
     ///
     /// # Errors

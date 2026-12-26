@@ -45,6 +45,61 @@ pub struct BareHandsId(
     pub i32,
 );
 
+/// Server-owned PvP protection shared by both introductions and ID 23.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::connected::{OnlineId, Safety};
+/// let off = Safety { enabled: false, toggle: 2.0, ..Safety::default() };
+/// assert_eq!(off.notification(OnlineId(4))?.len(), 15);
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Safety {
+    /// Current protection, including during a pending transition.
+    pub enabled: bool,
+    /// Protection immediately before the most recent toggle.
+    pub previous: bool,
+    /// Remaining combat cooldown in real seconds.
+    pub cooldown: f32,
+    /// Remaining toggle delay in real seconds.
+    pub toggle: f32,
+}
+
+/// Fresh survivors begin protected with no pending timers.
+impl Default for Safety {
+    /// Returns the initial state captured in the local and observer replies.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            previous: true,
+            cooldown: 0.0,
+            toggle: 0.0,
+        }
+    }
+}
+
+/// Uses the same two flags and two timer fields in IDs 7 and 23.
+impl Safety {
+    /// Encodes the reliable unordered ID 23 notification for `player`. See [Safety].
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid player IDs or negative or nonfinite timers.
+    pub fn notification(self, player: OnlineId) -> Result<Vec<u8>, Error> {
+        crate::cooperative::Packet::Safety {
+            player: Some(player),
+            enabled: self.enabled,
+            previous: self.previous,
+            cooldown: self.cooldown,
+            toggle: self.toggle,
+        }
+        .encode()
+        .map_err(|_| Error::Field)
+    }
+}
+
 /// World clock snapshot for the local reply. See the [module example](crate::connected).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GameTime {
@@ -163,6 +218,9 @@ pub struct Appearance {
 /// };
 /// let body = player.encode()?;
 /// assert_eq!(&body[..5], &[0x86, 0, 7, 0, 4]);
+/// let changed = player.encode_with_preferences(Default::default(), [0.0, 0.5, 1.0], [false, true])?;
+/// assert_eq!(body.len(), changed.len());
+/// assert_ne!(body, changed);
 /// # Ok::<(), Error>(())
 /// ```
 pub struct RemotePlayer<'a> {
@@ -191,6 +249,36 @@ impl RemotePlayer<'_> {
     /// Rejects invalid online IDs, malformed or oversized account names,
     /// invalid world coordinates or invalid survival hours.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with_safety(Safety::default())
+    }
+
+    /// Introduces the player with the server's current `safety`. See [RemotePlayer].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [Self::encode] and rejects invalid timers.
+    pub fn encode_with_safety(&self, safety: Safety) -> Result<Vec<u8>, Error> {
+        self.encode_with_preferences(safety, [1.0; 3], [true, false])
+    }
+
+    /// Introduces the survivor with the current `safety` and public preferences.
+    ///
+    /// The `speech` components are normalized red, green and blue. The `faction`
+    /// pair specifies tag display followed by faction PvP. See [RemotePlayer].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [Self::encode_with_safety] and rejects a nonfinite
+    /// or out-of-range speech component.
+    pub fn encode_with_preferences(
+        &self,
+        safety: Safety,
+        speech: [f32; 3],
+        faction: [bool; 2],
+    ) -> Result<Vec<u8>, Error> {
+        if !speech.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err(Error::Field);
+        }
         validate(
             self.online_id,
             self.position,
@@ -211,6 +299,11 @@ impl RemotePlayer<'_> {
             self.username,
             self.hours_survived,
             Some(self.appearance),
+            Preferences {
+                safety,
+                speech,
+                faction,
+            },
         )?;
         Ok(w.0)
     }
@@ -229,6 +322,15 @@ impl ConnectedPlayer<'_> {
     /// control characters, invalid world coordinates, clock or survival hours,
     /// and unrepresentable wire lengths. No partial envelope is returned.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with_safety(Safety::default())
+    }
+
+    /// Introduces the owner with the restored `safety`. See [ConnectedPlayer].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [Self::encode] and rejects invalid timers.
+    pub fn encode_with_safety(&self, safety: Safety) -> Result<Vec<u8>, Error> {
         validate(
             self.online_id,
             self.position,
@@ -250,6 +352,11 @@ impl ConnectedPlayer<'_> {
             self.username,
             self.hours_survived,
             None,
+            Preferences {
+                safety,
+                speech: [1.0; 3],
+                faction: [true, false],
+            },
         )?;
         Ok(w.0)
     }
@@ -285,14 +392,24 @@ fn validate(
     Ok(())
 }
 
+/// Verified session fields shared by both introduction variants.
+struct Preferences {
+    /// Current protection state with remaining timers.
+    safety: Safety,
+    /// Normalized speech RGB, independent of the tag color.
+    speech: [f32; 3],
+    /// Display the tag and permit faction PvP, respectively.
+    faction: [bool; 2],
+}
+
 /// Adds identity, role and survivor fields to `w` after the variant-specific header.
 ///
 /// Writes the server's `bare_hands`, `position`, `username` and `hours_survived`.
-/// Only observers receive the two extra blocks from `appearance`.
+/// Both variants carry `preferences`. Only observers receive the two extra blocks from `appearance`.
 ///
 /// # Errors
 ///
-/// Discard the partial envelope if a string does not fit its signed wire length.
+/// Discard the partial envelope on invalid string lengths or safety timers.
 fn write_survivor(
     w: &mut Writer,
     bare_hands: BareHandsId,
@@ -300,7 +417,13 @@ fn write_survivor(
     username: &str,
     hours_survived: f64,
     appearance: Option<&Appearance>,
+    preferences: Preferences,
 ) -> Result<(), Error> {
+    let Preferences {
+        safety,
+        speech,
+        faction,
+    } = preferences;
     w.int(bare_hands.0);
     for coordinate in position {
         w.0.extend(coordinate.to_be_bytes());
@@ -309,8 +432,16 @@ fn write_survivor(
     if let Some(fields) = appearance {
         w.0.extend_from_slice(&fields.visuals);
     }
-    w.0.extend([1, 1]); // Safety is enabled, including the previous state.
-    w.0.extend([0; 8]); // No safety cooldown or toggle in progress.
+    if !safety.cooldown.is_finite()
+        || safety.cooldown < 0.0
+        || !safety.toggle.is_finite()
+        || safety.toggle < 0.0
+    {
+        return Err(Error::Field);
+    }
+    w.0.extend([u8::from(safety.enabled), u8::from(safety.previous)]);
+    w.0.extend(safety.cooldown.to_be_bytes());
+    w.0.extend(safety.toggle.to_be_bytes());
     w.int(0); // No cheats.
     user_role(w)?;
     w.int(0); // No extra flags.
@@ -323,8 +454,9 @@ fn write_survivor(
     w.0.extend(hours_survived.to_be_bytes());
     w.int(0); // No kills in the initial character store.
     w.utf(username)?;
-    w.0.extend_from_slice(white.as_flattened());
-    w.0.extend([1, 0, 1]); // Show tag, faction PvP off, auto-drink on.
+    w.0.extend_from_slice(speech.map(f32::to_be_bytes).as_flattened());
+    w.0.extend(faction.map(u8::from));
+    w.0.push(1); // Auto-drink on.
     w.int(0); // No attachments.
     // Both captured variants have zero remote levels, independently of XP.
     w.0.extend([0; 12]);

@@ -57,7 +57,7 @@ pub struct Snapshot {
 pub enum State {
     /// Game ID 27, a selected subset of the 24 ordered statistics.
     StatsDelta {
-        /// Observed mask selecting one, six or seven fields.
+        /// Observed or script-selected mask for one, six or seven fields.
         mask: u32,
         /// One float per selected statistic, in ascending bit order.
         values: Vec<f32>,
@@ -117,10 +117,10 @@ pub enum State {
 ///
 /// # Errors
 ///
-/// Rejects masks outside the three observed stat updates.
+/// Rejects masks outside the three observed updates and the treatment script.
 fn stat_count(mask: u32) -> Result<usize, Error> {
     match mask {
-        8 => Ok(1),
+        8 | 0x100 => Ok(1),
         0xa1098 => Ok(6),
         0xa029a => Ok(7),
         _ => Err(Error::Unsupported),

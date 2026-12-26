@@ -2,6 +2,46 @@
 
 mod coverage;
 
+/// Checks the source-derived bulb-present branch for the red table lamp.
+///
+/// # Errors
+///
+/// Propagates valid ID 214 encoding errors.
+///
+/// # Panics
+///
+/// Fails on a missing bulb flag, wrong type, color conversion, battery
+/// setting or unsupported map address. No synthetic bytes count as coverage.
+#[test]
+fn table_lamp_settings() -> Result<(), Error> {
+    let mut lamp = Object {
+        square: Square {
+            x: 10772,
+            y: 10274,
+            z: 0,
+        },
+        index: 3,
+    };
+    let rgb = [181, 45, 70];
+    let mut expected = vec![
+        0x86, 0, 214, 1, 0, 3, 0, 0, 42, 20, 0, 0, 40, 34, 0, 1, 1, 0, 0, 1, 0, 14,
+    ];
+    expected.extend(b"Base.LightBulb");
+    expected.extend([
+        0, 0, 0, 0, 57, 131, 18, 111, 63, 53, 181, 182, 62, 52, 180, 181, 62, 140, 140, 141,
+    ]);
+    assert_eq!(lamp.table_lamp(rgb)?, expected);
+    lamp.index = -1;
+    assert!(lamp.table_lamp(rgb).is_err());
+    lamp.index = 3;
+    lamp.square.z = 32;
+    assert!(lamp.table_lamp(rgb).is_err());
+    lamp.square.z = 0;
+    lamp.square.x = 65536;
+    assert!(lamp.table_lamp(rgb).is_err());
+    Ok(())
+}
+
 /// Submissions distinguish online claimants and zone bounds, and lights omit absent bulbs.
 ///
 /// # Errors

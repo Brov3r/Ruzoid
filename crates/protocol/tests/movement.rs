@@ -23,6 +23,79 @@ const PATH: &[u8; 55] = include_bytes!("fixtures/movement-path.bin");
 /// N34811 with one idle variable and a distinct synthetic waypoint.
 const IDLE_PATH: &[u8; 50] = include_bytes!("fixtures/movement-idle-path.bin");
 
+/// Checks the common payload inherited by the two movement packet classes.
+///
+/// The ordinal substitution is synthetic and never adds coverage for ID 14.
+///
+/// # Errors
+///
+/// Propagates an unexpected difference between the two layouts.
+///
+/// # Panics
+///
+/// Fails on mismatched position, animation, framing or accepted spoofed slot.
+#[test]
+fn shared_motion_payload() -> Result<(), Error> {
+    for source in [
+        IDLE.as_slice(),
+        WALK,
+        PREDICT,
+        ZERO_SPEED,
+        IDLE_PREDICT,
+        SHORT_STEP,
+        PATH,
+        IDLE_PATH,
+    ] {
+        let mut sample = source.to_vec();
+        let expected = Motion::decode(source)?.encode(OnlineId(4))?;
+        assert_eq!(
+            Motion::decode_unreliable(source).unwrap_err(),
+            Error::Message
+        );
+        sample[2] = 14;
+        assert_eq!(
+            Motion::decode_unreliable(&sample)?.encode(OnlineId(4))?,
+            expected
+        );
+        for end in 0..sample.len() {
+            assert!(Motion::decode_unreliable(&sample[..end]).is_err());
+        }
+        sample.push(0);
+        assert!(Motion::decode_unreliable(&sample).is_err());
+        sample.pop();
+        sample[4] = 1;
+        assert!(matches!(
+            Motion::decode_unreliable(&sample),
+            Err(Error::Slot)
+        ));
+    }
+    Ok(())
+}
+
+/// Locates both run flags with and without a waypoint.
+///
+/// # Errors
+///
+/// Propagates an unexpected rejection of a fixture.
+///
+/// # Panics
+///
+/// Fails if another state bit is treated as running or the relay alters a bit.
+#[test]
+fn running_and_sprinting() -> Result<(), Error> {
+    for (sample, offset) in [(IDLE.as_slice(), 31), (PATH.as_slice(), 39)] {
+        assert!(!Motion::decode(sample)?.running());
+        for flags in [8_u16, 16, 24, 0xffe7] {
+            let mut body = sample.to_vec();
+            body[offset..offset + 2].copy_from_slice(&flags.to_be_bytes());
+            let motion = Motion::decode(&body)?;
+            assert_eq!(motion.running(), flags != 0xffe7);
+            assert_eq!(&motion.encode(OnlineId(4))?[5..], &body[5..]);
+        }
+    }
+    Ok(())
+}
+
 /// Preserves the reported coordinates even with nonzero speed and prediction.
 ///
 /// # Errors

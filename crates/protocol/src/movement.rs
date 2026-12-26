@@ -132,7 +132,7 @@ pub struct Motion {
     speed: f32,
     /// Prediction distance in eighths of a tile.
     distance: u8,
-    /// Opaque player state flags in wire order.
+    /// Player state flags in network byte order.
     flags: [u8; 2],
     /// Validated animation values for this report.
     animation: Animation,
@@ -150,12 +150,46 @@ impl Motion {
     /// Rejects other envelopes or slots, unsupported prediction and animation
     /// layouts, invalid numbers, unsupported trailers and length mismatches.
     pub fn decode(body: &[u8]) -> Result<Self, Error> {
-        let mut input = body.strip_prefix(&[0x86, 0, 13]).ok_or(Error::Message)?;
+        let input = body.strip_prefix(&[0x86, 0, 13]).ok_or(Error::Message)?;
+        Self::report(input)
+    }
+
+    /// Reads the unreliable player report `body` with the same primary-slot rules as [Self::decode].
+    ///
+    /// The caller performs authority and time checks before using the report.
+    /// The reliable-only decoder continues to reject ID 14.
+    ///
+    /// # Errors
+    ///
+    /// Rejects any other envelope or unsupported position, flags, animation or slot.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::movement::Motion;
+    /// let mut body = *include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+    ///     "/tests/fixtures/movement-walk.bin"));
+    /// let position = Motion::decode(&body)?.position();
+    /// body[2] = 14;
+    /// assert_eq!(Motion::decode_unreliable(&body)?.position(), position);
+    /// # Ok::<(), protocol::movement::Error>(())
+    /// ```
+    pub fn decode_unreliable(body: &[u8]) -> Result<Self, Error> {
+        let input = body.strip_prefix(&[0x86, 0, 14]).ok_or(Error::Message)?;
+        Self::report(input)
+    }
+
+    /// Reads the shared primary-slot payload in `input` without allocating.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent length, position, prediction or animation data.
+    fn report(mut input: &[u8]) -> Result<Self, Error> {
         let [high, low, prediction] = take(&mut input).map_err(|_| Error::Length)?;
         if [high, low] != [0, 0] {
             return Err(Error::Slot);
         }
-        match (prediction, body.len()) {
+        match (prediction, input.len() + 6) {
             (0 | 1, 42 | 47) | (2, 50 | 55) => {}
             (0 | 1, _) => return Err(Error::Length),
             _ => return Err(Error::Unsupported),
@@ -228,6 +262,14 @@ impl Motion {
     /// See the [module example](crate::movement).
     pub fn position(&self) -> [f32; 3] {
         self.position
+    }
+
+    /// Reports whether the client signals running or sprinting.
+    ///
+    /// Use this hint to interrupt a timed action after accepting the movement.
+    /// It does not authorize speed or displacement. See the [module example](crate::movement).
+    pub fn running(&self) -> bool {
+        u16::from_be_bytes(self.flags) & 0x0018 != 0
     }
 
     /// Builds the observer's PlayerUpdateReliable envelope for the moving player's `id`.

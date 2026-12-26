@@ -4,6 +4,7 @@ mod coverage;
 
 use protocol::{
     connected::OnlineId,
+    objects::{DoorReport, Object, Square},
     services::{Clock, Player, Query, Sound, players, roster, user_role},
     state::Transition,
 };
@@ -24,6 +25,10 @@ macro_rules! sample {
 fn locked_door_report() {
     use protocol::reference::{Direction::Client, Value::*, decode, encode};
     let body = sample!("197-v721");
+    let report = DoorReport::decode(body).unwrap();
+    assert!(report.locked && report.key_locked && report.tried_locked);
+    assert!(!report.open && !report.tried_barricaded);
+    assert_eq!(report.player, Some(OnlineId(0)));
     let fields = decode(body, Client).unwrap();
     assert!(
         fields
@@ -52,6 +57,222 @@ fn locked_door_report() {
         let mut bad = body.to_vec();
         bad[offset] = byte;
         assert!(decode(&bad, Client).is_err(), "offset {offset}");
+    }
+}
+
+/// Checks both reliable messages from the same passage independently.
+///
+/// # Panics
+///
+/// Fails if a field, address, player or packet boundary changes.
+#[test]
+fn solo_door_passage() {
+    for (body, open) in [
+        (sample!("197-solo-375-closed"), false),
+        (sample!("197-solo-375-open"), true),
+    ] {
+        assert_eq!(
+            DoorReport::decode(body).unwrap(),
+            DoorReport {
+                object: Object {
+                    square: Square {
+                        x: 10768,
+                        y: 10267,
+                        z: 0,
+                    },
+                    index: 3,
+                },
+                open,
+                locked: false,
+                key_locked: false,
+                tried_locked: false,
+                tried_barricaded: false,
+                health: 500,
+                player: Some(OnlineId(4)),
+            }
+        );
+        let object = Object {
+            square: Square {
+                x: 10768,
+                y: 10267,
+                z: 0,
+            },
+            index: 3,
+        };
+        assert_eq!(
+            DoorReport::unlocked(object, open, OnlineId(4)).unwrap(),
+            body
+        );
+        assert_eq!(
+            DoorReport::map_state(object, open, Some(OnlineId(4))).unwrap(),
+            body
+        );
+        boundaries(body, |candidate| DoorReport::decode(candidate).is_err());
+        coverage::record(body);
+    }
+}
+
+/// Restricts observer updates to known ordinary indices and actual player identities.
+///
+/// # Panics
+///
+/// Fails if an invalid actor or out-of-scope door can be published.
+#[test]
+fn door_publication_bounds() {
+    let mut object = Object {
+        square: Square { x: 8, y: 12, z: 0 },
+        index: 2,
+    };
+    for player in [-1, 1024] {
+        assert!(DoorReport::unlocked(object, false, OnlineId(player)).is_err());
+    }
+    assert!(DoorReport::unlocked(object, false, OnlineId(1023)).is_ok());
+    for index in [-1, 1, 4, 258] {
+        assert!(DoorReport::unlocked(Object { index, ..object }, true, OnlineId(0)).is_err());
+    }
+    object.square.z = 1;
+    assert!(DoorReport::unlocked(object, true, OnlineId(0)).is_err());
+    object.square = Square { x: -1, y: 0, z: 0 };
+    assert!(DoorReport::unlocked(object, true, OnlineId(0)).is_err());
+}
+
+/// Rejects invalid fields and variants before a report can be interpreted.
+///
+/// # Panics
+///
+/// Fails on acceptance of an invalid field or a misread sentinel.
+#[test]
+fn door_report_bounds() {
+    let body = sample!("197-solo-375-open");
+    for (offset, value) in [
+        (0, 0),
+        (2, 198),
+        (3, 255),
+        (8, 1),
+        (12, 1),
+        (14, 32),
+        (15, 128),
+        (16, 0),
+        (17, 1),
+        (18, 18),
+        (19, 2),
+        (20, 2),
+        (21, 2),
+        (22, 2),
+        (23, 2),
+        (24, 128),
+        (28, 4),
+        (28, 255),
+        (30, 1),
+    ] {
+        let mut bad = body.to_vec();
+        bad[offset] = value;
+        assert!(DoorReport::decode(&bad).is_err(), "offset {offset}");
+    }
+    let mut anonymous = body.to_vec();
+    anonymous[28..30].fill(255);
+    assert_eq!(DoorReport::decode(&anonymous).unwrap().player, None);
+}
+
+/// A four-part garage report includes the clicked part before the neighbors.
+///
+/// # Panics
+///
+/// Fails on a wrong part order or acceptance of a duplicate, gap or malformed record.
+#[test]
+fn garage_reports() {
+    use protocol::reference::{Direction::Client, Value::*, decode, encode};
+    for (body, open, ys) in [
+        (
+            sample!("197-garage-open"),
+            true,
+            [10262, 10263, 10261, 10260],
+        ),
+        (
+            sample!("197-garage-closed"),
+            false,
+            [10263, 10262, 10261, 10260],
+        ),
+    ] {
+        let mut fields = vec![
+            I32(10769),
+            I32(ys[0]),
+            I32(0),
+            I8(1),
+            Bool(true),
+            U8(0),
+            U8(17),
+            Bool(open),
+            Bool(false),
+            Bool(false),
+            Bool(false),
+            Bool(false),
+            I32(500),
+            I16(4),
+            Bool(true),
+            U8(4),
+        ];
+        for y in ys {
+            fields.extend([U8(1), I16(1), I32(10769), I32(y), I8(0)]);
+        }
+        assert!(decode(body, Client).unwrap() == fields);
+        assert_eq!(encode(197, Client, &fields).unwrap(), body);
+        boundaries(body, |candidate| decode(candidate, Client).is_err());
+        assert!(DoorReport::decode(body).is_err());
+        coverage::record(body);
+        for (offset, value) in [
+            (31, 255),
+            (32, 0),
+            (34, 2),
+            (38, 0),
+            (42, 0),
+            (43, 1),
+            (54, 0),
+        ] {
+            let mut bad = body.to_vec();
+            bad[offset] = value;
+            assert!(decode(&bad, Client).is_err(), "offset {offset}");
+        }
+        let mut duplicate = body.to_vec();
+        duplicate.copy_within(32..44, 44);
+        assert!(decode(&duplicate, Client).is_err());
+    }
+}
+
+/// Separates stove activation from timer and temperature settings.
+///
+/// # Panics
+///
+/// Fails on changed field widths, invalid activation or nonfinite temperature.
+#[test]
+fn oven_reports() {
+    use protocol::reference::{Direction::Client, Value::*, decode, encode};
+    for (body, timer) in [
+        (sample!("197-oven-zero"), 0),
+        (sample!("197-oven-timer"), 3000),
+    ] {
+        let fields = [
+            I32(10770),
+            I32(10268),
+            I32(0),
+            I8(1),
+            Bool(true),
+            U8(0),
+            U8(16),
+            I32(timer),
+            F32(50.0),
+        ];
+        assert!(decode(body, Client).unwrap() == fields);
+        assert_eq!(encode(197, Client, &fields).unwrap(), body);
+        boundaries(body, |candidate| decode(candidate, Client).is_err());
+        assert!(DoorReport::decode(body).is_err());
+        coverage::record(body);
+        let mut bad = body.to_vec();
+        bad[17] = 2;
+        assert!(decode(&bad, Client).is_err());
+        bad[17] = 0;
+        bad[23..].copy_from_slice(&f32::NAN.to_be_bytes());
+        assert!(decode(&bad, Client).is_err());
     }
 }
 
@@ -211,6 +432,37 @@ fn boundaries(body: &[u8], invalid: impl Fn(&[u8]) -> bool) {
         assert!(invalid(&body[..n]), "prefix {n}");
     }
     assert!(invalid(&[body, &[0]].concat()));
+}
+
+/// Verifies the reliable one-shot shove sound from the solo action run.
+///
+/// # Panics
+///
+/// Fails on an incorrect attachment, cue, flag, length or player substitution.
+#[test]
+fn solo_shove_sound() {
+    let body = sample!("177-solo-shove");
+    let sound = Sound::decode(body).unwrap();
+    assert_eq!(
+        sound,
+        Sound {
+            player: OnlineId(4),
+            cue: "AttackShove",
+            stop: None,
+            material: false,
+        }
+    );
+    assert_eq!(sound.encode(OnlineId(4)).unwrap(), body);
+    let mut rebuilt = body.to_vec();
+    rebuilt[4..6].copy_from_slice(&12_i16.to_be_bytes());
+    assert_eq!(sound.encode(OnlineId(12)).unwrap(), rebuilt);
+    boundaries(body, |bytes| Sound::decode(bytes).is_err());
+    for (offset, value) in [(3, 0), (4, 255), (7, 12), (19, 8)] {
+        let mut bad = body.to_vec();
+        bad[offset] = value;
+        assert!(Sound::decode(&bad).is_err());
+    }
+    coverage::record(body);
 }
 
 /// Checks the observed wave names and stages, sound cues and proximity route.
@@ -430,4 +682,34 @@ fn state_transitions() {
     let mut unknown = sample!("87-n477").to_vec();
     unknown[20] = b'X';
     assert!(Transition::decode(&unknown).is_err());
+}
+
+/// Exercises the actor sentinel and bounds of indexed state delivery.
+///
+/// # Panics
+///
+/// Fails on any lost signed floor or ordinal, or acceptance of invalid addresses.
+#[test]
+fn indexed_door_state_limits() {
+    let mut object = Object {
+        square: Square { x: 8, y: 12, z: 0 },
+        index: 1,
+    };
+    for (z, index) in [(-32, 1), (31, 127)] {
+        object.square.z = z;
+        object.index = index;
+        let bytes = DoorReport::map_state(object, false, None).unwrap();
+        assert_eq!(&bytes[28..30], &(-1_i16).to_be_bytes());
+        let report = DoorReport::decode(&bytes).unwrap();
+        assert_eq!(report.object, object);
+        assert!(report.player.is_none());
+    }
+    for id in [-1, 1024] {
+        assert!(DoorReport::map_state(object, true, Some(OnlineId(id))).is_err());
+    }
+    for (z, index) in [(-33, 3), (32, 3), (1, 0), (1, 128)] {
+        object.square.z = z;
+        object.index = index;
+        assert!(DoorReport::map_state(object, true, None).is_err());
+    }
 }

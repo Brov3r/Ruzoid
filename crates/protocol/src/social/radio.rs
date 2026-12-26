@@ -230,12 +230,48 @@ impl Wave<'_> {
 ///
 /// Rejects invalid world positions, negative indices and fractions outside 0 through 1.
 pub fn power(position: [i32; 3], object: i32, fraction: f32) -> Result<Vec<u8>, Error> {
+    if !(0.0..=1.0).contains(&fraction) {
+        return Err(Error::Field);
+    }
+    let mut w = receiver(position, object)?;
+    w.0.extend(3_i16.to_be_bytes());
+    w.0.extend(fraction.to_be_bytes());
+    Ok(w.0)
+}
+
+/// Encodes the `on` switch of a stationary receiver at tile `position` and `object` index.
+///
+/// The remaining charge is reported separately by [power].
+///
+/// # Errors
+///
+/// Rejects an invalid tile, floor or negative object index.
+///
+/// # Examples
+///
+/// ```
+/// let off = protocol::social::radio_switch([10, 12, 0], 1, false)?;
+/// assert_eq!(off.len(), 23);
+/// # Ok::<(), protocol::login::Error>(())
+/// ```
+pub fn radio_switch(position: [i32; 3], object: i32, on: bool) -> Result<Vec<u8>, Error> {
+    let mut w = receiver(position, object)?;
+    w.0.extend(0_i16.to_be_bytes());
+    w.0.push(u8::from(on));
+    Ok(w.0)
+}
+
+/// Starts a world receiver update for `object` at XYZ tile `position`.
+///
+/// # Errors
+///
+/// Rejects coordinates outside the map, unsupported floors and negative indices.
+fn receiver(position: [i32; 3], object: i32) -> Result<Writer, Error> {
     let [x, y, z] = position;
     if !(0..65536).contains(&x)
         || !(0..65536).contains(&y)
         || !(-32..=31).contains(&z)
         || object < 0
-        || !(0.0..=1.0).contains(&fraction)
     {
         return Err(Error::Field);
     }
@@ -244,7 +280,5 @@ pub fn power(position: [i32; 3], object: i32, fraction: f32) -> Result<Vec<u8>, 
     for value in [x, y, z, object] {
         w.int(value);
     }
-    w.0.extend(3_i16.to_be_bytes());
-    w.0.extend(fraction.to_be_bytes());
-    Ok(w.0)
+    Ok(w)
 }

@@ -32,6 +32,33 @@ pub struct Xp {
 
 /// Converts only observed server XP without active multipliers.
 impl Xp {
+    /// Decodes one complete version-253 experience `record` without an envelope.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or trailing fields and unsupported XP variants.
+    pub(crate) fn from_record(record: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader(record);
+        let xp = Self::read(&mut reader)?;
+        if !reader.0.is_empty() {
+            return Err(Error::Length);
+        }
+        xp.validate()?;
+        Ok(xp)
+    }
+
+    /// Builds the version-253 experience section without a message header.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or duplicate identifiers, invalid XP or excess entries.
+    pub(crate) fn record(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        let mut writer = Writer(Vec::new());
+        self.write(&mut writer)?;
+        Ok(writer.0)
+    }
+
     /// Checks the bounded trait list and perk values.
     ///
     /// # Errors

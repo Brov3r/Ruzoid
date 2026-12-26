@@ -24,7 +24,13 @@ use std::{
 };
 
 /// Owned items and mutable equipment from a validated player save. See [Inventory].
-pub use crate::connected::appearance::{Clothing, Inventory};
+pub use crate::connected::appearance::{Alarm, Clothing, Inventory, VitalsRevision};
+
+mod medicine;
+mod plain;
+mod progress;
+/// Checked dictionary lookups for [`Definitions::register_plain`].
+pub use plain::PlainItems;
 
 /// Plain nonwearable loot in dictionary order, with weight in tenths of a unit.
 ///
@@ -76,8 +82,12 @@ pub struct Benefits {
 #[derive(Default)]
 pub struct Definitions {
     /// Short item type to dictionary ID, clothing visual name and canonical body location.
-    /// Both strings are empty for [`HOUSEHOLD_ITEMS`] and [cartons](Clothing::carton).
+    /// Both strings are empty for [`HOUSEHOLD_ITEMS`], [clocks](Alarm) and [cartons](Clothing::carton).
     pub clothing: HashMap<String, (i16, String, String)>,
+    /// Additional nonwearable supplies with catalog weights, outside the editor.
+    pub plain: PlainItems,
+    /// Covered part counts for registered pristine cotton garments, by dictionary ID.
+    pub cotton_parts: HashMap<i16, u8>,
     /// Profession definitions keyed by namespaced resource location.
     pub professions: HashMap<String, Benefits>,
     /// Trait definitions keyed by namespaced resource location.
@@ -148,17 +158,23 @@ impl Save {
         Ok(())
     }
 
-    /// Records an uninjured awake player, stats and resting body temperatures.
-    fn health(&mut self) {
+    /// Records the awake state and 24 ordered statistics, including current `panic`.
+    fn stats(&mut self, panic: f32) {
         self.0.push(0);
         self.float(-1.0);
         for stat in 0..24 {
             self.float(match stat {
                 3 | 10 | 15 => 1.0,
+                13 => panic,
                 18 => 37.0,
                 _ => 0.0,
             });
         }
+    }
+
+    /// Records an awake player with healthy body parts and resting temperatures.
+    fn health(&mut self) {
+        self.stats(0.0);
         for _ in 0..PARTS {
             self.0.extend([0; 8]);
             self.float(100.0);
@@ -175,6 +191,11 @@ impl Save {
             self.0.extend([0; 4]); // Empty splint and bandage strings.
             self.floats([0.0; 6]);
         }
+        self.thermal();
+    }
+
+    /// Writes the starting global body status and thermoregulator.
+    fn thermal(&mut self) {
         self.float(0.0);
         self.0.push(0);
         self.float(0.0);
@@ -523,12 +544,20 @@ fn grants<'a>(
 /// Verified parts of a character body separated by the adjustable equipment table.
 #[derive(Clone)]
 pub(super) struct Body {
+    /// Private health and wound fields in Build 42 anatomy order.
+    pub(super) parts: Box<[crate::vitals::Part; 17]>,
+    /// Full body including thermal state inside `before`, excluding stats and XP.
+    pub(super) damage: std::ops::Range<usize>,
     /// Health and XP up to the two i32 hand indices.
     pub(super) before: Vec<u8>,
-    /// History, survival time and kills between the i32 hands and worn count.
+    /// Validated fields between the i32 hands and the survival counter.
     pub(super) history: Vec<u8>,
-    /// Player settings after the two i16 hand indices through the crafting count.
+    /// In-game hours accumulated by this survivor during active membership.
+    pub(super) hours: f64,
+    /// Player settings after the two i16 hand indices through the voice byte.
     pub(super) after: Vec<u8>,
+    /// Completed recipes in the original save order.
+    pub(super) crafts: progress::History,
     /// Ordered indices into the independently validated inventory.
     pub(super) worn: Vec<usize>,
     /// Public XP, without any health or equipment fields.
@@ -538,7 +567,8 @@ pub(super) struct Body {
 /// Verifies a Ruzoid save `tail` starting at health and isolates its equipment.
 ///
 /// The `descriptor` and inventory `locations` must agree with the tail and
-/// the trusted `definitions`. Matching the generated records keeps the exact
+/// the trusted `definitions`. The caller checks the profession and all
+/// distinct traits with `allows`. Matching the generated records keeps the exact
 /// layout in one place and excludes private stats and equipment indices.
 /// Returns the validated body and its primary and secondary root inventory
 /// indices. Empty hands are absent and both hands can reference one item.
@@ -553,10 +583,16 @@ pub(super) fn verified_xp(
     descriptor: &Descriptor<'_>,
     locations: &[&str],
     definitions: &Definitions,
+    allows: impl FnOnce(&str, &[&str]) -> bool,
 ) -> Result<(Body, [Option<usize>; 2]), Error> {
     let mut save = Save::default();
-    save.health();
-    let progress = tail.strip_prefix(save.0.as_slice()).ok_or(Error::Field)?;
+    save.stats(0.0);
+    let damage_start = save.0.len();
+    let (stats, mut damage) = tail.split_at_checked(damage_start).ok_or(Error::Length)?;
+    let parts = crate::vitals::Part::saved(&mut damage).map_err(|_| Error::Field)?;
+    save.0.clear();
+    save.thermal();
+    let progress = damage.strip_prefix(save.0.as_slice()).ok_or(Error::Field)?;
     let mut reader = Reader(progress);
     let count = reader.int()?;
     if !(0..=64).contains(&count) {
@@ -570,6 +606,10 @@ pub(super) fn verified_xp(
         }
         traits.push(name);
     }
+    if !allows(descriptor.profession, &traits) {
+        return Err(Error::Field);
+    }
+    let treatments = medicine::check_stats(stats, &parts, traits.contains(&"base:hemophobic"))?;
     let Grants { skills, recipes } = grants(descriptor.profession, &traits, definitions)?;
     if !descriptor
         .boosts
@@ -587,9 +627,18 @@ pub(super) fn verified_xp(
     save.player(&[], weight(&traits), descriptor.voice_type)?;
     let (leading, rest) = save.0.split_at_checked(before_count).ok_or(Error::Length)?;
     let (experience, equipment) = leading.split_at_checked(end).ok_or(Error::Length)?;
-    let history = equipment.get(8..).ok_or(Error::Length)?;
-    let after = rest.get(5..).ok_or(Error::Length)?;
-    let mut list = Reader(progress.strip_prefix(experience).ok_or(Error::Field)?);
+    let experience = medicine::verified(experience, &parts, treatments)?;
+    let history = equipment
+        .get(8..equipment.len().saturating_sub(12))
+        .ok_or(Error::Length)?;
+    let after = rest
+        .get(5..rest.len().saturating_sub(4))
+        .ok_or(Error::Length)?;
+    let mut list = Reader(
+        progress
+            .strip_prefix(experience.as_slice())
+            .ok_or(Error::Field)?,
+    );
     let before = list.consumed(tail)?.to_vec();
     let mut hands = [None; 2];
     for hand in &mut hands {
@@ -603,6 +652,10 @@ pub(super) fn verified_xp(
         }
     }
     if list.bytes(history.len())? != history {
+        return Err(Error::Field);
+    }
+    let hours = f64::from_be_bytes(crate::login::take(&mut list.0)?);
+    if !hours.is_finite() || hours.is_sign_negative() || list.int()? != 0 {
         return Err(Error::Field);
     }
     let [count] = crate::login::take(&mut list.0)?;
@@ -633,16 +686,21 @@ pub(super) fn verified_xp(
             return Err(Error::Index);
         }
     }
-    if list.0 != after {
+    if list.bytes(after.len())? != after {
         return Err(Error::Field);
     }
+    let crafts = progress::History::read(list, hours)?;
     Ok((
         Body {
+            parts,
+            damage: damage_start..tail.len() - progress.len(),
             before,
             history: history.to_vec(),
+            hours,
             after: after.to_vec(),
+            crafts,
             worn,
-            experience: experience.to_vec(),
+            experience,
         },
         hands,
     ))
@@ -659,7 +717,7 @@ pub(super) fn verified_xp(
 ///
 /// Rejects unknown definitions, unsupported slots, invalid coordinates,
 /// unrepresentable fields, conflicting equipment, schoolbags, furniture or
-/// household items requested as starter clothing and saves larger than 32 KiB.
+/// plain items requested as starter clothing and saves larger than 32 KiB.
 pub fn initial(
     request: &CreatePlayer<'_>,
     position: [f32; 3],
@@ -669,7 +727,9 @@ pub fn initial(
         return Err(Error::Index);
     }
     if request.worn.iter().any(|item| {
-        matches!(item.kind, "Bag_Schoolbag" | "Moveable") || household_weight(item.kind).is_some()
+        matches!(item.kind, "Bag_Schoolbag" | "Moveable")
+            || household_weight(item.kind).is_some()
+            || definitions.plain.registry(item.kind).is_some()
     }) {
         return Err(Error::Field);
     }

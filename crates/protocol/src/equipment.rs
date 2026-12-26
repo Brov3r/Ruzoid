@@ -26,16 +26,25 @@ mod decode;
 mod encode;
 /// Checks a complete primary-slot layer report against the worn projection.
 pub(crate) use decode::matches_pristine;
-/// Shared item framing for server additions to carried bags.
-pub(crate) use encode::sized_item;
+/// Decodes the authenticated building-window form of the timed action.
+pub use decode::smash_window;
+/// Authenticated dressing application and removal.
+pub use decode::{ApplyBandage, Dressing};
+/// Checked stationary object interactions and bare-handed plowing requests.
+pub use decode::{ObjectAction, ObjectActionKind, PlowAction};
+/// Shared item framing for bag additions and vehicle contents.
+pub(crate) use encode::{cargo_items, sized_item};
 /// Source-derived server projections for empty slots and pristine layers.
 pub(crate) use encode::{empty_clothing, pristine_visuals};
 
 /// Maximum size of a reassembled equipment message accepted by this codec.
-const LIMIT: usize = 16 * 1024;
+pub(crate) const LIMIT: usize = 16 * 1024;
+
+/// Fixed suffix size for ID 149 without text, components, mod data or visuals.
+pub(crate) const PLAIN_FIELDS: usize = 74;
 
 /// Maximum number of worn layers or item groups per supported message.
-const LIST_LIMIT: usize = 32;
+pub(crate) const LIST_LIMIT: usize = 32;
 
 /// Structural error without player or item data. See the [module example](crate::equipment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -99,6 +108,20 @@ pub struct ActionId(
     /// Opaque byte echoed in replies.
     pub u8,
 );
+
+/// One root-inventory input selected for an in-hand recipe. See [`Self::decode`].
+///
+/// The recipe key borrows the original envelope for `'a`. Discard the
+/// client search list. It does not authorize access to any container.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Handcraft<'a> {
+    /// Nonzero reference in the timed-action namespace.
+    pub action: ActionId,
+    /// Qualified script key. The server independently selects permitted recipes.
+    pub recipe: &'a str,
+    /// Matching manual and resolved instance in primary inventory.
+    pub item: ItemId,
+}
 
 /// One verified primary-player `ISUnequipAction` request. See [Self::decode].
 ///
@@ -295,7 +318,7 @@ pub enum Container {
     ),
 }
 
-/// Phase of a single-item transaction. See the [module example](crate::equipment).
+/// Phase of an item transaction. See the [module example](crate::equipment).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// Client asks the server to move the item.
@@ -310,6 +333,38 @@ pub enum Phase {
         /// Nonnegative server duration in milliseconds.
         i64,
     ),
+}
+
+/// Two distinct direct children moving together between a root and one object.
+///
+/// The caller checks both complete instances against authoritative state.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::equipment::{ActionId, Actor, Container, ItemId, Phase, Source, StationPair};
+/// let request = StationPair {
+///     action: ActionId(3), actor: Actor::Primary, items: [ItemId(701), ItemId(702)],
+///     target: Container::Object { square: [1200, 3400, 0], object: 2, index: 0 },
+///     deposit: true, phase: Phase::Request,
+/// };
+/// assert_eq!(StationPair::decode(&request.encode()?, Source::Client)?, request);
+/// # Ok::<(), protocol::equipment::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StationPair {
+    /// One shared nonzero transaction reference.
+    pub action: ActionId,
+    /// Primary player on request or server-assigned online identity on reply.
+    pub actor: Actor,
+    /// Positive instance identities in request order.
+    pub items: [ItemId; 2],
+    /// Common stationary object and compartment.
+    pub target: Container,
+    /// True for a move from inventory into the object.
+    pub deposit: bool,
+    /// One shared request or result, including elapsed milliseconds on replies.
+    pub phase: Phase,
 }
 
 /// A checked inventory or action message. See the [module example](crate::equipment).

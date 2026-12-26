@@ -423,6 +423,13 @@ fn broadcasts_and_world_devices() -> Result<(), Error> {
         );
     }
     reply(social::power([10, 12, 0], 1, 0.75)?, sample!("power"));
+    // Selector zero is source-derived. Only selector three has capture credit.
+    for on in [false, true] {
+        let expected = [&sample!("power")[..20], &[0, 0, u8::from(on)]].concat();
+        assert_eq!(social::radio_switch([10, 12, 0], 1, on)?, expected);
+    }
+    assert!(social::radio_switch([10, 12, 32], 1, true).is_err());
+    assert!(social::radio_switch([10, 12, 0], -1, false).is_err());
     assert!(social::power([10, 12, 0], 1, f32::NAN).is_err());
     assert!(social::power([10, 12, 0], -1, 0.5).is_err());
     let mut stop = sample!("listen-radio").to_vec();

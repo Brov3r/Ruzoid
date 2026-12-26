@@ -51,7 +51,7 @@ impl MainFields {
     }
 }
 
-/// A dressing on an infected body part. See [`Damage`].
+/// A dressing with its saved life and script type. See [`Damage`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bandage {
     /// Remaining bandage life in game units.
@@ -97,6 +97,197 @@ pub struct Part {
 
 /// Serialization of conditional injury measurements.
 impl Part {
+    /// Reads the 17 parts shared by a full damage snapshot and a saved profile.
+    ///
+    /// # Errors
+    ///
+    /// Rejects truncated, malformed or unsupported records in `r`.
+    fn read_all(r: &mut Reader<'_>) -> Result<[Self; 17], Error> {
+        let mut parts = Vec::with_capacity(17);
+        for _ in 0..17 {
+            parts.push(Self::read(r)?);
+        }
+        parts.try_into().map_err(|_| Error::Length)
+    }
+
+    /// Consumes the profile's supported body records from the start of `input`.
+    ///
+    /// Accepts healthy parts, individual health losses, the captured scratch
+    /// and dressing fields, and glass injuries with or without a rag.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported injuries or invalid health without advancing `input`.
+    pub(crate) fn saved(input: &mut &[u8]) -> Result<Box<[Self; 17]>, Error> {
+        let mut reader = Reader(input);
+        let parts = Box::new(Self::read_all(&mut reader)?);
+        Damage::validate_parts(&parts)?;
+        for (index, part) in parts.iter().enumerate() {
+            let [cut, bite, _] = part.injuries;
+            let [cut_time, bite_time, scratch, bleeding, alcohol, pain, deep] = part.symptoms;
+            let glass = part.glass_injury(index);
+            if cut
+                || bite
+                || [cut_time, bite_time, alcohol, pain] != [0.0; 4]
+                || (!glass
+                    && (part.conditions != [false; 4]
+                        || bleeding != 0.0
+                        || deep != 0.0
+                        || part.stitches[0]))
+                || !(0.0..=100.0).contains(&scratch)
+                || part.infection.is_some_and(|level| level <= 0.0)
+                || part.stitches[2]
+                || part.stitch_time != 0.0
+                || part.treatment_xp != [true; 2]
+                || part.fracture_time != 0.0
+                || part.bullet
+                || part.burn_time != 0.0
+                || part.wash_required
+                || part.last_wash != 0.0
+                || part.treatment != [0.0; 6]
+            {
+                return Err(Error::Unsupported);
+            }
+        }
+        *input = reader.0;
+        Ok(parts)
+    }
+
+    /// Returns whether `index` contains a covered or exposed glass injury.
+    ///
+    /// Scratch and shard records use distinct flags and wound timers.
+    fn glass_injury(&self, index: usize) -> bool {
+        let [_, _, scratch, bleeding, _, _, deep] = self.symptoms;
+        let shard = self.stitches[0];
+        let limb = match index {
+            0 | 1 if self.health == 90.0 => 0.2,
+            2 | 3 if self.health == 90.0 => 0.3,
+            15 | 16 if shard && self.health == 100.0 => 0.2,
+            _ => return false,
+        };
+        let flags = match &self.bandage {
+            Some(band) => {
+                band.kind == "Base.RippedSheets"
+                    && (2.5..13.0).contains(&band.life)
+                    && self.injuries == [false; 3]
+                    && self.conditions == [false; 4]
+                    && !self.stitches[1]
+            }
+            None => {
+                self.conditions == [true, shard, false, false]
+                    && self.injuries == [false, false, !shard]
+            }
+        };
+        flags
+            && !self.stitches[2]
+            && self.infection.is_none()
+            && if shard {
+                scratch == 0.0
+                    && (11.0..32.0).contains(&deep)
+                    && ((deep * 0.7 + 5.0) * limb..(deep + 10.0) * limb).contains(&bleeding)
+            } else {
+                deep == 0.0
+                    && ((5.0..10.0).contains(&scratch) || (12.0..30.0).contains(&scratch))
+                    && (scratch * 0.3 * limb..scratch * 0.6 * limb).contains(&bleeding)
+            }
+    }
+
+    /// Checks the spent experience gate at `index`, even after rag removal.
+    pub(crate) fn treated(&self, index: usize) -> bool {
+        !self.stitches[1] && self.glass_injury(index)
+    }
+
+    /// Exposes the retained injury at `index` without restoring experience eligibility.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing or depleted dressings and unsupported wounds.
+    pub(crate) fn uncover(&mut self, index: usize) -> Result<(), Error> {
+        if self.bandage.is_none() || !self.treated(index) {
+            return Err(Error::Field);
+        }
+        self.bandage = None;
+        self.conditions[0] = self.symptoms[3] > 0.0;
+        self.conditions[1] = self.symptoms[6] > 0.0;
+        self.injuries[2] = self.symptoms[2] > 0.0;
+        Ok(())
+    }
+
+    /// Stages a clean rag with the server-selected `life` on a bleeding limb at `index`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an inactive wound, a previous dressing or an invalid lifetime.
+    pub(crate) fn dress(&mut self, index: usize, life: f32) -> Result<(), Error> {
+        if self.bandage.is_some() || !self.glass_injury(index) || !(2.5..13.0).contains(&life) {
+            return Err(Error::Field);
+        }
+        self.conditions = [false; 4];
+        self.injuries = [false; 3];
+        self.stitches[1] = false;
+        self.bandage = Some(Bandage {
+            life,
+            kind: "Base.RippedSheets".into(),
+        });
+        Ok(())
+    }
+
+    /// Serializes the 17 validated `parts` before the general body fields.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid percentages, treatments, text and nonfinite fields.
+    pub(crate) fn serialize(parts: &[Self; 17]) -> Result<Vec<u8>, Error> {
+        Damage::validate_parts(parts)?;
+        let mut writer = Writer(Vec::with_capacity(17 * 93 + 84));
+        for part in parts {
+            part.write(&mut writer)?;
+        }
+        Ok(writer.0)
+    }
+
+    /// Returns whether a full-health part can receive its first glass injury.
+    ///
+    /// Use only with verified [crate::character::Inventory::body_parts].
+    /// See [crate::character::Inventory::with_window_wound] for an example.
+    pub fn unwounded(&self) -> bool {
+        self.health == 100.0
+            && self.injuries == [false; 3]
+            && self.conditions == [false; 4]
+            && self.bandage.is_none()
+            && self.infection.is_none()
+            && self.symptoms == [0.0; 7]
+            && self.stitches == [false, true, false]
+    }
+
+    /// Replaces one healthy part at `index` inside the verified saved `body`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid records or a change to the original block length.
+    pub(crate) fn replace(&self, index: usize, body: &mut [u8]) -> Result<(), Error> {
+        if !self.stitches[1] || !self.glass_injury(index) {
+            return Err(Error::Field);
+        }
+        let mut reader = Reader(body);
+        for _ in 0..index {
+            Self::read(&mut reader)?;
+        }
+        let start = body.len() - reader.0.len();
+        if !Self::read(&mut reader)?.unwounded() {
+            return Err(Error::Field);
+        }
+        let end = body.len() - reader.0.len();
+        let slot = body.get_mut(start..end).ok_or(Error::Length)?;
+        let mut writer = Writer(Vec::with_capacity(slot.len()));
+        self.write(&mut writer)?;
+        if slot.len() != writer.0.len() {
+            return Err(Error::Length);
+        }
+        slot.copy_from_slice(&writer.0);
+        Ok(())
+    }
+
     /// Reads one bounded record from `r`.
     ///
     /// # Errors
@@ -195,7 +386,8 @@ impl Part {
 /// Full injury and thermal readings for one [`super::Snapshot`].
 ///
 /// The codec supports up to four wound infections or a single bandaged
-/// infection. See the [module example](crate::vitals) for packet framing.
+/// infection, and clean rag dressings on glass injuries.
+/// See the [module example](crate::vitals) for packet framing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Damage {
     /// Nonnegative maximum carry weight.
@@ -222,20 +414,26 @@ impl Damage {
     ///
     /// Rejects invalid health, negative weight and unsupported combinations of injuries.
     pub(super) fn validate(&self) -> Result<(), Error> {
-        if self.max_weight < 0
-            || self
-                .parts
-                .iter()
-                .any(|p| !(0.0..=100.0).contains(&p.health))
-        {
+        if self.max_weight < 0 {
             return Err(Error::Field);
         }
-        let infections = self.parts.iter().filter(|p| p.infection.is_some()).count();
+        Self::validate_parts(&self.parts)
+    }
+
+    /// Checks the shared conditional layout of the 17 saved or network `parts`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid percentages or unsupported infection and dressing combinations.
+    fn validate_parts(parts: &[Part; 17]) -> Result<(), Error> {
+        if parts.iter().any(|p| !(0.0..=100.0).contains(&p.health)) {
+            return Err(Error::Field);
+        }
+        let infections = parts.iter().filter(|p| p.infection.is_some()).count();
         if infections > 4
-            || self
-                .parts
-                .iter()
-                .any(|p| p.bandage.is_some() && (infections != 1 || p.infection.is_none()))
+            || parts.iter().enumerate().any(|(i, p)| {
+                p.bandage.is_some() && !p.treated(i) && (infections != 1 || p.infection.is_none())
+            })
         {
             return Err(Error::Unsupported);
         }
@@ -254,10 +452,30 @@ impl Damage {
         }
         let max_weight = r.int()?;
         let corpse_sickness = r.float()?;
-        let mut parts = Vec::with_capacity(17);
-        for _ in 0..17 {
-            parts.push(Part::read(r)?);
+        Self::body(r, max_weight, corpse_sickness)
+    }
+
+    /// Restores a validated saved `body` for the supplied `max_weight` without corpse exposure.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed body or thermal fields and trailing data.
+    pub(crate) fn saved(body: &[u8], max_weight: i32) -> Result<Self, Error> {
+        let mut reader = Reader(body);
+        let damage = Self::body(&mut reader, max_weight, 0.0)?;
+        if !reader.0.is_empty() {
+            return Err(Error::Length);
         }
+        Ok(damage)
+    }
+
+    /// Reads the body from `r` with the supplied `max_weight` and `corpse_sickness`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed parts, missing thermoregulation or incorrect node order.
+    fn body(r: &mut Reader<'_>, max_weight: i32, corpse_sickness: f32) -> Result<Self, Error> {
+        let parts = Part::read_all(r)?;
         let main = MainFields::read(r)?;
         if !r.flag()? {
             return Err(Error::Unsupported);
@@ -276,7 +494,7 @@ impl Damage {
         Ok(Self {
             max_weight,
             corpse_sickness,
-            parts: parts.try_into().map_err(|_| Error::Length)?,
+            parts,
             main,
             thermal,
             nodes,

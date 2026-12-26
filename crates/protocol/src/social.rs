@@ -32,9 +32,9 @@ mod radio;
 /// Channel identities, memberships and text delivery. See [the example](crate::social).
 pub use chat::{ChatId, Kind, join, message};
 /// Faction and support records. See [Invitation] and [tickets].
-pub use community::{Invitation, Tag, Ticket, TicketId, faction, tickets};
+pub use community::{Invitation, Tag, Ticket, TicketId, faction, tickets, trade_offer};
 /// Radio announcements, routes and device updates. See [Routing] and [Wave].
-pub use radio::{Route, Routing, Wave, equipped, power};
+pub use radio::{Route, Routing, Wave, equipped, power, radio_switch};
 
 /// One checked client envelope borrowing its strings from the input.
 ///

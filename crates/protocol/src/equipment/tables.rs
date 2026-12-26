@@ -126,7 +126,11 @@ pub(super) fn timed<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a>
             let name = r.text()?;
             check(!kind.trim().is_empty() && name.is_empty())?;
             let start = r.0;
-            arguments(r)?;
+            if kind == handcraft::KIND {
+                handcraft::arguments(r, action)?;
+            } else {
+                arguments(r)?;
+            }
             Ok(Packet::TimedRequest {
                 action,
                 kind,
@@ -216,13 +220,14 @@ pub(super) fn fields<'a>(r: &mut Reader<'a>, source: Source) -> Result<Packet<'a
             })?;
         r.0 = tail;
     }
-    if flag(r)? {
+    let mod_data = flag(r)?;
+    if mod_data {
         ordinary(r, 0)?;
-    } else {
-        check(fluid)?;
     }
     flag(r)?;
     surface(r)?;
+    // The shortest no-table variant has neither strings nor optional records.
+    check(fluid || mod_data || r.consumed(start)?.len() == PLAIN_FIELDS)?;
     Ok(Packet::ItemFields {
         actor: owner,
         item,

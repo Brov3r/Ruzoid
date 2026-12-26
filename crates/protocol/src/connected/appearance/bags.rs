@@ -31,8 +31,6 @@ pub(super) struct Bag {
     children: Vec<Clothing>,
     /// Descendant identities in preorder, excluding the owning bag.
     descendants: Box<[ItemId]>,
-    /// Full unequipped weight including the bag, in tenths of a unit.
-    weight: u16,
     /// Number of bag levels including this container.
     height: u8,
 }
@@ -182,12 +180,14 @@ fn assemble(
         if child.equipped || child.carton_sprite().is_some() {
             return Err(Error::Field);
         }
-        weight += child.weight();
+        weight = weight
+            .checked_add(child.record.weight)
+            .ok_or(Error::Length)?;
         if let Some(bag) = &child.record.bag {
             height = height.max(bag.height + 1);
         }
         let record = child.record();
-        if i32::from(weight) > 10 * CAPACITY
+        if i32::from(weight) > 1000 * CAPACITY
             || height > MAX_DEPTH
             || w.0.len() + 8 + record.len() + 5 > MAX_RECORD
         {
@@ -201,7 +201,6 @@ fn assemble(
     w.int(CAPACITY);
     let bag = Bag {
         descendants: children.iter().flat_map(Clothing::ids).collect(),
-        weight: weight + 10,
         height,
         children,
     };
@@ -214,12 +213,34 @@ fn assemble(
             bytes: w.0,
             visual_len,
             kind: KIND.to_owned(),
+            weight: weight + 1000,
             location: SLOT.to_owned(),
             textures: [-1, 0],
             rgb: [255; 3],
             bag: Some(Box::new(bag)),
         }),
     })
+}
+
+/// Returns unequipped weight in thousandths for the approved garment `kind`.
+///
+/// The script default is one unit. Plain items and bags carry their own
+/// weight resolved during construction.
+pub(super) fn garment_weight(kind: &str) -> u16 {
+    match kind {
+        "Base.Socks_Long"
+        | "Base.Socks_Ankle"
+        | "Base.Glasses_Cosmetic_Normal"
+        | "Base.Glasses_Reading"
+        | "Base.Necklace_Crucifix" => 100,
+        "Base.Belt2" => 200,
+        "Base.Hat_GolfHat" | "Base.Hat_Visor_WhiteTINT" => 300,
+        "Base.Hat_BaseballCap"
+        | "Base.Hat_BaseballCapTINT"
+        | "Base.Hat_BucketHat"
+        | "Base.Hat_Fedora" => 500,
+        _ => 1000,
+    }
 }
 
 /// Immutable ownership and projection of one wearable container.
@@ -273,30 +294,6 @@ impl Clothing {
             assemble(self.id(), self.record.registry, self.equipped, Vec::new())
         } else {
             Ok(self.clone())
-        }
-    }
-
-    /// Returns unequipped weight in tenths from the supported scripts and Item default.
-    fn weight(&self) -> u16 {
-        if let Some(bag) = &self.record.bag {
-            return bag.weight;
-        }
-        match self.record.kind.as_str() {
-            "Base.Socks_Long"
-            | "Base.Socks_Ankle"
-            | "Base.Glasses_Cosmetic_Normal"
-            | "Base.Glasses_Reading"
-            | "Base.Necklace_Crucifix" => 1,
-            "Base.Belt2" => 2,
-            "Base.Hat_GolfHat" | "Base.Hat_Visor_WhiteTINT" => 3,
-            "Base.Hat_BaseballCap"
-            | "Base.Hat_BaseballCapTINT"
-            | "Base.Hat_BucketHat"
-            | "Base.Hat_Fedora" => 5,
-            other => other
-                .strip_prefix("Base.")
-                .and_then(super::household_weight)
-                .unwrap_or(10),
         }
     }
 

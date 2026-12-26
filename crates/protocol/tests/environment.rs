@@ -119,6 +119,33 @@ fn map_cells() -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks the 15-chunk layout derived from the client's grid calculation.
+///
+/// # Errors
+///
+/// Propagates an unexpected rejection of a supported map report.
+///
+/// # Panics
+///
+/// Fails on changed flag order, width loss or acceptance of unsupported grids.
+#[test]
+fn map_cells_fifteen() -> Result<(), Error> {
+    let map = ServerMap::decode(sample!("39-m507"))?;
+    let mut body = sample!("39-m507").to_vec();
+    body[12] = 15;
+    assert_eq!(ServerMap::decode_with_width(&body)?, (map, 15));
+    assert_eq!(map.encode_with_width(15)?, body);
+    reject(
+        &body,
+        |bytes| ServerMap::decode_with_width(bytes).is_err(),
+        &[(12, 11), (12, 12), (12, 14), (12, 16), (12, 17)],
+    );
+    for width in [0, 11, 12, 14, 16, 17, u8::MAX] {
+        assert!(map.encode_with_width(width).is_err());
+    }
+    Ok(())
+}
+
 /// Distinguishes requests, compact replies and the four fields of a full marker.
 ///
 /// # Errors
@@ -133,6 +160,7 @@ fn map_visibility() -> Result<(), Error> {
     let request = sample!("118-n4130");
     let player = OnlineId(4);
     assert_eq!(MapRequest::decode(request)?, MapRequest(player));
+    assert_eq!(MapRequest::targets(request)?, [player]);
     assert_eq!(MapRequest(player).encode()?, request);
     assert!(MapMarker::decode(request).is_err());
     coverage::record(request);
@@ -159,6 +187,7 @@ fn map_visibility() -> Result<(), Error> {
             details,
         };
         assert!(MapMarker::decode(body)? == marker);
+        assert_eq!(MapMarker::batch(&[marker])?, body);
         assert_eq!(marker.encode()?, body);
         assert!(MapRequest::decode(body).is_err());
         coverage::record(body);
@@ -415,5 +444,40 @@ fn yard_chunk_window() -> Result<(), Error> {
     too_many[3..7].copy_from_slice(&452_i32.to_be_bytes());
     too_many.extend([0; 4]);
     assert!(ChunkObjectStateRequest::decode(&too_many).is_err());
+    Ok(())
+}
+
+/// Checks the source-derived list framing independently of the captured single-player messages.
+///
+/// # Errors
+///
+/// Propagates rejected marker or request fields.
+///
+/// # Panics
+///
+/// Fails on count mismatches, interleaved headers, truncation or duplicate IDs.
+#[test]
+fn faction_marker_lists() -> Result<(), Error> {
+    let request = [0x86, 0, 118, 0, 2, 0, 4, 0, 8];
+    assert_eq!(MapRequest::targets(&request)?, [OnlineId(4), OnlineId(8)]);
+    for end in 0..request.len() {
+        assert!(MapRequest::targets(&request[..end]).is_err());
+    }
+    assert!(MapRequest::targets(&[request.as_slice(), &[0]].concat()).is_err());
+    assert!(MapRequest::targets(&[0x86, 0, 118, 0, 2, 0, 4, 0, 4]).is_err());
+    assert!(MapRequest::targets(&[0x86, 0, 118, 0, 129]).is_err());
+    let first = MapMarker::decode(sample!("118-n2732"))?;
+    let second = MapMarker {
+        player: OnlineId(8),
+        ..first
+    };
+    let body = MapMarker::batch(&[first, second])?;
+    assert_eq!(&body[..6], &[0x86, 0, 118, 0, 0, 2]);
+    assert_eq!(&body[6..18], &sample!("118-n2732")[6..]);
+    assert_eq!(&body[18..20], &[0, 8]);
+    assert_eq!(&body[20..], &sample!("118-n2732")[8..]);
+    assert!(MapMarker::batch(&[first, first]).is_err());
+    assert!(MapMarker::batch(&[]).is_err());
+    assert!(MapMarker::batch(&[first, second, MapMarker::decode(sample!("118-n4132"))?]).is_err());
     Ok(())
 }

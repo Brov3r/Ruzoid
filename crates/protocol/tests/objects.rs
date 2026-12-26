@@ -168,6 +168,11 @@ fn invalid_references_and_commands() {
     };
     let invalid = Object { square, index: -1 };
     assert!(Response::VehicleRemove(VehicleId(-1)).encode().is_err());
+    assert!(
+        Response::VehicleRemove(VehicleId(i16::MAX))
+            .encode()
+            .is_err()
+    );
     assert!(Response::SmashWindow(invalid).encode().is_err());
     assert!(Response::RemoveItem(invalid).encode().is_err());
     assert!(

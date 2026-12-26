@@ -19,6 +19,48 @@ fn player(out: &mut Vec<u8>, actor: Actor) {
     out.extend(id.to_be_bytes());
 }
 
+/// Encodes two entries under one transaction reference and one option byte.
+impl StationPair {
+    /// Returns the complete ordered ID 120 body. See [the example](Self).
+    ///
+    /// # Errors
+    ///
+    /// Rejects mismatched phases and owners, invalid targets, repeated
+    /// instances, unsupported coordinates and negative durations.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let state = match self.phase {
+            Phase::Request => 1,
+            Phase::Accepted(_) => 2,
+            Phase::Done(_) => 3,
+        };
+        let mut out = vec![0x86, 0, 120, self.action.0, state];
+        player(&mut out, self.actor);
+        out.extend(2_i32.to_be_bytes());
+        let root = Container::Inventory(self.actor);
+        let (from, to) = if self.deposit {
+            (root, self.target)
+        } else {
+            (self.target, root)
+        };
+        for item in self.items {
+            out.extend(item.0.to_be_bytes());
+            container(&mut out, from)?;
+            container(&mut out, to)?;
+        }
+        match self.phase {
+            Phase::Request => out.push(0),
+            Phase::Accepted(n) | Phase::Done(n) => {
+                out.push(4);
+                out.extend(n.to_be_bytes());
+            }
+        }
+        if Self::decode(&out, source(self.actor))? != *self {
+            return Err(Error::Field);
+        }
+        Ok(out)
+    }
+}
+
 /// Appends borrowed `data` to `out` within the message budget.
 ///
 /// # Errors
@@ -110,6 +152,38 @@ pub(crate) fn sized_item(out: &mut Vec<u8>, item: Item<'_>) -> Result<(), Error>
     out.push(255);
     out.extend(item.id.0.to_be_bytes());
     append(out, item.fields)
+}
+
+/// Appends one group per direct vehicle cargo instance in `items` to `out`.
+///
+/// The same group layout appears in both ID 69 and ID 125. An empty
+/// list is valid for the embedded save only. Callers enforce that rule.
+///
+/// # Errors
+///
+/// Rejects more than 32 items, duplicate or invalid IDs, unknown registry
+/// keys, absent fields and oversized groups. Discard `out` after failure.
+pub(crate) fn cargo_items(out: &mut Vec<u8>, items: &[Item<'_>]) -> Result<(), Error> {
+    if items.len() > LIST_LIMIT {
+        return Err(Error::Length);
+    }
+    out.extend(
+        i16::try_from(items.len())
+            .map_err(|_| Error::Length)?
+            .to_be_bytes(),
+    );
+    for (index, item) in items.iter().enumerate() {
+        if item.id.0 <= 0
+            || item.registry < 0
+            || item.fields.is_empty()
+            || items.iter().take(index).any(|other| other.id == item.id)
+        {
+            return Err(Error::Field);
+        }
+        out.extend(1_i32.to_be_bytes());
+        sized_item(out, *item)?;
+    }
+    Ok(())
 }
 
 /// Appends a verified list size `count` to `out`.

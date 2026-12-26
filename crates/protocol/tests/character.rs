@@ -70,6 +70,81 @@ fn fresh_player() -> Result<(), Error> {
     Ok(())
 }
 
+/// Checks independent save and ID 28 encodings for repeated completions.
+///
+/// # Errors
+///
+/// Propagates valid profile, clock and history failures.
+///
+/// # Panics
+///
+/// Fails on count inflation, timestamp rollback, noncanonical data,
+/// altered kill count or acceptance of a duplicate, truncated or oversized table.
+#[test]
+fn surviving_crafts() -> Result<(), Error> {
+    use protocol::{character::Inventory, connected::OnlineId};
+    let request = CreatePlayer::decode(include_bytes!("fixtures/create-player.bin"))?;
+    let definitions = catalog();
+    let original = initial(&request, [100.5, 200.5, 1.0], &definitions)?;
+    let load = |bytes: &[u8]| Inventory::from_character(bytes, &definitions);
+    let mut inventory = load(&original)?;
+    assert!(inventory.sync_crafts(OnlineId(4)).is_err());
+    assert!(inventory.record_craft("Base.RipClothing", 1.0).is_err());
+    assert_eq!(inventory.to_character()?, original);
+    inventory.record_craft("RipClothing", 0.125)?;
+    inventory.record_craft("RipClothing", 0.375)?;
+    inventory.set_hours_survived(0.5)?;
+    for bad in [-1.0, -0.0, 0.25, f64::NAN, f64::INFINITY] {
+        assert!(inventory.record_craft("RipClothing", bad).is_err());
+    }
+    let mut expected = original.clone();
+    // A672's 3488-byte offset minus its omitted 237-byte starting items.
+    expected[3251..3259].copy_from_slice(&0.5_f64.to_be_bytes());
+    let base = expected.len();
+    expected[base - 4..].copy_from_slice(&1_i32.to_be_bytes());
+    expected.extend(11_i32.to_be_bytes());
+    for letter in b"RipClothing" {
+        expected.extend([0, *letter]);
+    }
+    expected.extend(2_i32.to_be_bytes());
+    expected.extend(0.375_f64.to_be_bytes());
+    assert_eq!(inventory.to_character()?, expected);
+    let restored = load(&expected)?;
+    assert_eq!(restored.hours_survived(), 0.5);
+    let mut wire = vec![0x86, 0, 28, 0, 4, 0x40, 0, 0, 0, 1, 0, 11];
+    wire.extend(b"RipClothing");
+    wire.extend(2_i32.to_be_bytes());
+    wire.extend(0.375_f64.to_be_bytes());
+    assert_eq!(restored.sync_crafts(OnlineId(4))?, wire);
+    assert!(restored.sync_crafts(OnlineId(1024)).is_err());
+    for n in base..expected.len() {
+        assert!(load(&expected[..n]).is_err());
+    }
+    for offset in [
+        3251,
+        3259,
+        base - 4,
+        base,
+        base + 4,
+        expected.len() - 12,
+        expected.len() - 8,
+    ] {
+        let mut bad = expected.clone();
+        bad[offset] = 0xff;
+        assert!(load(&bad).is_err());
+    }
+    let mut duplicate = expected.clone();
+    duplicate[base - 4..base].copy_from_slice(&2_i32.to_be_bytes());
+    duplicate.extend(&expected[base..]);
+    assert!(load(&duplicate).is_err());
+    let mut future = expected.clone();
+    future[expected.len() - 8..].copy_from_slice(&0.75_f64.to_be_bytes());
+    assert!(load(&future).is_err());
+    expected.push(0);
+    assert!(load(&expected).is_err());
+    Ok(())
+}
+
 /// Only trusted definitions grant skills and recipes. Invalid data fails closed.
 ///
 /// # Errors
