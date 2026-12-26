@@ -202,9 +202,8 @@ this pair describe a different north door at (10769, 10277, 0), index 3.
 For a matching received door `IsoDoor.syncIsoObject` can apply open and
 key-lock values, update the part sprites and invalidate paths. The
 offline reference codec checks only the captured four-part west layout
-with matching indices. Other orientations, part counts, server replies,
-initial locks, obstruction and simultaneous use remain **UNVERIFIED**.
-The live ordinary door decoder rejects all reports containing parts.
+with matching indices. The [indexed group path](#indexed-garage-groups) validates garage
+reports separately from ordinary doors.
 
 ## Oven settings
 
@@ -273,3 +272,68 @@ end sentinel cannot represent general negative floors. No unsigned
 reinterpretation of a basement address is performed.
 Live replay to a second player, including the anonymous form and
 upper-floor and basement doors, remains **UNVERIFIED**.
+
+## Indexed garage groups
+
+The [two observed reports](#four-garage-sections) use different sections
+of the same door. `IsoDoor.syncIsoObjectSend` sends the selected section,
+then all predecessors, then all successors. `NetObject.write` gives each
+one its own signed short index. A west edge walks toward increasing Y
+for predecessors, a north edge toward decreasing X. Both directions use
+the same format. The count is read as a signed byte by `syncIsoObject`.
+No group size, ordinal, floor or coordinate is inferred from the sample.
+
+The session checks the exact length and shape before forwarding an
+untrusted report. The tick compares every part in order with the full
+[static group](../../../tools/map-discovery.md#multipart-door-panels).
+No partial group, alternate root, omitted member or substituted ordinal
+is accepted. A plain 31-byte report cannot operate a garage door.
+`CellLoader.DoTileObjectCreation` locks a closed garage without a key.
+`IsoDoor.ToggleDoorActual` permits initial opening from a matching indoor
+room or the side designated by `InteriorSide`. The host is that side
+when the marker is present. `toggleGarageDoorObject` clears the locks
+on all members, including on closure. Reopening after a committed action
+therefore permits either adjacent square. The actor must be on foot at
+the selected edge on the correct floor. Closing checks all members for
+vehicle interference using Ruzoid's conservative clearance policy.
+
+One immutable decision and one revision apply to the entire chain.
+The first end member identifies the chain regardless of the selected
+part. The worker checks the reset, character, explicit controls and
+revision before committing. Observers receive a newly encoded full group
+with the verified actor. [Replay](game-216-ChunkObjectStateRequest.md#garage-groups)
+uses a local root in each affected chunk and actor −1. A remote
+`IsoDoor.syncIsoObject` updates the parts and their sprites together.
+A veto, stale proposal or failed write cannot publish a success.
+
+Live observer playback across chunk boundaries, incomplete groups,
+custom locks, barricades, damage and live double-door relocation remain
+**UNVERIFIED**.
+
+## Additional single leaves and double doors
+
+The ordinary 31-byte layout carries no separate material or double-door
+tag. `IsoDoor` constructs a fence-family door with 100 health points
+and an ordinary leaf with 500. A forced lock has its own rules and
+does not qualify here. `IsoDoor.isDoorObstructed` checks solid and
+solid-transparent objects, trees and vehicles on the host. A diamond
+floor is not required for this check. `ToggleDoorActual` clears both
+lock flags for a climbable leaf before the lock check. Other single
+doors still require a room side or an already open or committed state.
+
+`CellLoader.DoTileObjectCreation` clears the locks on double doors.
+`IsoDoor.toggleDoubleDoor` issues a single update through the first
+outer leaf when it exists. In `syncIsoObject` the receiver performs
+the grouped change only when the requested opening differs. The
+middle members move and are appended to their new squares. No garage
+extension is present. The tick binds the first member to the original
+four-member assembly and verifies the actor on the current footprint.
+Only complete groups with verified clear sweeps and no displaced object
+indices qualify. A committed transition is stored under the stationary
+end. The client handles movement and animation. A duplicate cannot
+invert the stored state, and replay uses the same stationary address.
+
+The common suffix is covered by the captured ordinary report. No
+double-door or 100-point gate transition has been captured on Ruzoid.
+Live material-specific effects, incomplete pairs, moving obstructions
+and replay before all involved chunks have loaded are **UNVERIFIED**.

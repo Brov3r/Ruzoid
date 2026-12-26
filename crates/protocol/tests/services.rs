@@ -4,7 +4,7 @@ mod coverage;
 
 use protocol::{
     connected::OnlineId,
-    objects::{DoorReport, Object, Square},
+    objects::{DoorReport, GarageReport, Object, Square},
     services::{Clock, Player, Query, Sound, players, roster, user_role},
     state::Transition,
 };
@@ -219,6 +219,18 @@ fn garage_reports() {
         assert_eq!(encode(197, Client, &fields).unwrap(), body);
         boundaries(body, |candidate| decode(candidate, Client).is_err());
         assert!(DoorReport::decode(body).is_err());
+        let garage = GarageReport::decode(body).unwrap();
+        assert_eq!(garage.door.open, open);
+        assert_eq!(garage.door.player, Some(OnlineId(4)));
+        assert_eq!(
+            garage.parts.iter().map(|o| o.square.y).collect::<Vec<_>>(),
+            ys
+        );
+        assert_eq!(
+            GarageReport::state(&garage.parts, open, Some(OnlineId(4))).unwrap(),
+            body
+        );
+        boundaries(body, |candidate| GarageReport::decode(candidate).is_err());
         coverage::record(body);
         for (offset, value) in [
             (31, 255),
@@ -236,7 +248,36 @@ fn garage_reports() {
         let mut duplicate = body.to_vec();
         duplicate.copy_within(32..44, 44);
         assert!(decode(&duplicate, Client).is_err());
+        assert!(GarageReport::decode(&duplicate).is_err());
+        for (offset, value) in [(31, 255), (31, 1), (32, 2), (34, 2), (45, 128), (55, 1)] {
+            let mut bad = body.to_vec();
+            bad[offset] = value;
+            assert!(GarageReport::decode(&bad).is_err(), "offset {offset}");
+        }
     }
+}
+
+/// Checks the other axis, differing part indices and signed floor zero crossings.
+///
+/// # Panics
+///
+/// Fails on an invalid identity, gap or out-of-order walk accepted as a garage.
+#[test]
+fn north_garage_order() {
+    let member = |x, index| Object {
+        square: Square { x, y: 30, z: -1 },
+        index,
+    };
+    let parts = [member(8, 0), member(7, 2), member(9, 3)];
+    let body = GarageReport::state(&parts, false, None).unwrap();
+    let report = GarageReport::decode(&body).unwrap();
+    assert_eq!(report.parts, parts);
+    assert_eq!(report.door.player, None);
+    assert!(GarageReport::state(&[], true, None).is_err());
+    assert!(GarageReport::state(&parts[..1], true, None).is_err());
+    assert!(GarageReport::state(&[parts[0], parts[2], parts[1]], true, None).is_err());
+    assert!(GarageReport::state(&[parts[0], member(10, 0)], true, None).is_err());
+    assert!(GarageReport::state(&parts, true, Some(OnlineId(-1))).is_err());
 }
 
 /// Separates stove activation from timer and temperature settings.

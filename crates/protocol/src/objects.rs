@@ -29,7 +29,7 @@ use crate::{
 
 mod door;
 /// A checked door state claim. See [`DoorReport::decode`].
-pub use door::DoorReport;
+pub use door::{DoorReport, GarageReport};
 mod opening;
 /// Intact ordinary panes and attached curtain updates. See [WindowReport].
 pub use opening::{WindowReport, curtain_state, floor_curtain_state};
