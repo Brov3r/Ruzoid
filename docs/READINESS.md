@@ -32,7 +32,9 @@ measures placements separately from end-to-end goals. It verifies all
 The [garage test](../crates/server/tests/unit/udp/replication/items/doors.rs)
 uses two captured reports through different sections, commits both
 transitions and checks replay after reload. A live Ruzoid client has yet
-to confirm this scenario.
+to confirm this scenario. [Walking and access](COLLISION.md) have separate
+server tests for blocked transfers, corrections, stair landings and
+committed edges. A matching address alone does not establish live behavior.
 
 ## Acceptance checks
 
@@ -54,7 +56,7 @@ to confirm this scenario.
 | Buildings and map | Operate an upper-floor window without affecting another level | Test | [multilevel_opening_requires_exact_floor_and_signed_reply](../crates/server/tests/unit/udp/replication/items/openings.rs) |
 | Buildings and map | Access two distinct storage objects on the same square | Test | [unstocked_map_storage_two_ordinals](../crates/server/tests/unit/udp/replication/items/discovery.rs) |
 | Buildings and map | Find appropriate loot in all supported storage families | Partial | [Some indexed slots start empty](../tools/map-audit.md#results-for-build-42230) |
-| Buildings and map | Have walls block movement and access through them | Partial | [Reach masks exist but general collision is missing](AUTONOMY.md#current-implementation) |
+| Buildings and map | Have walls block movement and access through them | Test | [wall_blocks_motion_and_transfer](../crates/server/tests/unit/udp/replication/items.rs) |
 | Buildings and map | Open all sections of a garage door together | Test | [garage_members_share_one_revision](../crates/server/tests/unit/udp/replication/items/doors.rs) |
 | Buildings and map | Build a new wall and return after restart | Missing | [Build requests are refused](protocol/REGISTRY.md#runtime-routing) |
 | Health and combat | Bandage an injured arm, reconnect and replace the dressing | Live | [Dressing and injury state](protocol/SOLO.md#observations) |
@@ -70,7 +72,7 @@ to confirm this scenario.
 | Vehicles | Store items on seats and in the glove box | Test | [cabin_storage_uses_part_and_current_row](../crates/server/tests/unit/udp/replication/items/cargo.rs) |
 | Vehicles | Control the headlights, horn and brake lights | Test | [lights_horn_and_private_brake_correction](../crates/server/tests/unit/udp/replication/services/sedan.rs) |
 | Vehicles | Switch the heater with the engine running | Test | [climate_control_requires_running_car](../crates/server/tests/unit/udp/replication/services/sedan.rs) |
-| Vehicles | Drive with server-enforced terrain collision | Partial | [Travel limits without terrain physics](VEHICLES.md#operating-sedan) |
+| Vehicles | Drive with server-enforced terrain collision | Test | [collision_rejects_mapped_wall](../crates/server/tests/unit/udp/replication/services/sedan.rs) |
 | Vehicles | Attach and tow a trailer | Missing | [Trailer links](VEHICLES.md#operating-sedan) |
 | Vehicles | Burn fuel and refill an empty tank | Missing | [Fuel simulation](VEHICLES.md#operating-sedan) |
 | Community | Exchange chat messages with another player | Live | [Two-player session](protocol/packets/game-273-ChatMessageToPlayer.md) |

@@ -51,7 +51,7 @@ two-player trade still need a live check after the latest changes.
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<img width="100%" src="./assets/packet_coverage.svg" alt="11/46 confirmed in game (23.9%), 17 test only, 6 partial, 12 missing. RakNet · 21 transport-tested IDs, 3 native-only prefixes. Game packet handlers 146/306 (47.7%) · 160 without a handler. 122 of 306 fixture-tested (39.9%), 184 source-only. 110 tested and used, 12 tested but unused.">
+<img width="100%" src="./assets/packet_coverage.svg" alt="11/46 confirmed in game (23.9%), 19 test only, 4 partial, 12 missing. RakNet · 21 transport-tested IDs, 3 native-only prefixes. Game packet handlers 147/306 (48.0%) · 159 without a handler. 122 of 306 fixture-tested (39.9%), 184 source-only. 111 tested and used, 11 tested but unused.">
 
 [Scenario evidence](./docs/READINESS.md) · [Packet audit](./docs/protocol/REGISTRY.md#runtime-routing) · [RakNet chart](./assets/raknet_coverage.svg "21 transport-tested IDs, 3 native-only prefixes")
 
