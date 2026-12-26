@@ -304,6 +304,8 @@ struct Playback {
     openings: u128,
     /// Door slots changed after the normal cursor already passed them.
     updated_doors: std::collections::BTreeSet<usize>,
+    /// A sibling chunk requested only the linked double-door slots.
+    linked_only: bool,
     /// Next pane, glass, door or static lamp projection to publish.
     next: usize,
     /// One explicit ID 216 request awaits the cached lock snapshot.
@@ -540,12 +542,19 @@ impl Changes {
 
     /// Schedules a nearby `key` for `session`, coalescing repeated requests.
     pub(in crate::udp::replication) fn schedule(&mut self, session: SessionId, key: [i32; 2]) {
+        self.schedule_links(session, key);
         if self.chunks.contains_key(&key) {
-            self.cursors
+            let cursor = self
+                .cursors
                 .entry(session)
                 .or_default()
                 .entry(key)
                 .or_default();
+            if cursor.linked_only {
+                cursor.next = 0;
+                cursor.updated_doors.clear();
+                cursor.linked_only = false;
+            }
         }
     }
 
@@ -555,6 +564,7 @@ impl Changes {
         session: SessionId,
         key: [i32; 2],
     ) {
+        self.schedule(session, key);
         let locks = self.locks.contains_key(&key);
         let openings = self.openings.mask(key);
         if locks || openings != 0 {
@@ -566,8 +576,6 @@ impl Changes {
                 .or_default();
             cursor.locks |= locks;
             cursor.openings |= openings;
-        } else {
-            self.schedule(session, key);
         }
     }
 
@@ -626,6 +634,9 @@ impl Changes {
                 while budget > 0
                     && let Some(slot) = cursor.updated_doors.pop_first()
                 {
+                    if !self.doors.ready(actor, *key, slot) {
+                        continue;
+                    }
                     let Some(body) = entries.get(slot) else {
                         tracing::error!(?key, slot, "missing committed door replay entry");
                         continue;
@@ -634,9 +645,11 @@ impl Changes {
                     budget -= 1;
                 }
                 for body in entries.iter().skip(cursor.next).take(budget) {
-                    actor.mailbox.send(body.clone(), Mode::Reliable, None);
+                    if self.doors.ready(actor, *key, cursor.next) {
+                        actor.mailbox.send(body.clone(), Mode::Reliable, None);
+                        budget -= 1;
+                    }
                     cursor.next += 1;
-                    budget -= 1;
                 }
                 cursor.locks
                     || cursor.openings != 0

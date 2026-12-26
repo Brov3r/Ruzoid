@@ -232,7 +232,7 @@ and [server policies](../../SERVER.md#player-services).
 | 211 | [UpdateOverlaySprite](game-211-UpdateOverlaySprite.md) | Server → client | M, industrial fridge contents |
 | 214 | [SyncCustomLightSettings](game-214-SyncCustomLightSettings.md) | Server → client | N · [table lamps](game-214-SyncCustomLightSettings.md#independent-table-lamps), [dresser lamps](game-214-SyncCustomLightSettings.md#indexed-dresser-lamps) |
 | 215 | [ChunkObjectStateResponse](game-215-ChunkObjectStateResponse.md) | Server → client | M, N, [door and window records](game-215-ChunkObjectStateResponse.md#local-reference-check), saved lock state · persisted door and window states |
-| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U, [V and W chunk grids](game-216-ChunkObjectStateRequest.md#interpretation), lock query · door and window query · [multilevel windows](game-216-ChunkObjectStateRequest.md#multilevel-windows) |
+| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U, [V and W chunk grids](game-216-ChunkObjectStateRequest.md#interpretation), lock query · door and window query · [multilevel windows](game-216-ChunkObjectStateRequest.md#multilevel-windows), [garage groups](game-216-ChunkObjectStateRequest.md#garage-groups), [linked double doors](game-216-ChunkObjectStateRequest.md#linked-double-doors) |
 | 220 | [AddItemInInventory](game-220-AddItemInInventory.md) | Server → client | N |
 | 222 | [Cheats](game-222-Cheats.md) | Both directions | N |
 | 223 | [Teleport](game-223-Teleport.md) | Server → client | N |

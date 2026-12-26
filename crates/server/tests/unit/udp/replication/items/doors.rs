@@ -494,3 +494,369 @@ fn door_change_during_chunk_replay() -> anyhow::Result<()> {
     assert!(delivered(&mut peer)?.is_empty());
     Ok(())
 }
+
+/// Captured opening through a middle member of a four-section garage.
+const GARAGE_OPEN: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../protocol/tests/fixtures/services/197-garage-open.bin"
+));
+/// Captured closure through the first end of the same assembly.
+const GARAGE_CLOSED: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../protocol/tests/fixtures/services/197-garage-closed.bin"
+));
+
+/// Exercises both selected roots, actor delivery and durable group identity.
+///
+/// # Errors
+///
+/// Propagates setup, routing, transaction and replay failures.
+///
+/// # Panics
+///
+/// Fails on a duplicate action, a partial change or an incorrect replay.
+#[test]
+fn garage_members_share_one_revision() -> anyhow::Result<()> {
+    use protocol::objects::GarageReport;
+    let (mut scene, mut peer) = setup()?;
+    let (jobs, mut queue) = mpsc::channel(1);
+    for (revision, body, position) in [
+        (1_i64, GARAGE_OPEN, [10768.5, 10262.5, 0.]),
+        (2, GARAGE_CLOSED, [10769.5, 10263.5, 0.]),
+    ] {
+        scene.hub.members.get_mut(&OWNER).unwrap().position = position;
+        scene.hub.dispatch(OWNER, body)?;
+        scene.hub.dispatch(OWNER, body)?;
+        scene.hub.settle_windows(&jobs, 17);
+        let Work::Door(job) = queue.try_recv()? else {
+            panic!("missing garage job")
+        };
+        assert!(queue.is_empty() && delivered(&mut peer)?.is_empty());
+        job.run(&mut scene.db);
+        scene.hub.settle_windows(&jobs, 17);
+        assert_eq!(delivered(&mut peer)?, [body]);
+        let saved: (i32, i32, bool, i64, i64) = scene.db.query_row(
+            "SELECT x,y,open,revision,count(*) FROM map_group_changes WHERE reset_id=17",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        assert_eq!(saved, (10769, 10263, revision == 1, revision, 1));
+        scene.hub.windows = Changes::load(&scene.db, 17)?;
+        let request = ChunkObjectStateRequest {
+            chunks: vec![[1346, 1282]],
+        }
+        .encode()?;
+        scene.hub.dispatch(OWNER, &request)?;
+        scene.hub.settle_windows(&jobs, 17);
+        let replies = delivered(&mut scene.viewer)?;
+        assert_eq!(replies.len(), 1);
+        let replay = GarageReport::decode(&replies[0])?;
+        assert_eq!(replay.door.open, revision == 1);
+        assert_eq!(replay.door.player, None);
+        assert_eq!(replay.parts, GarageReport::decode(GARAGE_CLOSED)?.parts);
+    }
+    TIMELINE.with_borrow(|v| {
+        assert!(matches!(
+            v.as_slice(),
+            [Notice::Applied(_), Notice::Applied(_)]
+        ))
+    });
+    Ok(())
+}
+
+/// Rejects forged members and a valid garage from the locked side.
+///
+/// # Errors
+///
+/// Propagates scene creation, codec and transport errors.
+///
+/// # Panics
+///
+/// Fails if an invalid member, ordinal, side or stale actor authorizes a write.
+#[test]
+fn garage_members_and_actor_are_rechecked() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    let (jobs, queue) = mpsc::channel(1);
+    let place = |scene: &mut Scene, x| {
+        scene.hub.members.get_mut(&OWNER).unwrap().position = [x, 10262.5, 0.]
+    };
+    place(&mut scene, 10769.5);
+    assert!(scene.hub.dispatch(OWNER, GARAGE_OPEN).is_err());
+    place(&mut scene, 10768.5);
+    let mut missing = GARAGE_OPEN[..68].to_vec();
+    missing[31] = 3;
+    let mut forged = GARAGE_OPEN.to_vec();
+    forged[46] = 2;
+    let mut single = GARAGE_OPEN[..31].to_vec();
+    single[30] = 0;
+    for body in [missing, forged, single] {
+        assert!(scene.hub.dispatch(OWNER, &body).is_err());
+    }
+    TIMELINE.with_borrow(|v| assert!(v.is_empty()));
+    scene.hub.dispatch(OWNER, GARAGE_OPEN)?;
+    place(&mut scene, 10767.5);
+    scene.hub.settle_windows(&jobs, 17);
+    assert!(queue.is_empty() && delivered(&mut peer)?.is_empty());
+    TIMELINE.with_borrow(|v| assert!(matches!(v.as_slice(), [Notice::Rejected(_)])));
+    Ok(())
+}
+
+/// A cross-chunk group replays through a local section in each chunk.
+///
+/// # Errors
+///
+/// Propagates setup, storage, codec and delivery failures.
+///
+/// # Panics
+///
+/// Fails on a lost member, wrong local root or duplicate replay within a chunk.
+#[test]
+fn north_garage_spans_chunks() -> anyhow::Result<()> {
+    use protocol::objects::GarageReport;
+    let (mut scene, _peer) = room()?;
+    scene.db.execute(
+        "INSERT INTO map_group_changes VALUES(17,415,9691,0,2,1,1)",
+        [],
+    )?;
+    scene.hub.windows = Changes::load(&scene.db, 17)?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [415.5, 9691.5, 0.];
+    let (jobs, _queue) = mpsc::channel(1);
+    let request = ChunkObjectStateRequest {
+        chunks: vec![[51, 1211], [52, 1211]],
+    }
+    .encode()?;
+    scene.hub.dispatch(OWNER, &request)?;
+    scene.hub.settle_windows(&jobs, 17);
+    let replies = delivered(&mut scene.viewer)?;
+    assert_eq!(replies.len(), 2);
+    for (body, (x, index)) in replies.iter().zip([(415, 2), (416, 1)]) {
+        let state = GarageReport::decode(body)?;
+        assert_eq!(
+            (state.door.object.square.x, state.door.object.index),
+            (x, index)
+        );
+        assert_eq!(state.parts.len(), 4);
+        assert!(state.door.open && state.door.player.is_none());
+    }
+    scene
+        .db
+        .execute("UPDATE map_group_changes SET x=416,object_index=1", [])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    Ok(())
+}
+
+/// Builds the common 31-byte report for a verified test `square` and `index`.
+///
+/// The caller chooses `open` and full `health` for the installed material.
+///
+/// # Errors
+///
+/// Propagates unsupported fixture fields.
+fn leaf(square: [i32; 3], index: i16, open: bool, health: i32) -> anyhow::Result<Vec<u8>> {
+    use protocol::objects::{DoorReport, Object, Square};
+    let [x, y, z] = square;
+    let object = Object {
+        square: Square {
+            x,
+            y,
+            z: z.try_into()?,
+        },
+        index,
+    };
+    Ok(DoorReport::leaf_state(
+        object,
+        open,
+        health,
+        Some(OnlineId(4)),
+    )?)
+}
+
+/// Checks supplemental map leaves, material bounds, both sides of climbable
+/// gates and the retained room-side policy on ordinary doors.
+///
+/// # Errors
+///
+/// Propagates fixture, transaction, state restoration and transport errors.
+///
+/// # Panics
+///
+/// Fails on forged health, missing controls or an invented first unlock.
+#[test]
+fn gate_and_non_diamond_floor() -> anyhow::Result<()> {
+    for (tile, index, health, position) in [
+        ([34, 9436, 0], 1, 100, [33.5, 9436.5, 0.]),
+        ([34, 9436, 0], 1, 100, [34.5, 9436.5, 0.]),
+        ([47, 9427, 1], 3, 500, [47.5, 9427.5, 1.]),
+    ] {
+        let (mut scene, _peer) = room()?;
+        let (jobs, mut queue) = mpsc::channel(1);
+        let actor = scene.hub.members.get_mut(&OWNER).unwrap();
+        actor.position = position;
+        let forged = leaf(tile, index, true, 600 - health)?;
+        assert!(scene.hub.dispatch(OWNER, &forged).is_err());
+        let body = leaf(tile, index, true, health)?;
+        scene.hub.dispatch(OWNER, &body)?;
+        scene.hub.settle_windows(&jobs, 17);
+        let Work::Door(job) = queue.try_recv()? else {
+            panic!("missing gate write")
+        };
+        job.run(&mut scene.db);
+        scene.hub.settle_windows(&jobs, 17);
+        scene.hub.windows = Changes::load(&scene.db, 17)?;
+        let request = ChunkObjectStateRequest {
+            chunks: vec![[i16::try_from(tile[0] / 8)?, i16::try_from(tile[1] / 8)?]],
+        }
+        .encode()?;
+        scene.hub.dispatch(OWNER, &request)?;
+        scene.hub.settle_windows(&jobs, 17);
+        let mut expected = body;
+        expected[28..30].copy_from_slice(&(-1_i16).to_be_bytes());
+        assert_eq!(delivered(&mut scene.viewer)?, [expected]);
+        TIMELINE.with_borrow(|v| assert!(matches!(v.as_slice(), [Notice::Applied(_)])));
+    }
+    Ok(())
+}
+
+/// Verifies moving inner members, the stationary reporting end and reload.
+///
+/// # Errors
+///
+/// Propagates setup, routing, codec and persistence errors.
+///
+/// # Panics
+///
+/// Fails if a report through a moved member creates a second state or if
+/// an actor far from the new footprint can operate the open door.
+#[test]
+fn double_door_uses_current_footprint() -> anyhow::Result<()> {
+    let (mut scene, _peer) = room()?;
+    let (jobs, mut queue) = mpsc::channel(1);
+    let anchor = [729, 12145, 0];
+    let place =
+        |scene: &mut Scene, x, y| scene.hub.members.get_mut(&OWNER).unwrap().position = [x, y, 0.];
+    place(&mut scene, 730.5, 12145.5);
+    assert!(
+        scene
+            .hub
+            .dispatch(OWNER, &leaf([730, 12145, 0], 1, true, 100)?)
+            .is_err()
+    );
+    for open in [true, false] {
+        let body = leaf(anchor, 1, open, 100)?;
+        if !open {
+            assert!(scene.hub.dispatch(OWNER, &body).is_err());
+            place(&mut scene, 729.5, 12146.5);
+        }
+        scene.hub.dispatch(OWNER, &body)?;
+        scene.hub.dispatch(OWNER, &body)?;
+        scene.hub.settle_windows(&jobs, 17);
+        let Work::Door(job) = queue.try_recv()? else {
+            panic!("missing double-door write")
+        };
+        assert!(queue.is_empty());
+        job.run(&mut scene.db);
+        scene.hub.settle_windows(&jobs, 17);
+        scene.hub.windows = Changes::load(&scene.db, 17)?;
+    }
+    let saved: (bool, i64, i64) = scene.db.query_row(
+        "SELECT open,revision,count(*) FROM map_group_changes",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(saved, (false, 2, 1));
+    TIMELINE.with_borrow(|v| {
+        assert!(matches!(
+            v.as_slice(),
+            [Notice::Applied(_), Notice::Applied(_)]
+        ))
+    });
+    Ok(())
+}
+
+/// A group straddling four chunks waits for a complete view, then replays once.
+///
+/// # Errors
+///
+/// Propagates fixture, request, storage and transport errors.
+///
+/// # Panics
+///
+/// Fails if the outer post is sent alone or the final chunk loses the update.
+#[test]
+fn double_door_waits_for_complete_view() -> anyhow::Result<()> {
+    let (mut scene, _peer) = room()?;
+    scene.db.execute(
+        "INSERT INTO map_group_changes VALUES(17,534,9903,0,1,1,1)",
+        [],
+    )?;
+    scene.hub.windows = Changes::load(&scene.db, 17)?;
+    let (jobs, _queue) = mpsc::channel(1);
+    let actor = scene.hub.members.get_mut(&OWNER).unwrap();
+    actor.width = 3;
+    actor.position = [525.5, 9893.5, 0.];
+    scene.hub.windows.schedule(OWNER, [66, 1237]);
+    scene.hub.settle_windows(&jobs, 17);
+    assert!(delivered(&mut scene.viewer)?.is_empty());
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [534.5, 9903.5, 0.];
+    for key in [[66, 1238], [67, 1237], [67, 1238]] {
+        scene.hub.windows.schedule(OWNER, key);
+    }
+    scene.hub.settle_windows(&jobs, 17);
+    let mut expected = leaf([534, 9903, 0], 1, true, 100)?;
+    expected[28..30].copy_from_slice(&(-1_i16).to_be_bytes());
+    assert_eq!(delivered(&mut scene.viewer)?, [expected]);
+    Ok(())
+}
+
+/// A policy veto and a lost revision each preserve the entire assembly.
+///
+/// # Errors
+///
+/// Propagates fixture setup, dispatch, delivery and database errors.
+///
+/// # Panics
+///
+/// Fails on a partial transition or duplicate decision after a retry.
+#[test]
+fn garage_veto_and_stale_owner_are_atomic() -> anyhow::Result<()> {
+    for cancel in [true, false] {
+        let (mut scene, mut peer) = room()?;
+        scene.hub.members.get_mut(&OWNER).unwrap().position = [10768.5, 10262.5, 0.];
+        if cancel {
+            Arc::get_mut(&mut scene.hub.events)
+                .unwrap()
+                .before(1, |event, edit| {
+                    assert!(matches!(event.action, Action::Door { open: true, .. }));
+                    assert!(matches!(edit, Edit::None));
+                    Decision::Cancel
+                });
+        }
+        let (jobs, mut queue) = mpsc::channel(1);
+        scene.hub.dispatch(OWNER, GARAGE_OPEN)?;
+        scene.hub.dispatch(OWNER, GARAGE_OPEN)?;
+        scene.hub.settle_windows(&jobs, 17);
+        if !cancel {
+            let Work::Door(job) = queue.try_recv()? else {
+                panic!("missing group job")
+            };
+            scene.db.execute(
+                "INSERT INTO map_group_changes VALUES(17,10769,10263,0,1,0,2)",
+                [],
+            )?;
+            job.run(&mut scene.db);
+            scene.hub.settle_windows(&jobs, 17);
+        }
+        assert!(queue.is_empty() && delivered(&mut peer)?.is_empty());
+        let changed: i64 = scene.db.query_row(
+            "SELECT count(*) FROM map_group_changes WHERE open<>0",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(changed, 0);
+        TIMELINE.with_borrow(|v| match (cancel, v.as_slice()) {
+            (true, [Notice::Cancelled(_)]) | (false, [Notice::Rejected(_)]) => (),
+            _ => panic!("incorrect decision count or outcome"),
+        });
+    }
+    Ok(())
+}

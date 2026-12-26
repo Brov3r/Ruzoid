@@ -347,6 +347,8 @@ storage. The schema version is recorded in `PRAGMA user_version`.
 | `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
 | `stationary_containers` | Operator-verified object slots, capacity, optional initial item and durable initialization flag per reset. |
 | `door_states` | Explicit open, lock, key-lock and key ID values for a verified ordinary door at ground level. |
+| `map_door_changes` | Sparse position and positive revision per reset, tile, signed floor and ordinal for a changed [single leaf](protocol/packets/game-197-SyncIsoObject.md#additional-single-leaves-and-double-doors). |
+| `map_group_changes` | One committed state per verified [garage](protocol/packets/game-197-SyncIsoObject.md#indexed-garage-groups) or double door. The first fixed end is its key. Startup rejects partial or conflicting identities. |
 | `window_locks` | Validated saved lock flags for supported window addresses. |
 | `factions` | Current owner account and unique faction name per world reset. |
 | `faction_members` | Additional members in joining order. A member can join one faction per reset. |

@@ -187,6 +187,7 @@ impl Join {
                 return Ok(());
             }
             if let Err(error) = DoorReport::decode(body)
+                && protocol::objects::GarageReport::decode(body).is_err()
                 && protocol::objects::WindowReport::decode_world(body).is_err()
             {
                 tracing::trace!(%error, length = body.len(), "discarded unsupported object report");

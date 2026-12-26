@@ -14,9 +14,10 @@ pub(super) struct Stored {
 }
 
 /// Looks up the exact indexed part, never a neighbor at a similar address.
-fn site(object: Object) -> Option<world::geometry::MapDoor> {
+pub(super) fn site(object: Object) -> Option<world::geometry::SingleDoor> {
     let Square { x, y, z } = object.square;
-    world::geometry::map_door([x, y, i32::from(z)], object.index)
+    world::geometry::single_door([x, y, i32::from(z)], object.index)
+        .filter(|site| site.health.is_some())
 }
 
 /// Keeps one replay entry per changed door across approaches and client generations.
@@ -63,15 +64,17 @@ impl Changes {
             ensure!(
                 value <= 1
                     && revision > 0
-                    && site(object).is_some()
                     && !self.doors.explicit.contains(&square)
                     && !self.doors.mapped.contains_key(&(square, object.index)),
                 "invalid indexed door at {object:?}"
             );
-            let body = DoorReport::map_state(object, value == 1, None)?.into();
+            let Some(health) = site(object).and_then(|door| door.health) else {
+                anyhow::bail!("unregistered door at {object:?}");
+            };
+            let body = DoorReport::leaf_state(object, value == 1, health, None)?.into();
             self.publish_map_door(object, value == 1, revision, body);
         }
-        Ok(())
+        self.restore_groups(db, reset)
     }
 
     /// Replaces the old replay `body` for `object` with the committed `open` and `revision`.
@@ -127,9 +130,10 @@ impl Changes {
 impl Change {
     /// Tests `actor` on the exact edge against the currently `known` committed state.
     pub(super) fn map_access(self, actor: &Presence, known: &Controls) -> bool {
-        let Some(door) = site(self.object) else {
+        let Some(site) = site(self.object) else {
             return false;
         };
+        let door = site.edge;
         let square = self.object.square;
         if known.explicit.contains(&square) {
             return false;
@@ -147,9 +151,13 @@ impl Change {
             };
             [x, y, z] == [f32::from(cx), f32::from(cy), f32::from(square.z)]
         };
-        (at(square.x, square.y) && (current.is_some() || door.initially_open || door.host_room))
+        (at(square.x, square.y)
+            && (current.is_some() || door.initially_open || site.climbable || door.host_room))
             || (at(door.opposite[0], door.opposite[1])
-                && (current.is_some() || door.initially_open || door.opposite_room))
+                && (current.is_some()
+                    || door.initially_open
+                    || site.climbable
+                    || door.opposite_room))
     }
 
     /// Saves the authorized transition in `tx` under `reset` without manufacturing a key ID.
@@ -166,7 +174,7 @@ impl Change {
         ensure!(valid, "map door owner or explicit state changed");
         let written = if self.revision == 0 {
             ensure!(
-                site(self.object).is_some_and(|door| door.initially_open != self.open),
+                site(self.object).is_some_and(|site| site.edge.initially_open != self.open),
                 "unchanged initial door state"
             );
             tx.execute(

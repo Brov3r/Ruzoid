@@ -113,3 +113,20 @@ The client does not supply or select a floor in 216.
 positions using Java's signed integer arithmetic. The window path
 does not encode basement locks as 215. Live multilevel requests
 after a restart remain **UNVERIFIED**.
+
+## Linked double doors
+
+A changed [double door](game-197-SyncIsoObject.md#additional-single-leaves-and-double-doors)
+is replayed through its first fixed end. A request or approach covering
+another chunk in its footprint schedules the same slot. Ruzoid coalesces
+these requests and verifies that the entire swept rectangle is within
+the viewer's chunk window before sending. Whether the client has finished
+constructing every visible square is **UNVERIFIED**.
+
+## Garage groups
+
+A visible chunk request schedules the current committed [garage state](game-197-SyncIsoObject.md#indexed-garage-groups)
+once for each group touching the chunk. The root is a member of that
+chunk. All parts retain their own signed floor and object index.
+The replay carries no player identity. A request never toggles a door.
+Live replay when a neighboring chunk loads later remains **UNVERIFIED**.

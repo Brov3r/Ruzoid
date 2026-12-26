@@ -1,15 +1,16 @@
-//! Explicit ordinary door controls, revision-checked writes and observer publication.
+//! Ordinary and multipart door controls, revision-checked writes and observer publication.
 //!
 //! Only chunks with enabled controls retain typed lock entries. A chunk has
 //! at most one outstanding proposal so a commit cannot overwrite a different
 //! door changed in the same response.
 
+mod group;
 mod mapped;
 
 use super::*;
 use anyhow::ensure;
 use protocol::{
-    objects::DoorReport,
+    objects::{DoorReport, GarageReport},
     terrain::{LockState, object_locks},
 };
 
@@ -38,6 +39,8 @@ pub(super) struct Controls {
     snapshots: HashMap<[i32; 2], Snapshot>,
     /// Knowledge expires on departure and is bounded around the last delivery.
     viewers: HashMap<SessionId, Exposure>,
+    /// Sparse links between all chunks touched by each moved double door.
+    sweeps: HashMap<[i32; 2], Vec<group::Link>>,
     /// One proposal per active generation and per affected chunk.
     pending: Vec<Pending>,
 }
@@ -148,6 +151,8 @@ impl Controls {
 struct Change {
     /// Verified host and object index.
     object: Object,
+    /// Stable primary key when multiple parts move as one assembly.
+    group: Option<Object>,
     /// New state, always the opposite of the committed state.
     open: bool,
     /// Explicit saved key identity, absent for indexed door changes.
@@ -177,9 +182,13 @@ impl Change {
                     .is_some_and(|(player, _)| *player == self.player)
                 && !hub.windows.timed(session)
                 && !hub.riding(session)
-                && (z != 0
-                    || (hub.vehicles.door_clear([x, y], self.player) && hub.car_clear([x, y])))
-                && self.map_access(actor, &hub.windows.doors);
+                && if self.group.is_some() {
+                    self.group_access(hub, actor)
+                } else {
+                    (z != 0
+                        || (hub.vehicles.door_clear([x, y], self.player) && hub.car_clear([x, y])))
+                        && self.map_access(actor, &hub.windows.doors)
+                };
         }
         let host = [x, y, i32::from(z)];
         let Some(other) = world::geometry::door_neighbor(host, self.object.index) else {
@@ -211,7 +220,7 @@ impl Change {
     }
 }
 
-/// Blocking worker input for one ordinary door transition.
+/// Blocking worker input for one door or one complete assembly.
 pub(in crate::udp) struct Job {
     /// Active world reset.
     reset: i32,
@@ -240,7 +249,11 @@ impl Job {
             "door reset changed"
         );
         if self.change.key.is_none() {
-            self.change.save_map(&tx, self.reset)?;
+            if self.change.group.is_some() {
+                self.change.save_group(&tx, self.reset)?;
+            } else {
+                self.change.save_map(&tx, self.reset)?;
+            }
             tx.commit()?;
             return Ok(());
         }
@@ -294,6 +307,10 @@ struct Pending {
     states: Option<Snapshot>,
     /// Replacement ID 215 response or anonymous ID 197 for replay.
     snapshot: Body,
+    /// Full swept rectangle for a moving double door.
+    sweep: Option<group::Sweep>,
+    /// Additional anonymous root when a group crosses a chunk boundary.
+    extra: Option<(Object, Body)>,
     /// Actor-specific ID 197 for current observers.
     update: Body,
     /// Present only once the worker owns the transaction.
@@ -313,14 +330,33 @@ impl Hub {
         session: SessionId,
         body: &[u8],
     ) -> Result<(), Error> {
-        let report = DoorReport::decode(body)?;
+        let (report, group) = if body.len() == 31 {
+            let report = DoorReport::decode(body)?;
+            (report, group::Group::swing(report.object))
+        } else {
+            let claim = GarageReport::decode(body)?;
+            (
+                claim.door,
+                Some(group::Group::verified(&claim).ok_or(Error::Index)?),
+            )
+        };
         let actor = self.members.get(&session).ok_or(Error::Index)?;
         let object = report.object;
         let square = object.square;
-        let key = chunk(square);
+        let anchor = group.as_ref().map_or(object, |g| g.anchor);
+        let key = chunk(anchor.square);
         let doors = &self.windows.doors;
+        let health = if let Some(group) = &group {
+            group.health()
+        } else if doors.explicit.contains(&square) {
+            500
+        } else {
+            mapped::site(object)
+                .and_then(|site| site.health)
+                .ok_or(Error::Index)?
+        };
         if report.player != Some(actor.id)
-            || report.health != 500
+            || report.health != health
             || report.locked
             || report.key_locked
             || report.tried_barricaded
@@ -329,6 +365,9 @@ impl Hub {
             return Err(Error::Field);
         }
         let (revision, previous, stored_key, legacy) = if doors.explicit.contains(&square) {
+            if group.is_some() {
+                return Err(Error::Index);
+            }
             let revision = *doors.revisions.get(&square).ok_or(Error::Index)?;
             let states = doors.snapshots.get(&key).ok_or(Error::Index)?;
             let Some((
@@ -345,7 +384,7 @@ impl Hub {
             };
             (revision, Some(*open), Some(*key_id), Some(states))
         } else {
-            let known = doors.mapped.get(&(square, object.index));
+            let known = doors.mapped.get(&(anchor.square, anchor.index));
             (
                 known.map_or(0, |v| v.revision),
                 known.map(|v| v.open),
@@ -355,6 +394,7 @@ impl Hub {
         };
         let change = Change {
             object,
+            group: group.as_ref().map(|g| g.anchor),
             open: report.open,
             key: stored_key,
             revision,
@@ -366,10 +406,17 @@ impl Hub {
         }
         let now = Instant::now();
         if previous == Some(report.open)
-            || doors
-                .pending
-                .iter()
-                .any(|p| p.event.session == session || chunk(p.change.object.square) == key)
+            || doors.pending.iter().any(|p| {
+                let primary = p.change.group.unwrap_or(p.change.object);
+                let reserved = |k| {
+                    chunk(primary.square) == k
+                        || p.sweep.is_some_and(|area| area.touches(k))
+                        || p.extra.as_ref().is_some_and(|(o, _)| chunk(o.square) == k)
+                };
+                p.event.session == session
+                    || reserved(key)
+                    || group.as_ref().is_some_and(|g| g.touches(reserved))
+            })
             || doors
                 .viewers
                 .get(&session)
@@ -381,23 +428,37 @@ impl Hub {
         if doors.pending.len() >= 64 {
             return Err(Error::Length);
         }
-        let (states, snapshot) = if let Some(source) = legacy {
-            let mut states = source.clone();
-            let Some((_, LockState::Door { open, .. })) =
-                states.iter_mut().find(|(at, _)| *at == object)
-            else {
-                return Err(Error::Index);
-            };
-            *open = change.open;
-            let response = object_locks(key, &states)?.into();
-            (Some(states), response)
-        } else {
+        let sweep = group.as_ref().and_then(group::Group::sweep);
+        let (states, snapshot, extra, update) = if let Some(group) = group {
+            let (snapshot, extra) = group.replay(change.open)?;
             (
                 None,
-                DoorReport::map_state(object, change.open, None)?.into(),
+                snapshot,
+                extra,
+                group.update(change.open, Some(change.id))?,
             )
+        } else {
+            let update =
+                DoorReport::leaf_state(object, change.open, health, Some(change.id))?.into();
+            if let Some(source) = legacy {
+                let mut states = source.clone();
+                let Some((_, LockState::Door { open, .. })) =
+                    states.iter_mut().find(|(at, _)| *at == object)
+                else {
+                    return Err(Error::Index);
+                };
+                *open = change.open;
+                let response = object_locks(key, &states)?.into();
+                (Some(states), response, None, update)
+            } else {
+                (
+                    None,
+                    DoorReport::leaf_state(object, change.open, health, None)?.into(),
+                    None,
+                    update,
+                )
+            }
         };
-        let update = DoorReport::map_state(object, change.open, Some(change.id))?.into();
         let event = Event {
             session,
             action: Action::Door {
@@ -414,6 +475,8 @@ impl Hub {
                 change,
                 states,
                 snapshot,
+                sweep,
+                extra,
                 update,
                 result: None,
             });
@@ -431,10 +494,13 @@ impl Hub {
             change,
             states,
             snapshot,
+            sweep,
+            extra,
             update,
             ..
         } = pending;
-        let square = change.object.square;
+        let anchor = change.group.unwrap_or(change.object);
+        let square = anchor.square;
         let key = chunk(square);
         let doors = &mut self.windows.doors;
         if !committed {
@@ -450,22 +516,35 @@ impl Hub {
             self.windows.locks.insert(key, snapshot);
             None
         } else {
-            Some(self.windows.publish_map_door(
-                change.object,
-                change.open,
-                change.revision + 1,
-                snapshot,
-            ))
+            Some(
+                self.windows
+                    .publish_map_door(anchor, change.open, change.revision + 1, snapshot),
+            )
         };
+        if let (Some(slot), Some(area)) = (replay, sweep) {
+            self.windows.doors.link_sweep(square, slot, area);
+        }
+        let secondary = extra.map(|(root, message)| {
+            let slot =
+                self.windows
+                    .publish_map_door(root, change.open, change.revision + 1, message);
+            (root.square, slot)
+        });
         let current = self
             .members
             .get(&event.session)
             .is_some_and(|actor| actor.id == change.id);
         for (&session, viewer) in &self.members {
-            if session == event.session || !in_floor_window(viewer, square) {
+            let primary = in_floor_window(viewer, square);
+            let adjacent = secondary.filter(|(at, _)| in_floor_window(viewer, *at));
+            if session == event.session
+                || (!primary && adjacent.is_none())
+                || sweep.is_some_and(|area| !area.visible(viewer))
+            {
                 continue;
             }
             if current
+                && in_floor_window(viewer, change.object.square)
                 && self.index.visible(session, event.session)
                 && viewer.mailbox.tx.capacity() > 0
             {
@@ -475,7 +554,12 @@ impl Hub {
                     Some((change.id, event.session)),
                 );
             } else if let Some(slot) = replay {
-                self.windows.refresh_door(session, key, slot);
+                if primary {
+                    self.windows.refresh_door(session, key, slot);
+                }
+                if let Some((at, slot)) = adjacent {
+                    self.windows.refresh_door(session, chunk(at), slot);
+                }
             } else {
                 self.windows.schedule_request(session, key);
             }
