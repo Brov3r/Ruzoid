@@ -4,6 +4,8 @@
 //! See `docs/SERVER.md` for configuration and account maintenance.
 mod accounts;
 mod bootstrap;
+#[cfg(any(target_os = "linux", test))]
+mod desktop;
 mod events;
 mod logging;
 mod profiles;
@@ -12,13 +14,16 @@ mod udp;
 mod wardrobe;
 
 use anyhow::Context;
+use std::io::Write;
 
-/// Initializes settings and storage before starting the socket owner.
+/// Handles standalone information requests or opens the server's local world.
+///
+/// Version, license and Linux desktop commands never initialize player storage.
 ///
 /// # Errors
 ///
-/// Propagates invalid arguments, configuration, logging, storage, account,
-/// runtime and network errors. The process exits on startup failure.
+/// Propagates invalid arguments, output, configuration, logging, storage,
+/// account, runtime and network errors. The process exits on startup failure.
 ///
 /// # Panics
 ///
@@ -26,6 +31,29 @@ use anyhow::Context;
 /// their worker threads.
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [arg] = args.as_slice() {
+        match arg.to_str() {
+            Some("--license") => {
+                std::io::stdout().write_all(include_bytes!("../../../LICENSE"))?;
+                return Ok(());
+            }
+            Some("--version") => {
+                writeln!(
+                    std::io::stdout(),
+                    "{} {} (Build {})\n{} | {}",
+                    env!("CARGO_PKG_DESCRIPTION"),
+                    env!("CARGO_PKG_VERSION"),
+                    protocol::login::VERSION,
+                    env!("CARGO_PKG_REPOSITORY"),
+                    env!("CARGO_PKG_LICENSE"),
+                )?;
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            Some("--desktop") => return desktop::export(&std::env::current_exe()?),
+            _ => {}
+        }
+    }
     let executable = std::env::current_exe().context("resolve server executable")?;
     let root = executable
         .parent()
@@ -36,8 +64,9 @@ fn main() -> anyhow::Result<()> {
         config.logging.file = tracing_subscriber::filter::LevelFilter::OFF;
     }
     let _guards = logging::init(&config.logging, root.join("logs"))?;
-    let db = accounts::open(&root.join("data").join("players.sqlite3"))?;
+    let database = root.join("data").join("players.sqlite3");
     if !args.is_empty() {
+        let db = accounts::open(&database)?;
         let args = args
             .iter()
             .map(|arg| {
@@ -57,13 +86,14 @@ fn main() -> anyhow::Result<()> {
             ["account", "ban", name, reason] => accounts::ban(&db, name, Some(reason))?,
             ["account", "unban", name] => accounts::ban(&db, name, None)?,
             _ => anyhow::bail!(
-                "usage: server [account create|verify|ban|unban NAME [REASON] | container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]]"
+                "usage: Ruzoid [--version | --license | account create|verify|ban|unban NAME [REASON] | container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]]"
             ),
         }
         tracing::info!("account operation completed");
         return Ok(());
     }
     let secret = config.secret()?;
+    let db = accounts::open(&database)?;
     profiles::initialize(&db)?;
     let world = bootstrap::prepare(&config, &db)?;
     let drops =

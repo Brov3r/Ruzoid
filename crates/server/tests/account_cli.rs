@@ -1,5 +1,34 @@
-//! Account maintenance must coexist with the live UDP process.
+//! Standalone executable metadata and account maintenance.
 use std::{fs, process::Command};
+
+/// Reads the packaged version and license without creating any server state.
+///
+/// # Errors
+///
+/// Propagates setup, process, UTF-8 decoding and cleanup failures.
+///
+/// # Panics
+///
+/// Fails if the executable misreports its version, omits license text or
+/// creates files for an information request.
+#[test]
+fn standalone_metadata() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("ruzoid-info-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let executable = dir.join(format!("Ruzoid{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_Ruzoid"), &executable)?;
+    let version = Command::new(&executable).arg("--version").output()?;
+    let license = Command::new(&executable).arg("--license").output()?;
+    let entries = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
+    fs::remove_dir_all(dir)?;
+    assert!(version.status.success() && license.status.success());
+    let text = String::from_utf8(version.stdout)?;
+    assert!(text.contains("Ruzoid") && text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(text.contains(protocol::login::VERSION));
+    assert_eq!(license.stdout, include_bytes!("../../../LICENSE"));
+    assert_eq!(entries.len(), 1);
+    Ok(())
+}
 
 /// A local ban uses the executable's files even from an unrelated working directory.
 ///
@@ -17,8 +46,8 @@ use std::{fs, process::Command};
 fn command_with_active_log() -> anyhow::Result<()> {
     let dir = std::env::temp_dir().join(format!("ruzoid-command-{}", std::process::id()));
     fs::create_dir(&dir)?;
-    let executable = dir.join("server.exe");
-    fs::copy(env!("CARGO_BIN_EXE_server"), &executable)?;
+    let executable = dir.join(format!("Ruzoid{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_Ruzoid"), &executable)?;
     let launch = dir.join("launch");
     fs::create_dir(&launch)?;
     let logs = dir.join("logs");

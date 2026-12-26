@@ -1,9 +1,15 @@
 [package]
 name = "server"
+description = "Ruzoid dedicated server for Project Zomboid"
+repository = "https://github.com/Brov3r/Ruzoid"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+
+[[bin]]
+name = "Ruzoid"
+path = "src/main.rs"
 
 [dependencies]
 md-5 = "0.11"
@@ -23,6 +29,9 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 bytes.workspace = true

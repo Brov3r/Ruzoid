@@ -54,7 +54,7 @@ jobs:
       - name: Set up stable Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
       - run: cargo +stable build --locked --release -p server
-      - name: Package server and public files
+      - name: Package the standalone executable
         shell: python
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -64,11 +64,10 @@ jobs:
           from pathlib import Path
           version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
           windows = os.environ["RUNNER_OS"] == "Windows"
-          binary = "server.exe" if windows else "server"
+          binary = "Ruzoid.exe" if windows else "Ruzoid"
           folder = Path(f"Ruzoid-{version}-{os.environ['PLATFORM']}")
           folder.mkdir()
-          for file in ("LICENSE", "server.example.toml", f"target/release/{binary}"):
-              shutil.copy2(file, folder)
+          shutil.copy2(Path("target/release") / binary, folder)
           shutil.make_archive(f"dist/{folder}", "zip" if windows else "gztar", base_dir=folder.name)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

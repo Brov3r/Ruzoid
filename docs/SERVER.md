@@ -52,7 +52,7 @@ On first startup Ruzoid creates `server.toml` from the embedded
 starts preserve existing settings and comments. Keep local files private.
 
 ```text
-server.exe
+Ruzoid.exe
 server.toml
 data/
     players.sqlite3
@@ -68,11 +68,28 @@ cargo run -p server
 With the default Cargo layout, `cargo run -p server` uses files in
 `target/debug/`. A clean build directory can erase a development world.
 For deployment, build with `cargo build --release -p server` and copy
-`server.exe` to a dedicated writable directory outside `target/`.
+`target/release/Ruzoid.exe` on Windows or `target/release/Ruzoid` on Linux
+to a dedicated writable directory outside `target/`. When upgrading,
+stop the old process and use the same directory to retain the configuration
+and saved world. Update launch scripts and service paths to the new filename.
 A fresh server needs only the executable. Rust prepares the supported
 starting wardrobe, the four regions, time settings and shared network
 messages before opening the socket. Startup never reads game installations,
 captures or game saves.
+
+Release archives contain the executable alone. Run `.\Ruzoid.exe --version`
+or `.\Ruzoid.exe --license` to see the build information or the embedded
+Apache license without opening a world. Replace `.\Ruzoid.exe` with
+`./Ruzoid` for the Linux commands in this guide.
+
+Windows builds use the project logo and the Cargo package version in
+Explorer. On Linux, run `./Ruzoid --desktop` once to export
+`Ruzoid.desktop` and `Ruzoid.png` next to the executable. The
+[desktop entry](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html)
+uses absolute paths and opens a terminal. Place the executable in its
+final directory first. Use a UTF-8 path without control characters,
+`%` or `=`. The command refuses to overwrite either file.
+Headless installations need no desktop files.
 
 When moving a world, stop the server, back up `server.toml` and the entire
 `data/` directory, then put both beside the new executable. If upgrading
@@ -161,17 +178,17 @@ Never pass a password as a command-line argument.
 
 | Command | Operation |
 | --- | --- |
-| `server account create NAME` | Create a password account for the game, including when registration is closed. |
-| `server account verify NAME` | Check a password locally. Upgrade a version 1 verifier only after proving the original password. |
-| `server account ban NAME [REASON]` | Deny future logins for this name, including unregistered names. The optional reason is public. |
-| `server account unban NAME` | Remove an existing name ban. |
+| `.\Ruzoid.exe account create NAME` | Create a password account for the game, including when registration is closed. |
+| `.\Ruzoid.exe account verify NAME` | Check a password locally. Upgrade a version 1 verifier only after proving the original password. |
+| `.\Ruzoid.exe account ban NAME [REASON]` | Deny future logins for this name, including unregistered names. The optional reason is public. |
+| `.\Ruzoid.exe account unban NAME` | Remove an existing name ban. |
 
 New names require 2–32 UTF-16 code units. Uniqueness and bans use Unicode
 lowercase keys. Login requires the stored spelling. Only the local command
 can provision `admin`. This name confers no administrative privileges.
 Bans apply on the next login. They do not evict an active connection.
 A public ban reason may use up to 256 UTF-8 bytes without control characters
-or `#`. For example, `server account ban Tester "Rule violation"`.
+or `#`. For example, `.\Ruzoid.exe account ban Tester "Rule violation"`.
 
 A local password may contain 1–1,024 UTF-8 bytes without line breaks or NUL.
 The CLI derives the [Build 42 credential](protocol/packets/game-001-Login.md).
@@ -327,7 +344,7 @@ at a verified tile with known zero-based object and container indices.
 It cannot override a catalog entry or create furniture.
 
 ```text
-server container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]
+.\Ruzoid.exe container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]
 ```
 
 Omit the last argument to start empty. A supplied schoolbag is generated

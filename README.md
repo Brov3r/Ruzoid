@@ -63,6 +63,9 @@ Run this command from the repository root.
 cargo run -p server
 ```
 
+The standalone executable is `Ruzoid.exe` on Windows and `Ruzoid` on Linux.
+Use `--version` or `--license` without starting the server.
+
 [📚 Server Guide](./docs/SERVER.md) · [Server events](./docs/EVENTS.md) · [⚙️ Configuration](./server.example.toml) · [🔬 Protocol Notes](./docs/protocol/VERSION.md)
 
 ## ⚖️ License
