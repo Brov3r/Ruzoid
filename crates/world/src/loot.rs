@@ -440,6 +440,47 @@ pub fn flashlight(
     }
 }
 
+/// Selects an optional construction bundle for previously unopened storage.
+///
+/// The world `seed`, tile `square`, `object`, `index` and approved `profile`
+/// identify the slot as in [flashlight]. The result gives the individual
+/// short keys in insertion order and their total weight in thousandths.
+/// The caller checks both limits before making any reservations.
+///
+/// # Examples
+///
+/// ```
+/// use world::loot::{Profile, construction};
+/// assert_eq!(construction(1, [12, 35, 0], 1, 0, Profile::Dresser), None);
+/// ```
+pub fn construction(
+    seed: u64,
+    square: [i32; 3],
+    object: i16,
+    index: i16,
+    profile: Profile,
+) -> Option<(&'static [&'static str], u16)> {
+    if profile != Profile::Storage {
+        return None;
+    }
+    let address = [b'B', 1, profile as u8]
+        .into_iter()
+        .chain(square.into_iter().flat_map(i32::to_le_bytes))
+        .chain(object.to_le_bytes())
+        .chain(index.to_le_bytes());
+    match Rolls::new(seed, address).below(32) {
+        0..=5 => Some((
+            &["Plank", "Plank", "Nails", "Nails", "Nails", "Nails"],
+            6200,
+        )),
+        6..=8 => Some((&["Hammer"], 1500)),
+        9..=10 => Some((&["Crowbar"], 2000)),
+        11 => Some((&["Sledgehammer"], 6000)),
+        12 => Some((&["Sledgehammer2"], 6000)),
+        _ => None,
+    }
+}
+
 /// Rolls initial loot and substitutes at most one supply without adding slots.
 ///
 /// The inputs `seed`, `square`, `object`, `index`, `profile` and `capacity`

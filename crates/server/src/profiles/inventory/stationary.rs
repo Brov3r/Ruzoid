@@ -765,6 +765,36 @@ pub(crate) fn discover(
             insert(&tx, key, &item)?;
             state.contents.push(item);
         }
+        if definitions.clothing.contains_key("Plank")
+            && let Some((bundle, weight)) = world::loot::construction(
+                seed.cast_unsigned(),
+                [x, y, z],
+                object,
+                index,
+                slot.profile,
+            )
+            && !world::storage::clothing_rack([x, y, z], object, index)
+            && state.contents.len() + bundle.len() <= usize::from(slot.capacity)
+            && state
+                .contents
+                .iter()
+                .map(|item| u32::from(item.weight_milli()))
+                .sum::<u32>()
+                + u32::from(weight)
+                <= 1000 * u32::from(slot.capacity)
+        {
+            let mut actual = 0_u32;
+            for kind in bundle {
+                let item = Clothing::loot(mint(&tx, reset_id)?, kind, definitions)?;
+                actual += u32::from(item.weight_milli());
+                insert(&tx, key, &item)?;
+                state.contents.push(item);
+            }
+            ensure!(
+                actual == u32::from(weight),
+                "construction bundle weight mismatch"
+            );
+        }
         state.validate(None)?;
     }
     tx.commit()?;
@@ -867,3 +897,7 @@ pub(crate) fn replace_stationary(
         Some(Transfer::Stationary { source, moved }),
     )
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/profiles/inventory/tool_loot.rs"]
+mod tool_tests;

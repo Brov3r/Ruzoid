@@ -294,8 +294,9 @@ a room-appropriate [catalog supply](#catalog-supplies). General storage
 also has a chance to draw from the complete approved supply list. This
 preserves empty slots, counts and capacity prefixes. Existing initialized
 containers are never rolled again.
-Refrigerators and freezers start empty. Food, weapons, spoilage, item condition
-variation, liquid-bearing loot and automatic refill are outside this version.
+Refrigerators and freezers start empty. Food, combat loot beyond the reviewed
+construction tools, spoilage, item condition variation, liquid-bearing loot
+and automatic refill are outside this version.
 The distribution is specific to Ruzoid. Changes to weights affect only
 uninitialized slots.
 
@@ -324,6 +325,25 @@ releases a mapped snapshot after any pending transfer. A fresh request is
 required after eviction. A client with a stale explored flag may fail to
 request it. Client cache behavior and rendering are **UNVERIFIED**.
 For liquids see [source and item balances](FLUIDS.md).
+
+### Construction supplies
+
+On the first visit to an eligible general storage slot, an independent
+seeded draw can append one complete bundle. Six of 32 outcomes offer two
+planks and four individual nails, three offer a hammer, two a crowbar,
+and one each a sledgehammer or its alternate model. The remaining 19
+offer nothing. The bundle must fit both the remaining instance count
+and nominal weight budget. Clothing racks and storage with no approved
+loot profile never receive this draw. Existing saved contents and the
+other rolls remain unchanged. These frequencies are Ruzoid policy.
+
+The [five pristine tools](protocol/packets/game-125-AddInventoryItemToContainer.md#pristine-construction-tools)
+retain their weapon fields on storage, transfer and rejoin. Each moves
+individually. [Hand selection](protocol/packets/game-122-NetTimedAction.md#equipping-construction-tools)
+requires one hand for the hammer and both hands for either sledgehammer.
+The crowbar and plank permit either grip. Nails remain ordinary supplies.
+Damage, repairs, attachments and stock-client verification of newly generated
+tool records are **UNVERIFIED**.
 
 ### Direct storage moves
 

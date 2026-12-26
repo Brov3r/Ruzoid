@@ -771,7 +771,7 @@ impl Proposal {
             action: reference,
             item,
             hand,
-        }) = Equip::decode(body, id)
+        }) = inventory.equip_request(body, id)
         {
             (
                 Operation::Equip(hand),

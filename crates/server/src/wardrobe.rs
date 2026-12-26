@@ -239,6 +239,7 @@ pub(crate) fn load_plain(
             "invalid light registration for {key}"
         );
     }
+    load_tools(catalog, definitions)?;
     // BloodClothingType sums each configured group, including inherited parts.
     // Only the five groups present on pristine starter cotton are reviewed.
     let mut cotton = catalog.prepare(
@@ -276,6 +277,76 @@ pub(crate) fn load_plain(
         definitions.cotton_parts.len() == 25,
         "unexpected cotton garment count"
     );
+    Ok(())
+}
+
+/// Admits the exact five version-253 construction weapons to `definitions`.
+///
+/// The immutable `catalog` supplies item IDs, weight, tool attributes and
+/// hand requirements. No construction item can double as an editor garment.
+///
+/// # Errors
+///
+/// Rejects a missing script, changed weapon properties, ambiguous IDs and malformed rows.
+/// Discard partially populated definitions on failure.
+fn load_tools(catalog: &Connection, definitions: &mut Definitions) -> anyhow::Result<()> {
+    let mut statement = catalog.prepare(
+        "SELECT id FROM catalog WHERE kind='item' AND name='Base.' || ?1
+           AND properties->>'ItemType'='base:weapon'
+           AND properties->>'plainWeightMilli' IS NULL
+           AND properties->>'Weight'=?2 AND properties->>'ConditionMax'=?3
+           AND coalesce(properties->>'HeadCondition',0)=?4
+           AND coalesce(properties->>'TwoHandWeapon',0)=?5
+           AND coalesce(properties->>'RequiresEquippedBothHands',0)=?6
+           AND properties->>'MaxRange'=?7 AND properties->>'MinDamage'=?8
+           AND properties->>'MaxDamage'=?9 AND properties->>'MinAngle'=?10
+           AND properties->>'MinSightRange' IS NULL AND properties->>'MaxSightRange' IS NULL
+           AND properties->>'FireMode' IS NULL AND properties->>'ClipSize' IS NULL
+           AND properties->>'LuaCreate' IS NULL AND properties->>'HeadConditionMax' IS NULL",
+    )?;
+    for (key, weight, condition, head, two, both, [range, min, max, angle]) in [
+        ("Hammer", 1.5, 10, 10, false, false, [1.1, 0.5, 1.0, 0.67]),
+        ("Crowbar", 2.0, 15, 0, true, false, [1.25, 0.6, 1.15, 0.75]),
+        ("Plank", 3.0, 10, 0, true, false, [1.3, 0.4, 0.6, 0.75]),
+        (
+            "Sledgehammer",
+            6.0,
+            10,
+            10,
+            true,
+            true,
+            [1.35, 2.0, 3.0, 0.8],
+        ),
+        (
+            "Sledgehammer2",
+            6.0,
+            10,
+            10,
+            true,
+            true,
+            [1.35, 2.0, 3.0, 0.8],
+        ),
+    ] {
+        let id: i16 = statement
+            .query_row(
+                rusqlite::params![
+                    key, weight, condition, head, two, both, range, min, max, angle
+                ],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("unsupported construction tool {key}"))?;
+        ensure!(
+            id >= 0
+                && !definitions.clothing.values().any(|entry| entry.0 == id)
+                && definitions
+                    .clothing
+                    .insert(key.into(), (id, String::new(), String::new()))
+                    .is_none(),
+            "invalid construction tool registration for {key}"
+        );
+        protocol::character::Clothing::loot(protocol::equipment::ItemId(1), key, definitions)
+            .with_context(|| format!("ambiguous construction tool identity for {key}"))?;
+    }
     Ok(())
 }
 
