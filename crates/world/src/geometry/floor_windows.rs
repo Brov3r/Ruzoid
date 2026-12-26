@@ -32,6 +32,64 @@ pub fn floor_window(square: [i32; 3], index: i16) -> Option<FloorWindow> {
     window_placement(square, index)?.active
 }
 
+/// Returns the west (1) and north (2) edges with at least one closed pane.
+///
+/// The caller checks whether each intact object ordinal on `square` is
+/// `open_or_broken` in the current world. Static damage is resolved here.
+/// Bare frames and absent tiles contribute zero. This mask concerns reach
+/// through the glass. Ordinary walking is blocked even by a bare frame.
+///
+/// # Examples
+///
+/// ```
+/// use world::geometry::closed_windows;
+/// let corner = [96, 8948, 0];
+/// assert_eq!(closed_windows(corner, |_| false), 3);
+/// assert_eq!(closed_windows(corner, |index| index == 1), 2);
+/// ```
+pub fn closed_windows([x, y, z]: [i32; 3], mut open_or_broken: impl FnMut(i16) -> bool) -> u8 {
+    let (Ok(x), Ok(y), Ok(z)) = (u16::try_from(x), u16::try_from(y), i8::try_from(z)) else {
+        return 0;
+    };
+    let [a, b] = x.to_be_bytes();
+    let [c, d] = y.to_be_bytes();
+    let key = [a, b, c, d, z.to_be_bytes()[0]];
+    let Some(catalog) = crate::storage::catalog() else {
+        // A server validates the catalog at startup. Never advertise
+        // clear glass to a direct caller if the catalog is unavailable.
+        return 3;
+    };
+    let rows = &catalog.windows;
+    let start = rows.partition_point(|row| row[..5] < key[..]);
+    if rows.get(start).is_some_and(|row| row[..5] == key) {
+        let mut blocked = 0;
+        for &[.., index, flags, metadata] in rows.iter().skip(start).take_while(|r| r[..5] == key) {
+            if !matches!(metadata >> 2, 1 | 2) && !open_or_broken(i16::from(index)) {
+                blocked |= flags & 3;
+            }
+        }
+        return blocked;
+    }
+    if z != 0 {
+        return 0;
+    }
+    // The three disjoint ground indexes predate the signed-floor format.
+    // Each has one pane per host, and no supplemental row at that host.
+    let find = |rows: &[[u8; 5]]| {
+        let slot = rows.binary_search_by(|row| row[..4].cmp(&key[..4])).ok()?;
+        let &[.., flags] = rows.get(slot)?;
+        Some(flags)
+    };
+    let pane = find(super::WINDOWS)
+        .map(|flags| (2, flags))
+        .or_else(|| find(super::SIDES).map(|flags| (2 + i16::from(flags >> 4), flags)))
+        .or_else(|| find(super::FACADES).map(|flags| (1 + i16::from((flags & 4) >> 1), flags)));
+    match pane {
+        Some((index, flags)) if !open_or_broken(index) => flags & 3,
+        _ => 0,
+    }
+}
+
 /// Static state of a placed window before applying saved changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WindowCondition {
@@ -144,3 +202,7 @@ pub fn window_placement([x, y, z]: [i32; 3], index: i16) -> Option<WindowPlaceme
         },
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/geometry/floor_windows.rs"]
+mod tests;

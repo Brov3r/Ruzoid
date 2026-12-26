@@ -2,6 +2,48 @@
 
 use super::*;
 
+/// Checks every door edge against the authoritative full group selection.
+///
+/// # Panics
+///
+/// Fails on duplicate hosts, shifted floors, mismatched apertures or an
+/// owner that cannot replay the state of a complete garage or pair.
+#[test]
+fn barrier_addresses() {
+    let rows = crate::storage::catalog().unwrap();
+    let mut hosts = std::collections::HashSet::new();
+    for &[a, b, c, d, z, i, _] in rows.doors.iter().chain(&rows.panels) {
+        let host = [
+            i32::from(u16::from_be_bytes([a, b])),
+            i32::from(u16::from_be_bytes([c, d])),
+            i32::from(i8::from_be_bytes([z])),
+        ];
+        let index = i16::from(i);
+        assert!(hosts.insert(host));
+        let obstacle = door_obstacle(host).unwrap();
+        if let Some(leaf) = single_door(host, index) {
+            assert_eq!((obstacle.owner, obstacle.index), (host, index));
+            assert_eq!(obstacle.initially_open, leaf.edge.initially_open);
+            assert_eq!(obstacle.north, host[1] != leaf.edge.opposite[1]);
+        } else {
+            let panel = door_panel(host, index).unwrap();
+            assert_eq!(obstacle.north, panel.north());
+            assert_eq!(obstacle.initially_open, panel.initially_open);
+            let owner = if panel.garage {
+                garage_group(host, index)
+                    .and_then(|parts| parts.into_iter().find(|p| p.member == 1))
+            } else {
+                double_group(host, index).map(|[root, ..]| root)
+            };
+            if let Some(root) = owner {
+                assert_eq!((obstacle.owner, obstacle.index), (root.square, root.index));
+            }
+        }
+    }
+    assert!(door_obstacle([729, 12145, 256]).is_none());
+    assert!(door_obstacle([i32::MIN, 12145, 0]).is_none());
+}
+
 /// Checks every host, landing and swept floor for disjoint reversible movement.
 ///
 /// # Panics

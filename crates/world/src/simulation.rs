@@ -28,7 +28,7 @@ const INITIAL_DISTANCE: f64 = 3.0;
 /// Ruzoid's permissive foot movement rate in tiles per active real second.
 const TILES_PER_SECOND: f64 = 15.0;
 /// Maximum travel in tiles after a period without accepted movement.
-const MAX_DISTANCE: f64 = 30.0;
+pub(crate) const MAX_DISTANCE: f64 = 30.0;
 /// Vertical movement allowance replenished per active real second.
 const FLOORS_PER_SECOND: f64 = 2.0;
 /// Even after a long pause, a single report cannot skip a whole intervening floor.
@@ -193,6 +193,35 @@ impl Simulation {
         session: SessionId,
         position: [f32; 3],
     ) -> bool {
+        self.update_position_if(id, session, position, |_, _| true)
+    }
+
+    /// Checks movement credit and `clear` before committing `position` for `id` and `session`.
+    ///
+    /// Calls `clear` once with the approved and proposed positions, in that order,
+    /// only for a valid change within the current session's travel allowance.
+    /// Returns false without consuming credit for a blocked or invalid segment.
+    /// See [Self::update_position] for time and distance limits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use world::simulation::{Player, PlayerId, SessionId, Simulation};
+    /// let mut world = Simulation::new(1);
+    /// let session = SessionId(5);
+    /// let id = PlayerId(7);
+    /// world.enter(id, Player { session, position: [1.5, 2.5, 0.], width: 13 })?;
+    /// assert!(!world.update_position_if(id, session, [2.5, 2.5, 0.], |_, _| false));
+    /// assert_eq!(world.position(id, session), Some([1.5, 2.5, 0.]));
+    /// # Ok::<(), world::simulation::AdmissionError>(())
+    /// ```
+    pub fn update_position_if(
+        &mut self,
+        id: PlayerId,
+        session: SessionId,
+        position: [f32; 3],
+        clear: impl FnOnce([f32; 3], [f32; 3]) -> bool,
+    ) -> bool {
         let Some(current) = self.players.get_mut(&id) else {
             return false;
         };
@@ -216,7 +245,7 @@ impl Simulation {
         let dy = next_y - y;
         let dz = (next_z - z).abs();
         let length = (dx * dx + dy * dy + dz * dz).sqrt();
-        if dz > vertical || length > distance {
+        if dz > vertical || length > distance || !clear(current.player.position, position) {
             return false;
         }
         current.player.position = position;

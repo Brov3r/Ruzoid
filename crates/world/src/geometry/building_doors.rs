@@ -106,6 +106,59 @@ pub fn single_door([x, y, z]: [i32; 3], index: i16) -> Option<SingleDoor> {
     })
 }
 
+/// Static crossing direction and durable owner of one physical doorway.
+///
+/// See [door_obstacle] for the allocation-free lookup by host square.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DoorObstacle {
+    /// Host of the saved leaf or the canonical end of a shared door.
+    pub owner: [i32; 3],
+    /// Object ordinal on the owner's tile, including zero on some panels.
+    pub index: i16,
+    /// The tested tile owns a north edge when true and a west edge otherwise.
+    pub north: bool,
+    /// Opening supplied by the initial sprite, before durable overrides.
+    pub initially_open: bool,
+}
+
+/// Finds the door governing an ordinary crossing at `square`.
+///
+/// The indexed map has one door at most per tile. The result includes
+/// locked leaves and partial groups, without granting control over them.
+/// No result means an unknown tile, an unsupported floor or no placed door.
+///
+/// # Examples
+///
+/// ```
+/// let door = world::geometry::door_obstacle([729, 12145, 0]).ok_or("missing door")?;
+/// assert_eq!(door.owner, [729, 12145, 0]);
+/// assert!(!door.initially_open);
+/// # Ok::<(), &'static str>(())
+/// ```
+pub fn door_obstacle(square @ [x, y, z]: [i32; 3]) -> Option<DoorObstacle> {
+    let [a, b] = u16::try_from(x).ok()?.to_be_bytes();
+    let [c, d] = u16::try_from(y).ok()?.to_be_bytes();
+    let key = [a, b, c, d, i8::try_from(z).ok()?.to_be_bytes()[0]];
+    let rows = &crate::storage::catalog()?.doors;
+    if let Ok(i) = rows.binary_search_by(|row| row[..5].cmp(&key)) {
+        let &[.., index, flags] = rows.get(i)?;
+        return Some(DoorObstacle {
+            owner: square,
+            index: i16::from(index),
+            north: flags & 2 != 0,
+            initially_open: flags & 32 != 0,
+        });
+    }
+    let panel = panel_at(square)?;
+    let owner = panel.owner().unwrap_or(panel);
+    Some(DoorObstacle {
+        owner: owner.square,
+        index: owner.index,
+        north: panel.north(),
+        initially_open: panel.initially_open,
+    })
+}
+
 /// One placed member of a double door or garage.
 ///
 /// See [door_panel] for the original static square, [garage_group] and
@@ -186,6 +239,33 @@ pub fn door_panel(square: [i32; 3], index: i16) -> Option<DoorPanel> {
 
 /// Geometry shared by the two multipart door families.
 impl DoorPanel {
+    /// Traces a saved state to the first panel without allocating a group.
+    ///
+    /// Only complete assemblies can have a saved override. A missing or
+    /// inconsistent predecessor leaves the original placement in force.
+    fn owner(self) -> Option<Self> {
+        if self.member == 1 {
+            return Some(self);
+        }
+        if !self.garage {
+            let (along, inward) = footprint(self.member, self.initially_open)?;
+            let root = panel_at(self.offset(-along, -inward))?;
+            return (self.agrees(root) && root.member == 1).then_some(root);
+        }
+        // Even the longest garage has at most five predecessors.
+        let mut current = self;
+        for _ in 0..5 {
+            current = panel_at(current.offset(-1, 0))?;
+            if !self.agrees(current) || current.member == 3 {
+                return None;
+            }
+            if current.member == 1 {
+                return Some(current);
+            }
+        }
+        None
+    }
+
     /// Returns true for an edge separating north and south tiles.
     fn north(self) -> bool {
         self.square[1] != self.opposite[1]

@@ -248,3 +248,46 @@ fn vertical_movement_cannot_skip_floors() -> Result<(), AdmissionError> {
     assert!(world.update_position(id, session, [10.5, 15.5, 0.5]));
     Ok(())
 }
+
+/// Invalid, oversized and stale samples never consult collision state.
+///
+/// # Errors
+///
+/// Propagates an unexpected admission failure.
+///
+/// # Panics
+///
+/// Fails on an unauthorized query or if a rejected step changes either allowance.
+#[test]
+fn collision_only_after_session_and_credit_checks() -> Result<(), AdmissionError> {
+    let mut world = Simulation::new(1);
+    let id = PlayerId(4);
+    let session = SessionId(1);
+    world.enter(id, player(1))?;
+    let start = player(1).position;
+    let end = [12.5, 15.5, 1.];
+    for (generation, position) in [
+        (2, end),
+        (1, start),
+        (1, [13.5, 15.5, 1.]),
+        (1, [f32::NAN, 0., 0.]),
+    ] {
+        assert!(!world.update_position_if(id, SessionId(generation), position, |_, _| panic!()));
+    }
+    let mut calls = 0;
+    for clear in [false, false, true] {
+        assert_eq!(
+            world.update_position_if(id, session, end, |old, next| {
+                calls += 1;
+                assert_eq!(old, start);
+                assert_eq!(next, end);
+                clear
+            }),
+            clear
+        );
+    }
+    assert_eq!(calls, 3);
+    assert_eq!(world.position(id, session), Some(end));
+    assert!(!world.update_position_if(id, session, start, |_, _| panic!()));
+    Ok(())
+}

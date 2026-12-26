@@ -1,4 +1,4 @@
-//! Static limits on same-floor interactions in the unmodified Build 42.23.0 world.
+//! Base terrain, swept collision and object access in the Build 42.23.0 world.
 //!
 //! Masks encode restrictions at supported [storage] and
 //! [furniture](crate::furniture) squares. They contain no terrain, sprites
@@ -15,11 +15,14 @@
 
 use crate::storage::{self, COUNTS, Index};
 
+pub mod collision;
+pub mod terrain;
+
 mod building_doors;
 /// Checks original door geometry, adjacent rooms and complete multipart assemblies.
 pub use building_doors::{
-    DoorPanel, DoubleControl, MapDoor, SingleDoor, door_panel, double_control, double_group,
-    garage_group, map_door, single_door,
+    DoorObstacle, DoorPanel, DoubleControl, MapDoor, SingleDoor, door_obstacle, door_panel,
+    double_control, double_group, garage_group, map_door, single_door,
 };
 
 mod sites;
@@ -456,7 +459,7 @@ pub fn reachable(position: [f32; 3], square: [i32; 3]) -> bool {
 mod floor_windows;
 /// Supplemental signed-floor panes. See [floor_window].
 pub use floor_windows::{
-    FloorWindow, WindowCondition, WindowPlacement, floor_window, window_placement,
+    FloorWindow, WindowCondition, WindowPlacement, closed_windows, floor_window, window_placement,
 };
 
 #[cfg(test)]
