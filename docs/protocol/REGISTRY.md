@@ -99,7 +99,7 @@ specific server behavior based on source evidence alone.
 | [108](packets/game-108-ServerQuit.md) | Send the shutdown notice only after a successful world and character save barrier. | Disconnect and save UI |
 | [116](packets/game-116-Ping.md) | One pre-login status probe on a confirmed transport, with no account reservation. | Browser query and disconnect |
 | [119](packets/game-119-WorldMap.md) | Create, replay, edit and withdraw public texture markers with ownership checks. | Client rendering, author hiding and late join |
-| [123](packets/game-123-BuildAction.md), [124](packets/game-124-FishingAction.md) | A complete supported start can receive one private refusal before dispatch. No construction or fishing simulation. | Stock UI cancellation and successful action data |
+| [123](packets/game-123-BuildAction.md), [124](packets/game-124-FishingAction.md) | [Wooden construction](../CONSTRUCTION.md) and barricades use the timed action owner. Other construction and fishing starts receive a private refusal when structurally valid. | Stock construction traffic, UI cancellation and fishing |
 | [136](packets/game-136-ItemStats.md) | Check the verified hand light and privately correct battery uses. | Reported charge and displayed correction |
 | [140](packets/game-140-SyncPlayerAlarmClock.md), [141](packets/game-141-SyncWorldAlarmClock.md) | Change the time or silence an owned or nearby saved alarm clock. | Clock updates and restoration |
 | [142](packets/game-142-SyncExtendedPlacement.md) | Save placement and angle for eligible loose items on a confirmed square. | Rendering on revisit |

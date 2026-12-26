@@ -6,6 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 
 pub(crate) mod authors;
+#[path = "profiles/inventory/building.rs"]
+pub(crate) mod building;
 mod inventory;
 pub(crate) mod trade;
 pub(crate) mod wound;

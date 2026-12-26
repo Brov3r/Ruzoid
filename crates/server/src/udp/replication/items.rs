@@ -6,6 +6,7 @@
 
 mod alarms;
 mod bandages;
+mod building;
 mod cargo;
 mod cartons;
 mod craft;
@@ -171,6 +172,11 @@ impl Job {
         let player = self.player;
         let reset = self.reset;
         match &self.transfer {
+            Some(Transfer::Construction(change)) => {
+                change
+                    .edit
+                    .commit(db, player, reset, &self.previous, &self.next)
+            }
             Some(Transfer::Alarm(change)) => change.before.save_alarm(db, reset, &change.clock),
             Some(Transfer::Placement(change)) => {
                 change
@@ -263,6 +269,11 @@ impl Job {
 /// The precise record reserved on one square until the worker replies.
 #[derive(Clone)]
 enum Transfer {
+    /// One physical construction slot and the matching inventory exchange.
+    Construction(
+        /// Shared by the simulation and the dedicated SQLite owner.
+        Arc<building::Change>,
+    ),
     /// One vehicle compartment and its immutable post-commit contents.
     Cargo(
         /// Shared by the tick and the single storage worker.
@@ -327,12 +338,14 @@ impl Transfer {
     /// Checks both endpoints for conflicts with the proposed `square`.
     fn reserves(&self, square: Square) -> bool {
         self.reservation().0 == square
+            || matches!(self,Self::Construction(c) if c.host==square || c.opposite==square)
             || matches!(self,Self::Stationary(edit) if edit.other_square()==Some(square))
     }
 
     /// Checks both instance claims of a paired move and the primary claim otherwise.
     fn claims(&self, item: ItemId) -> bool {
         self.reservation().1 == item
+            || matches!(self, Self::Construction(c) if c.edit.consumed.contains(&item) || c.edit.returned==Some(item))
             || matches!(self, Self::Stationary(edit) if edit.second.as_ref().is_some_and(|v| v.moved.id() == item))
     }
 
@@ -345,6 +358,7 @@ impl Transfer {
     /// Returns the reserved square and instance that cannot change until settlement.
     fn reservation(&self) -> (Square, ItemId) {
         match self {
+            Self::Construction(change) => (change.square, change.tool),
             Self::Alarm(change) => (change.before.square, change.before.item),
             Self::Placement(change) => (change.before.square, change.before.item),
             Self::Carton(edit) => (edit.square, edit.item),
@@ -594,7 +608,9 @@ fn reachable(map: &windows::Changes, position: [f32; 3], square: Square) -> bool
     let (Ok(x), Ok(y)) = (u16::try_from(square.x), u16::try_from(square.y)) else {
         return false;
     };
-    world::geometry::reachable(position, [square.x, square.y, i32::from(square.z)])
+    let target = [square.x, square.y, i32::from(square.z)];
+    (world::geometry::reachable(position, target)
+        || (map.mapped && building::changed_reach(map, position, target)))
         && map.clear_reach(
             position,
             [f32::from(x) + 0.5, f32::from(y) + 0.5, f32::from(square.z)],
@@ -1097,6 +1113,10 @@ impl Proposal {
                 )
             }
         };
+        if matches!(kind,Operation::Drop{square,..} | Operation::Relocate{destination:Destination::Floor(square),..} if map.edits.occupied(square))
+        {
+            return Err(Error::Index);
+        }
         // Wrapped furniture is consumed exclusively by the placement action.
         if inventory
             .get(item)
@@ -2115,6 +2135,9 @@ impl Hub {
             return Ok(());
         }
         let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
+        if let Ok(request) = protocol::construction::Request::decode(body, actor.id) {
+            return self.construction(from, request);
+        }
         if self.items.has_pending(from) || self.windows.timed(from) {
             return Err(Error::Field);
         }
@@ -2243,11 +2266,12 @@ impl Hub {
             }
         };
         let event = pending.event;
+        let build = matches!(event.action, Action::Construction { build: true, .. });
         let mut duration = original;
         let permitted = self.events.permits(event, Edit::Duration(&mut duration));
         actor.completed[0] = Some(reference);
         if !permitted {
-            return Self::refuse(actor, reference, false);
+            return building::decline(actor, reference, build);
         }
         let accept = if duration == original {
             accept
@@ -2256,14 +2280,10 @@ impl Hub {
                 || !duration.subsec_nanos().is_multiple_of(1_000_000)
             {
                 self.events.emit(Notice::Rejected(event));
-                return Self::refuse(actor, reference, false);
+                return building::decline(actor, reference, build);
             }
             pending.deadline = Instant::now() + duration;
-            encode(Packet::TimedResult {
-                action: reference,
-                player: actor.id,
-                duration: Some(i64::try_from(duration.as_millis()).map_err(|_| Error::Length)?),
-            })?
+            building::accept(actor, reference, duration, build)?
         };
         if !actor.mailbox.inventory(accept, 1) {
             self.events.emit(Notice::Rejected(event));
@@ -2326,6 +2346,21 @@ impl Hub {
         let mut finished = Vec::new();
         let mut delayed = 0usize;
         let mut oldest = Duration::ZERO;
+        let invalid_edits: HashSet<_> = self
+            .items
+            .pending
+            .iter()
+            .filter_map(|(&session, p)| {
+                if let Some(Transfer::Construction(edit)) = &p.transfer
+                    && p.result.is_none()
+                    && p.deadline <= now
+                    && !edit.current(self, session)
+                {
+                    return Some(session);
+                }
+                None
+            })
+            .collect();
         for (&session, pending) in &mut self.items.pending {
             if let Some(result) = &mut pending.result {
                 match result.try_recv() {
@@ -2367,7 +2402,9 @@ impl Hub {
             if pending
                 .transfer
                 .as_ref()
-                .is_some_and(|d| if let Transfer::Cargo(edit) = d {
+                .is_some_and(|d| if let Transfer::Construction(_) = d {
+                    invalid_edits.contains(&session)
+                } else if let Transfer::Cargo(edit) = d {
                     !self.sedan.as_ref().is_some_and(|car| car.cargo_access(session, actor, edit.request) && car.cargo_clear(session, &self.windows, actor, edit.request)
                         && self.index.contains_point(session, car.position()))
                 } else { !reachable(&self.windows,actor.position, d.reservation().0)
@@ -2615,6 +2652,14 @@ impl Hub {
             if let Some(actor) = self.members.get_mut(&session) {
                 if result.is_some()
                     && match (pending.reference, &pending.replies) {
+                        (Some(id), _)
+                            if matches!(
+                                pending.event.action,
+                                Action::Construction { build: true, .. }
+                            ) =>
+                        {
+                            building::decline(actor, id, true).is_ok()
+                        }
                         (Some(id), _) => Self::refuse(actor, id, pending.transaction).is_ok(),
                         (None, Replies::Placement(correction)) => correction
                             .as_ref()
@@ -2647,6 +2692,11 @@ impl Hub {
         }
         let counter = usize::from(pending.transaction);
         match pending.transfer {
+            Some(Transfer::Construction(edit)) => {
+                self.windows
+                    .edits
+                    .publish(edit.square, edit.edit.after, &mut self.members);
+            }
             Some(Transfer::Alarm(change)) => {
                 if let Replies::Alarm { report, .. } = &pending.replies {
                     self.publish_floor_update(

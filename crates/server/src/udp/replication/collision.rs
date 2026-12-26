@@ -64,10 +64,12 @@ impl Changes {
     /// Resolves the map at `square` without the furniture occupancy layer.
     fn base_surface(&self, square: [i32; 3]) -> Option<Surface> {
         let tile = terrain::tile(square)?;
-        Some(Surface {
+        let mut current = Surface {
             tile,
             barriers: self.barriers(square, tile),
-        })
+        };
+        self.edits.apply(square, &mut current);
+        Some(current)
     }
 
     /// Checks boundaries between `from` and `to` independently of action range.

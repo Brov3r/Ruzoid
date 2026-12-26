@@ -47,6 +47,13 @@ pub(super) struct Controls {
 
 /// Startup validation and generation-scoped knowledge.
 impl Controls {
+    /// Checks for a pending operation on the given single `object`.
+    pub(super) fn reserved(&self, object: Object) -> bool {
+        self.pending
+            .iter()
+            .any(|entry| entry.change.object == object)
+    }
+
     /// Resolves `object` against committed explicit or mapped states.
     ///
     /// Pending reports have no effect. Absence preserves the placed sprite.
@@ -416,7 +423,11 @@ impl Hub {
             player: actor.inventory.as_ref().ok_or(Error::Index)?.0,
             id: actor.id,
         };
-        if !change.authorized(self, session) || revision == i64::MAX {
+        if self.windows.edits.boarded(object)
+            || self.items.building_at(square)
+            || !change.authorized(self, session)
+            || revision == i64::MAX
+        {
             return Err(Error::Index);
         }
         let now = Instant::now();

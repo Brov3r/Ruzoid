@@ -74,6 +74,7 @@ pub(super) fn compile(out: &Path) -> Result<(), Box<dyn Error>> {
     if !valid {
         return Err("catalog manifest or registry mismatch".into());
     }
+    construction(&db, out)?;
     let image = db.serialize(MAIN_DB)?;
     let mut zip = ZipWriter::new(fs::File::create(out.join("catalog.zip"))?);
     zip.start_file(
@@ -84,5 +85,53 @@ pub(super) fn compile(out: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     zip.write_all(&image)?;
     zip.finish()?;
+    Ok(())
+}
+
+/// Resolves each wooden stage in `db` and writes validated face metadata to `out`.
+///
+/// Sprite configuration lists are sorted by key, independently of orientation.
+/// Only tile properties establish the matching north or west face.
+///
+/// # Errors
+///
+/// Rejects a missing stage, duplicate direction, invalid tile or failed write.
+fn construction(db: &Connection, out: &Path) -> Result<(), Box<dyn Error>> {
+    let mut statement=db.prepare(
+        "SELECT t.name,t.id,
+         json_type(t.properties,'$.WallN') IS NOT NULL OR json_type(t.properties,'$.WallNTrans') IS NOT NULL,
+         json_type(t.properties,'$.WallW') IS NOT NULL OR json_type(t.properties,'$.WallWTrans') IS NOT NULL
+         FROM catalog s JOIN json_each(s.properties,'$.tiles') AS names
+         JOIN catalog t ON t.kind='tile' AND t.name=names.value
+         WHERE s.kind='sprite_config' AND s.name=?1 ORDER BY t.name"
+    )?;
+    let mut faces = Vec::new();
+    for entity in [
+        "WoodenWallFrame",
+        "WoodenWallLvl1",
+        "WoodenWallLvl2",
+        "WoodenWallLvl3",
+    ] {
+        let mut found = [false; 2];
+        let mut rows = statement.query([entity])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let id: i32 = row.get(1)?;
+            let north: bool = row.get(2)?;
+            let west: bool = row.get(3)?;
+            if north == west
+                || found[usize::from(north)]
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err(format!("invalid construction face for {entity}").into());
+            }
+            found[usize::from(north)] = true;
+            faces.push((entity, north, name, id));
+        }
+        if found != [true, true] {
+            return Err(format!("missing construction face for {entity}").into());
+        }
+    }
+    fs::write(out.join("wall_faces.rs"), format!("{faces:?}"))?;
     Ok(())
 }

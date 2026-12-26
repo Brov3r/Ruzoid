@@ -698,7 +698,11 @@ impl Hub {
                 self.item_action(from, body)?
             }
             [0x86, 0, 123 | 124, ..] if actor.mailbox.items.admit(16) => {
-                self.decline_activity(from, body)?
+                if let Ok(request) = protocol::construction::Request::decode(body, actor.id) {
+                    self.construction(from, request)?;
+                } else {
+                    self.decline_activity(from, body)?;
+                }
             }
             [0x86, 0, 35 | 36, ..] if actor.mailbox.messages.admit(4) => {
                 let (kind, target) = Medical::decode(body).map_err(|_| Error::Field)?;

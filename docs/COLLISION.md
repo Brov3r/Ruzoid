@@ -53,8 +53,8 @@ lifetime and a 500 ms interval between private corrections are local policy.
 reports, tight corners, procedural changes, special traversal and stacked
 stairs. A straight chord may cut a corner that the actual player rounded
 between reports. Ordinary walking gives no permission to climb through
-windows, vault fences or simulate a fall. The static index does not describe
-player construction, destroyed walls or procedural basements.
+windows, vault fences or simulate a fall. [Committed construction](CONSTRUCTION.md) overlays the static index for
+supported walls and barricades. Procedural basements remain outside this index.
 
 ## A single controlled crossing
 

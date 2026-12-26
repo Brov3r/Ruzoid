@@ -8,6 +8,8 @@ mod alarm_tests;
 mod bags;
 #[path = "items/bandages.rs"]
 mod bandages;
+#[path = "items/building.rs"]
+mod building_tests;
 #[path = "items/cargo.rs"]
 mod cargo_tests;
 #[path = "items/craft.rs"]

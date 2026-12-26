@@ -25,6 +25,7 @@ use world::{
 };
 
 mod barriers;
+mod building;
 pub(in crate::udp) mod doors;
 mod landing;
 mod levels;
@@ -341,6 +342,8 @@ struct Playback {
 pub(in crate::udp) struct Changes {
     /// The owner installed this reset's complete map before opening admission.
     pub(in crate::udp) mapped: bool,
+    /// Committed physical slots, edge owners and viewer knowledge.
+    pub(in crate::udp::replication) edits: building::Layer,
     /// A committed pane can never be smashed again in this reset.
     broken: HashSet<(Square, i16)>,
     /// Two adjacent windows can share the same glass landing.
@@ -492,6 +495,7 @@ impl Changes {
         changes.openings.load(db, reset, &changes.broken)?;
         changes.locks = locks::load(db, reset, verified, &mut changes.doors)?;
         changes.restore_map_doors(db, reset)?;
+        changes.load_building(db, reset)?;
         Ok(changes)
     }
 
@@ -553,7 +557,7 @@ impl Changes {
 
     /// Reports whether there are no pane, door, glass, plant or lamp states to replay on movement.
     pub(in crate::udp::replication) fn is_empty(&self) -> bool {
-        self.chunks.is_empty()
+        self.chunks.is_empty() && self.edits.is_empty()
     }
 
     /// Reports whether ID 216 can request any registered object snapshot.
@@ -596,6 +600,7 @@ impl Changes {
 
     /// Schedules a nearby `key` for `session`, coalescing repeated requests.
     pub(in crate::udp::replication) fn schedule(&mut self, session: SessionId, key: [i32; 2]) {
+        self.edits.schedule(session, key);
         self.schedule_links(session, key);
         if self.chunks.contains_key(&key) {
             let cursor = self
@@ -641,6 +646,7 @@ impl Changes {
     ) {
         self.reports.remove(&session);
         self.attempted.remove(&session);
+        self.edits.depart(session);
         self.cursors.remove(&session);
         self.doors.depart(session, events);
         self.openings.cancel(session, None, events);
@@ -728,7 +734,9 @@ impl Hub {
         let player = pair.player(actor).ok_or(Error::Index)?;
         let state = &mut self.windows;
         let host = pair.window.square;
-        if state.broken.contains(&(host, pair.window.index))
+        if state.edits.boarded(pair.window)
+            || self.items.building_at(host)
+            || state.broken.contains(&(host, pair.window.index))
             || state
                 .attempted
                 .get(&session)
@@ -872,6 +880,7 @@ impl Hub {
             let done = self.windows.pending.swap_remove(i);
             self.finish_window(done, committed);
         }
+        self.windows.edits.deliver(&mut self.members);
         self.windows.deliver(&self.members);
     }
 

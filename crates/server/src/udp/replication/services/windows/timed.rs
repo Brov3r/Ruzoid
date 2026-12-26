@@ -179,6 +179,9 @@ impl Hub {
         {
             return decline("unsupported held item");
         }
+        if state.edits.boarded(window) || self.items.building_at(window.square) {
+            return decline("barricaded or reserved opening");
+        }
         let Ok(control) = state.openings.strike(window, session) else {
             return decline("open or reserved pane");
         };

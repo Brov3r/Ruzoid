@@ -654,6 +654,15 @@ impl Hub {
             square,
             index: request.index,
         };
+        if request.kind == ObjectActionKind::Window
+            && (self.windows.edits.boarded(object) || self.items.building_at(square))
+        {
+            if !fresh(actor, reference, false) {
+                return Err(Error::Field);
+            }
+            actor.completed[0] = Some(reference);
+            return Self::refuse(actor, reference, false);
+        }
         let controls = &mut self.windows.openings;
         let saved = controls.states.get(&square).copied();
         let initial = saved.is_none();

@@ -368,6 +368,7 @@ impl Store {
             z: i8::try_from(z).map_err(|_| Error::Index)?,
         };
         if !reachable(map, actor.position, square)
+            || map.edits.occupied(square)
             || self.occupied.contains(&square)
             || self.square(square).next().is_some()
             || self.loading.contains_key(&session)

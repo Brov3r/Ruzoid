@@ -154,6 +154,10 @@ impl Hub {
             }
             return Err(Error::Field);
         };
+        if self.windows.edits.occupied(square) {
+            correct(actor)?;
+            return Err(Error::Index);
+        }
         let prepared = match stage(&self.items, session, actor, square, hand, item) {
             Ok(pending) => pending,
             Err(error) => {

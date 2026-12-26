@@ -8,6 +8,23 @@ use std::{collections::HashSet, sync::Arc};
 mod editor;
 mod lamps;
 
+/// Validated entity key, orientation, sprite name and dictionary ID for each wall face.
+const WALL_FACES: [(&str, bool, &str, i32); 8] =
+    include!(concat!(env!("OUT_DIR"), "/wall_faces.rs"));
+
+/// Finds the authoritative sprite name and ID for `kind` and `north`.
+///
+/// Unsupported wall stages have no active mapping.
+pub(crate) fn wall_face(
+    kind: protocol::objects::construction::WallKind,
+    north: bool,
+) -> Option<(&'static str, protocol::objects::SpriteId)> {
+    WALL_FACES
+        .iter()
+        .find(|(key, n, _, _)| *key == kind.entity() && *n == north)
+        .map(|&(_, _, name, id)| (name, protocol::objects::SpriteId(id)))
+}
+
 /// Prevalidated independent lamp projections for the base map.
 pub(crate) use lamps::Lamp;
 

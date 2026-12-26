@@ -414,6 +414,19 @@ pub(crate) enum Action {
         /// Checked hand or forearm of the acting survivor.
         part: u8,
     },
+    /// Edit one persistent edge and its inventory costs in a single transaction.
+    Construction {
+        /// Generation-local timed reference.
+        reference: ActionId,
+        /// Preserved authorized tool instance.
+        tool: ItemId,
+        /// Entity construction uses ID 123 instead of the legacy timed action.
+        build: bool,
+        /// New absolute shape or the removed object when the slot becomes empty.
+        record: world::geometry::edits::Record,
+        /// True when no replacement occupies the slot.
+        cleared: bool,
+    },
     /// Consume a single unequipped root input for a fixed handcraft recipe.
     Craft {
         /// Timed action reference on this generation.
