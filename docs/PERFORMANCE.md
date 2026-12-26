@@ -78,3 +78,102 @@ subscriptions without consuming UDP output. No SQLite writes, network
 delivery, packet loss, repeated visibility transitions, wall-clock
 scheduler delays or real game clients are measured. Production player
 capacity and real-client latency remain **UNVERIFIED**.
+
+## Embedded map cost
+
+Run the [map measurement](../crates/world/tests/geometry_cost.rs) alone in
+a fresh process. This measures in-memory initialization directly from the
+embedded streams, followed by reads through the normal terrain and
+structure APIs. It does not open a disk cache, world, socket or game.
+
+```powershell
+cargo test --release -p world --test geometry_cost -- --ignored --nocapture
+```
+
+`prepare_us` times `world::storage::prepare`, including the other embedded
+storage indexes. It excludes process startup, the SQLite catalog and saved
+world restoration. The first pass then warms up the lookup code at each
+of 77,937 door records and its west and north neighbors. `median_us` is the
+median of eleven further passes over 233,811 positions. Each pass reads
+both directories and checks a combined floor and object count. The build
+and [map tests](../crates/world/tests/unit/geometry/embedded.rs) separately
+compare all 34,741,911 bytes to the scanner outputs.
+
+The two directories occupy 33.13 MiB of heap for the life of the process.
+On a cache miss the decoder uses one 8 MiB dictionary at a time.
+The old executable mapped the uncompressed directories as file-backed
+data, so memory pressure can differ even when the lookup times match.
+There is no XZ decoder or map file access in the simulation loop.
+
+### Windows x64 release comparison
+
+The baseline used the original release profile and uncompressed map at
+`adccc2c` with the same measurement code. The new build used LZMA2, full
+LTO, one code generation unit and optimization level 3. On the machine
+described above, six fresh processes per build ran the map measurement
+in rotating order. All passes returned the same aggregate of 846,984.
+
+| Median across processes | Original | Packed |
+| --- | ---: | ---: |
+| Map preparation | 5.41 ms | 958.40 ms |
+| Warm pass | 29.91 ms | 30.06 ms |
+| Range of warm pass medians | 29.69–31.85 ms | 29.20–30.73 ms |
+
+In a separate pair of map runs, the Windows process peak working set
+rose from 26.77 to 69.40 MiB. A private memory sample during the warm
+pass rose from 5.75 to 43.09 MiB. These figures include the test harness
+and allocator overhead. The benchmark touches only a subset of the
+original file-backed map. A running server can have a different working
+set as players move around the world.
+
+The dense observer workload ran in rotating order across four profiles,
+with 24 fresh processes per profile. The table shows medians of the
+per-process percentiles. Neither the baseline nor the selected build
+exceeded 50 ms or left queued commands in any of the 28,800 measured
+ticks per build.
+
+| Observers | Original p95 | Packed p95 | Original p99 | Packed p99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 27 µs | 26.5 µs | 36.5 µs | 35.5 µs |
+| 128 | 178.5 µs | 180 µs | 235 µs | 236.5 µs |
+
+Thin LTO with one code generation unit reached 193 µs at p95 with
+128 observers. Full LTO kept that figure closer to the original at the
+cost of a slower release link. These local measurements do not establish
+performance on other machines or during sustained multiplayer sessions.
+
+## Server restarts
+
+The [startup cache](SERVER.md#standalone-startup) adds 11,776 bytes to the
+Windows x64 executable and occupies 34,741,911 bytes on disk once created.
+The measurements below used full LTO release builds on the same machine
+with and without the cache. Each started with an isolated directory and
+loopback configuration, with no saved world or catalog. Each first start
+was followed by seven restarts of that same world in fresh processes.
+Each process exited through Ctrl+C with `saved=true` and zero sessions.
+
+| Time to `UDP server started` | Embedded streams only | With disk cache |
+| --- | ---: | ---: |
+| First start | 1,494.1 ms | 1,540.2 ms |
+| Median restart | 1,148.6 ms | 259.6 ms |
+| Restart range | 1,145.7–1,203.0 ms | 253.3–303.9 ms |
+
+Elapsed time runs from process creation through receipt of the console
+record after the socket binds. It includes catalog and player storage
+startup. The separate `map indexes ready` record times the cache check,
+index preparation and any cache installation. It excludes earlier
+registry work, which can already initialize the smaller storage arrays.
+The first build of `data/map.cache` took 988.5 ms. On seven cache hits,
+the median was 27.1 ms (26.8–31.6 ms), including both SHA-256 checks.
+The cache modification time stayed unchanged across all seven hits.
+OS file caches were left intact. Restarts after an OS reboot, Linux
+timings and worlds with active player saves remain **UNVERIFIED**.
+
+To reproduce, copy the release executable into a fresh writable directory
+and use a free loopback port. Record `prepare_us` and the elapsed time to
+the UDP message on each run. Stop each process cleanly and leave its
+directory intact. Only the first run should report `source="rebuilt"`.
+For a recovery check on a disposable copy, change one byte in either
+directory while stopped. The next start must rebuild the exact scanner
+bytes and preserve the world dictionary. The following start must hit
+the cache again.

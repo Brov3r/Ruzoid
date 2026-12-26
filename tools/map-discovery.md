@@ -487,7 +487,8 @@ New combinations can always be stored literally.
 
 [Bootstrap](../crates/server/src/bootstrap.rs) restores all six arrays
 before starting Tokio, with 4,828,926 bytes of restored records per
-process. The server creates no map files. Binary search retains the
+process. The separate [startup cache](../docs/SERVER.md#standalone-startup)
+holds only terrain and structure directories. Binary search retains the
 original row order and mask offsets. Single-address searches allocate
 nothing after initialization. Resolving a garage builds a bounded list
 of up to six members. Direct library callers can prepare the same arrays with
@@ -518,6 +519,9 @@ The six-stream Windows x64 release check restored 284,929 slots
 and the other five arrays in 5.432 ms. The median full storage sweep
 took 29.983 ms on the original rows and 32.584 ms after restoration.
 These measurements exclude server startup and subsequent SQLite work.
+With the [packed map](../docs/PERFORMANCE.md#embedded-map-cost), the
+`prepare_us` interval also includes restoring terrain and structure
+directories. The timed storage searches still start after preparation.
 
 ## Interaction masks
 

@@ -130,6 +130,21 @@ starting wardrobe, the four regions, time settings and shared network
 messages before opening the socket. Startup never reads game installations,
 captures or game saves.
 
+On first startup Ruzoid expands the terrain and structure indexes from
+the executable and writes a disposable `data/map.cache` (33.13 MiB).
+Subsequent starts read the two directories into memory and check each
+against its SHA-256 digest in the executable. Updating the binary with
+unchanged map data reuses the same file. A missing, changed, truncated
+or oversized cache triggers a rebuild. A complete replacement is synced
+and renamed in the same directory. Allow space for both copies during an
+update. The cache holds no player saves, construction or other world edits.
+
+If cache I/O fails, Ruzoid logs a warning and uses the embedded map in
+memory. If neither source can supply a valid map, startup stops before UDP.
+The `map indexes ready` record reports `source="cache"`, `source="rebuilt"` or
+`source="embedded"` and elapsed `prepare_us` in microseconds. The simulation
+uses only memory after startup. See the [startup measurements](PERFORMANCE.md#server-restarts).
+
 Release archives contain the executable alone. Run `.\Ruzoid.exe --version`
 or `.\Ruzoid.exe --license` to see the build information or the embedded
 Apache license without opening a world. Replace `.\Ruzoid.exe` with

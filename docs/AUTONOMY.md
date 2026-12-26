@@ -21,12 +21,13 @@ Only reviewed, sanitized examples may become test inputs.
    diff and unresolved keys before adopting a new baseline. Never include
    the source installation or raw reference in a build.
 2. **Build from a checkout.** Cargo validates and compresses the SQLite
-   catalog from the repository. Development and CI need no installed game,
-   external data download, Python step or JVM.
+   catalog and map indexes from the repository. Development and CI need
+   no installed game, external data download, Python step or JVM.
 3. **Run anywhere.** Copy the executable to a writable directory. Startup
    unpacks a disposable database beside the binary. The host needs no
    game, content import or manual cache setup. Back up mutable saves
-   separately. Apply this same model to future reviewed spatial indexes.
+   separately. A [disposable map cache](SERVER.md#standalone-startup)
+   accelerates subsequent starts.
 
 Names and indices identify types. Gameplay also needs placement, collision,
 rules and state transitions. Never rely on joining players to supply
@@ -83,15 +84,36 @@ the original bytes exactly. The experiment covers only these two tables.
 The earlier Windows x64 release build with [physical movement](COLLISION.md)
 measured 32,198,144 bytes. A local ZIP size check with only `Ruzoid.exe`
 and DEFLATE level 9 produced 21,405,518 bytes and round-tripped exactly.
-The embedded [terrain masks](../tools/map-collision.md) occupy 21,337,031
-bytes and occur once in the executable. Lookups read the compact index
-in place. Cost under sustained player load remains **UNVERIFIED**.
-The additional [structure index](../tools/map-structures.md) occupies
-13,404,880 bytes. With [persistent construction](CONSTRUCTION.md) the
-offline Windows x64 release build measured 45,752,832 bytes. Both map
-indexes occurred exactly once. A one-entry ZIP with DEFLATE level 9
+With [persistent construction](CONSTRUCTION.md) the offline Windows x64
+release build at `adccc2c` measured 45,752,832 bytes. Both map indexes
+occurred once in their original form. A one-entry ZIP with DEFLATE level 9
 measured 32,335,282 bytes and reproduced the executable byte for byte.
-No runtime import is required.
+
+The [world build script](../crates/world/build.rs) now writes two XZ
+streams using LZMA2 preset 6. Cargo checks the complete decoded bytes
+against the scanner outputs before embedding them. Only the build host
+needs the encoder. The build also records the SHA-256 digest of each raw
+directory inside the executable. The [cache reader](../crates/world/src/geometry/embedded.rs)
+accepts only both directories in order with the exact lengths and digests.
+On a miss the [XZ reader](../crates/world/src/geometry/packed.rs) checks
+CRC64, length and format before the [server](../crates/server/src/map_cache.rs)
+publishes a replacement. No runtime import is required.
+
+| Index | Scanner bytes | Embedded bytes |
+| --- | ---: | ---: |
+| [Terrain masks](../tools/map-collision.md) | 21,337,031 | 12,904,584 |
+| [Structure counts and walls](../tools/map-structures.md) | 13,404,880 | 10,110,608 |
+| Total | 34,741,911 | 23,015,192 |
+
+With full LTO and speed optimization the Windows x64 release executable
+measured 33,510,400 bytes before adding the cache. With cache support it
+measured 33,522,176 bytes (31.97 MiB), down 26.73% from `adccc2c` before
+archiving. Independent decoding from the executable reproduced both
+scanner files and the 13,672,448-byte catalog exactly. Running `--catalog`
+from an otherwise empty directory restored the same 99 groups and 92,399
+records. The [map measurements](PERFORMANCE.md#embedded-map-cost) cover
+startup time, memory use, warm reads and simulation ticks.
+
 Keep mutable saves out of cache replacement. Never rewrite the binary
 or unpack executable code.
 
@@ -166,6 +188,7 @@ tooling out of the binary.
 | --- | --- | --- |
 | `data/catalog-<build>-<checksum>.sqlite3` | `catalog` keyed by kind and name with reverse ID lookup, properties and a build manifest | Read-only cache restored from the executable. |
 | Same content file | `base_chunk` keyed by map and chunk X/Y, with bounded ordered layer data, floor ranges, room references and spatial metadata | Read on demand off the tick. Use compact chunk blocks and indexes. Avoid a relational row per tile occurrence. |
+| `data/map.cache` | Exact terrain bytes followed by structure bytes. No mutable state. | Verified and loaded once before simulation. Rebuilt from the executable on content changes. |
 | Existing `data/players.sqlite3` | `world_dictionary` binds the reset ID to the game build and exact transmitted dictionary. | Pin identity before validating saved items. Keep the existing character and instance records authoritative during migration. |
 | Same writable file | Chunk revisions, changed or removed objects, new objects, per-player exploration, population summaries and unique persistent actors or corpses | Write only changes. Commit related transfers, ownership and revisions together. Keep snapshots and network messages reproducible from committed state. |
 

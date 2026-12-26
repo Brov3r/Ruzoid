@@ -9,6 +9,7 @@ mod catalog;
 mod desktop;
 mod events;
 mod logging;
+mod map_cache;
 mod profiles;
 mod registry;
 mod settings;
@@ -115,6 +116,7 @@ fn main() -> anyhow::Result<()> {
         );
         registry
     };
+    map_cache::prepare(&root.join("data")).context("prepare map indexes")?;
     let db = accounts::open(&database)?;
     let world = bootstrap::prepare(&config, &db, &registry)?;
     drop(registry);
