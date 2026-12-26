@@ -65,6 +65,10 @@ cargo run -p server
 
 The standalone executable is `Ruzoid.exe` on Windows and `Ruzoid` on Linux.
 Use `--version` or `--license` without starting the server.
+Run `--catalog` to inspect the [built-in Build 42 catalog](./docs/CATALOG.md).
+Cargo builds it from the repository without looking for a game or server.
+The [autonomous world plan](./docs/AUTONOMY.md) covers content integration,
+map, zombie simulation and all 306 game packet IDs.
 
 [📚 Server Guide](./docs/SERVER.md) · [Server events](./docs/EVENTS.md) · [⚙️ Configuration](./server.example.toml) · [🔬 Protocol Notes](./docs/protocol/VERSION.md)
 

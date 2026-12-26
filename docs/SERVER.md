@@ -55,6 +55,7 @@ starts preserve existing settings and comments. Keep local files private.
 Ruzoid.exe
 server.toml
 data/
+    catalog-42.23.0-<checksum>.sqlite3
     players.sqlite3
 logs/
 ```
@@ -91,6 +92,15 @@ final directory first. Use a UTF-8 path without control characters,
 `%` or `=`. The command refuses to overwrite either file.
 Headless installations need no desktop files.
 
+Run `.\Ruzoid.exe --catalog` for category counts or
+`.\Ruzoid.exe --catalog item Base.Axe` for a single record.
+This command opens only the [embedded reference database](CATALOG.md).
+On startup Ruzoid checks the catalog next to the executable and restores
+a missing or damaged cache from the binary before opening player storage.
+The catalog is disposable. Keep `players.sqlite3` and its sidecars private.
+The [autonomous world plan](AUTONOMY.md) describes future gameplay,
+world storage, map simulation, zombie AI and packet coverage.
+
 When moving a world, stop the server, back up `server.toml` and the entire
 `data/` directory, then put both beside the new executable. If upgrading
 from a version with configurable storage, remove the old `database` key
@@ -102,7 +112,13 @@ The `world_state` row stores a random seed and a creation timestamp. The
 reset ID, emergency station and poisonous foods stay stable across restarts.
 Character saves use item IDs assigned by this server. Profiles produced
 during earlier experiments with a different item ordering are incompatible.
-Use a fresh development database for the first standalone run.
+The [connection registry](protocol/packets/game-043-RequestData.md#independent-server-definitions)
+preserves the original 55 keys. On the first normal startup with the
+expanded catalog, Ruzoid records the build, reset ID and exact dictionary.
+Back up existing worlds before upgrading. A mismatch on subsequent starts
+stops startup before UDP. Restore the matching executable and database
+backup together or migrate explicitly. Never clear a binding to silence
+a compatibility error. There is no automatic conversion of unknown saves.
 
 The INFO startup summary identifies the Ruzoid and game versions, mode,
 name, endpoint, player limit, world transfer sizes, password protection,
@@ -222,6 +238,7 @@ storage. The schema version is recorded in `PRAGMA user_version`.
 | `support_tickets` | Positive ticket ID, account ID, private message, creation time and staff viewing flag. Each account can store up to ten distinct messages. |
 | `bans` | Lowercase name and public reason. A name can be banned before registration. IP bans live in `server.toml`. |
 | `world_state` | One row with the world seed and creation time. The server derives the reset ID from the saved world. |
+| `world_dictionary` | Single binding to the reset ID, game build and exact binary dictionary. Created transactionally with world preparation. Public options and slot numbers are excluded. |
 | `characters` | Primary key `(player_id, reset_id, slot)`, world version, X/Y/Z, creation time and a binary character record. The current schema accepts slot zero and version 253. |
 | `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
 | `stationary_containers` | Operator-verified object slots, capacity, optional initial item and durable initialization flag per reset. |

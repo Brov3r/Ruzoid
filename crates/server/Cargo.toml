@@ -32,6 +32,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [build-dependencies]
 embed-resource = "3"
+rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 bytes.workspace = true

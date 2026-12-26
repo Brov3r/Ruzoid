@@ -372,6 +372,7 @@ fn globals(w: &mut Writer) -> Result<(), Error> {
 /// }.encode()?;
 /// let first = details.part(0, Slot(2))?;
 /// assert_eq!(first[17 + 6], 2);
+/// assert!(details.dictionary_bytes().ends_with(b"DICTIONARY_PACKET_END"));
 /// # Ok::<(), protocol::login::Error>(())
 /// ```
 pub struct ConnectionDetails<'a> {
@@ -423,12 +424,14 @@ impl ConnectionDetails<'_> {
         w.utf(&self.state.mushroom)?;
         let dictionary = self.dictionary.encode()?;
         w.count(dictionary.len())?;
+        let dictionary_start = w.0.len();
         w.0.extend(dictionary);
         if w.0.len() <= PART_SIZE || w.0.len() >= WINDOW {
             return Err(Error::Part);
         }
         Ok(Parts {
             bytes: w.0,
+            dictionary_start,
             capacity: self.capacity,
         })
     }
@@ -445,12 +448,22 @@ pub struct Slot(
 pub struct Parts {
     /// Entire unframed block with slot zero reserved at offset six.
     bytes: Vec<u8>,
+    /// Offset just after the length prefix of the final field, set during encoding.
+    dictionary_start: usize,
     /// Maximum simultaneous connections advertised in this block.
     capacity: u8,
 }
 
 /// Bounded random access to a complete RequestData transfer.
 impl Parts {
+    /// Borrows the exact world dictionary including its end marker.
+    ///
+    /// The slice excludes the length prefix and all connection-specific fields.
+    /// Its start is recorded when the immutable block is built. See [ConnectionDetails].
+    pub fn dictionary_bytes(&self) -> &[u8] {
+        &self.bytes[self.dictionary_start..]
+    }
+
     /// Returns the number of game messages, including the tail. See [ConnectionDetails].
     pub fn count(&self) -> usize {
         self.bytes.len().div_ceil(PART_SIZE)

@@ -99,7 +99,8 @@ fn object_claims_are_not_actions() -> anyhow::Result<()> {
 #[test]
 fn schoolbag_is_not_an_editor_garment() -> anyhow::Result<()> {
     let db = Connection::open_in_memory()?;
-    let content = bootstrap::prepare(&Settings::default(), &db)?.content;
+    let content =
+        bootstrap::prepare(&Settings::default(), &db, crate::test_registry::registry())?.content;
     let mut body = include_bytes!("../../../../protocol/tests/fixtures/create-player.bin").to_vec();
     let (_, bytes) = create(&body, &content)?;
     let inventory = character::Inventory::from_character(&bytes, &content.definitions)?;

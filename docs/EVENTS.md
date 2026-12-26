@@ -29,6 +29,15 @@ keeps the login policy distinct from the announcement of a visible player.
 
 ## Current decisions
 
+The [catalog](CATALOG.md) check runs before world startup. Inspecting
+type metadata and rebuilding a disposable cache are local operations with
+no player action, editable parameters, cancellation or client response.
+Adding a catalog entry grants no gameplay permission and raises no event.
+The startup transaction binds the world dictionary once. Registration,
+delivery of the immutable world description and retransmissions have no
+editable gameplay fields. An incompatible binding stops startup, before
+any client can join. Existing admission and inventory decisions still apply.
+
 | Action and input | Owner and timing | Editable value | Effect of a veto |
 | --- | --- | --- | --- |
 | Admission, 1 | UDP owner after credential verification and account processing, before sending world data | None | Send the existing generic refusal 102. An automatically registered account can already exist. |

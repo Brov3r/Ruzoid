@@ -44,8 +44,8 @@ fn saved_identity_and_options() -> anyhow::Result<()> {
 fn independent_startup() -> anyhow::Result<()> {
     let db = Connection::open_in_memory()?;
     let cfg = Settings::default();
-    let first = prepare(&cfg, &db)?;
-    let next = prepare(&cfg, &db)?;
+    let first = prepare(&cfg, &db, crate::test_registry::registry())?;
+    let next = prepare(&cfg, &db, crate::test_registry::registry())?;
     assert_eq!(first.setup.regions.len(), 4);
     assert_eq!(first.setup.regions, next.setup.regions);
     assert_eq!(first.content.reset_id, next.content.reset_id);
@@ -57,5 +57,42 @@ fn independent_startup() -> anyhow::Result<()> {
             next.setup.details.part(part, slot)?
         );
     }
+    Ok(())
+}
+
+/// Adopts a legacy world once and detects dictionary drift before serving a new session.
+///
+/// # Errors
+///
+/// Propagates initialization, query and serialization failures.
+///
+/// # Panics
+///
+/// Fails on a replaced reset ID, an unbound world or an overwritten conflict.
+#[test]
+fn world_binding() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    let legacy = restore(&db)?;
+    let registry = crate::test_registry::registry();
+    let mut cfg = Settings::default();
+    let first = prepare(&cfg, &db, registry)?;
+    assert_eq!(first.content.reset_id, legacy.reset_id);
+    let registered: Vec<u8> =
+        db.query_row("SELECT registry FROM world_dictionary", [], |r| r.get(0))?;
+    assert_eq!(registered, first.setup.details.dictionary_bytes());
+    assert!(registered.starts_with(include_bytes!(
+        "../../../protocol/tests/fixtures/world-dictionary.bin"
+    )));
+    assert!(registered.ends_with(b"\x00\x15DICTIONARY_PACKET_END"));
+    cfg.name = "Changed name".into();
+    let next = prepare(&cfg, &db, registry)?;
+    assert_eq!(registered, next.setup.details.dictionary_bytes());
+    db.execute("UPDATE world_dictionary SET registry=x'00'", [])?;
+    let error = prepare(&cfg, &db, registry).err().unwrap();
+    assert!(error.to_string().contains("dictionary mismatch"));
+    let stored: Vec<u8> =
+        db.query_row("SELECT registry FROM world_dictionary", [], |r| r.get(0))?;
+    assert_eq!(stored, [0]);
+    assert_eq!(legacy, restore(&db)?);
     Ok(())
 }

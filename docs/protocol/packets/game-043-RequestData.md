@@ -276,12 +276,27 @@ corresponding local scripts by full type name. `ScriptsDictionary` checks
 versions for the scripts marked as loaded in the received registers.
 `SandboxOptions.load` reads counted, named settings.
 
-Ruzoid assigns sequential item IDs to its own supported starting wardrobe.
-The same assignment drives the character inventory and connection data.
-IDs must stay stable after a profile is saved. The original captured numeric
-IDs have no role in this allocation. No world entities, erosion objects,
-sprite scripts or overlays are registered for this initial world.
-A count of zero declares each empty set. Ruzoid specifies the five
+Ruzoid sends the [embedded catalog](../../CATALOG.md) in resource 0.
+The owner's startup thread reads Base items in ascending local ID order
+(0–5092), followed by Base entities (5093–5311). It strips the exact
+`Base.` prefix because the module is already identified by index 0.
+The first 55 names retain their previous saved IDs. The 46 erosion names,
+210 sprite scripts and eight overlay scripts use three independent ID
+spaces, each in binary short-name order. Their [versions](#sprite-versions-required-by-the-client)
+come from the corresponding client declarations. Texture-only names and
+ordinary tiles do not populate the empty dictionary sprite register.
+No reference-server file, packet payload or captured assignment supplies
+the catalog. The [sanitized header](../../../crates/protocol/tests/fixtures/world-dictionary.bin)
+checks the counts, module and first list framing independently.
+
+The server binds the exact dictionary including its end marker to the
+world's reset ID and build. A change to names, ordering, flags or script
+versions requires an explicit migration. A conflicting binding prevents
+startup before admission. Slot selection and public options are outside
+the binding. The same bytes back every part and retry for every client.
+Registration alone does not grant inventory or entity operations.
+
+Ruzoid specifies the five
 calendar and day-length options used by its clock and lets the client
 retain its defaults for the remaining sandbox options. Each spawn region
 has a small local default and supports administrator-supplied coordinates.
@@ -290,7 +305,22 @@ The two reference worlds used full registries. The smaller dictionary
 passed initialization on the stock client during [both standalone
 joins](game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22). With 42
 or 43 starting types the server sent three ConnectionDetails parts per
-connection. Generic items, world edits, saved chunk compatibility and
-entity simulation remain **UNVERIFIED**.
+connection. Stock-client acceptance of the expanded registers and all
+component versions, generic items, world edits, saved chunk compatibility
+and entity simulation remain **UNVERIFIED**.
+
+### Local verification on 2026-12-26
+
+The Windows release produced a 121,565-byte dictionary and 120 resource-0
+messages with default settings. Ruzoid sends fewer public options than the
+reference. The [startup test](../../../crates/server/tests/unit/bootstrap.rs)
+checks the captured prefix, repeatability and conflict refusal.
+The [transport test](../../../crates/server/tests/unit/udp/auth.rs)
+uses a synthetic session with a nonzero slot, delays ACKs until the sender
+stalls, then checks the offsets and every emitted part through the tail.
+An independent local read of the saved dictionary verified all names, IDs,
+module and flag bytes, register lengths, signed versions and the end marker
+against the embedded SQLite records. This verifies Ruzoid's serialization.
+Live client-side resolution remains **UNVERIFIED**.
 
 [Fixture tests](../../../crates/protocol/tests/loading.rs) · [Reference joins](README.md#evidence-and-units) · [World fields](../../../crates/protocol/tests/world.rs) · [Initial transfer](../../../crates/protocol/tests/login.rs)

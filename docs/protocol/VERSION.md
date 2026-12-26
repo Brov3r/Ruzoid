@@ -31,6 +31,11 @@ account, [an editor request](packets/game-005-CreatePlayer.md) and [initial save
 The [standalone checks](packets/game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22)
 reached the same entry request with a new and a restored character.
 
+The expanded [catalog dictionary](packets/game-043-RequestData.md#independent-server-definitions)
+was checked separately on 2026-12-26. Local startup and synthetic delivery
+tests cover the current registers. Earlier stock joins predate this change.
+Acceptance of the full dictionary by a running stock client is **UNVERIFIED**.
+
 The [PlayerConnect request](packets/game-006-PlayerConnect.md) identifies the local slot
 and grid width. Ruzoid initializes the [server channel](packets/game-269-InitPlayerChat.md) before
 sending [ConnectedPlayer](packets/game-007-ConnectedPlayer.md) for the local survivor. The

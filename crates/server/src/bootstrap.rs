@@ -1,11 +1,11 @@
 //! Prepares the initial Ruzoid world and its shared game messages before UDP startup.
-use crate::settings::Settings;
+use crate::{registry::Registry, settings::Settings};
 use anyhow::Context;
 use protocol::{
     character::Definitions,
     loading::{Resources, Service},
     login::RegionId,
-    world::{ConnectionDetails, Dictionary, InitialState, Parts, spawn_region},
+    world::{ConnectionDetails, InitialState, Parts, spawn_region},
 };
 use rusqlite::Connection;
 use world::World;
@@ -100,18 +100,58 @@ fn public_options(settings: &Settings, capacity: u8, world: &World) -> Vec<(Stri
     .collect()
 }
 
-/// Prepares all initial game messages from `settings` and built-in world rules.
+/// Pins the exact transmitted `dictionary` to `reset` in the caller's `db` transaction.
+///
+/// Existing worlds with the original 55 keys acquire their first binding only
+/// after validating that prefix. An existing row is never overwritten.
+///
+/// # Errors
+///
+/// Propagates storage errors or a changed reset, build or registry assignment.
+fn bind_dictionary(db: &Connection, reset: i32, dictionary: &[u8]) -> anyhow::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS world_dictionary (
+            id INTEGER PRIMARY KEY CHECK(id=1) REFERENCES world_state(id),
+            reset_id INTEGER NOT NULL,
+            build TEXT NOT NULL,
+            registry BLOB NOT NULL
+        ) STRICT;",
+    )?;
+    let values = rusqlite::params![reset, protocol::login::VERSION, dictionary];
+    db.execute(
+        "INSERT INTO world_dictionary(id,reset_id,build,registry)
+         VALUES(1,?1,?2,?3) ON CONFLICT(id) DO NOTHING",
+        values,
+    )?;
+    let matches: bool = db.query_row(
+        "SELECT reset_id=?1 AND build=?2 AND registry=?3 FROM world_dictionary WHERE id=1",
+        values,
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(
+        matches,
+        "saved world dictionary mismatch, explicit migration required"
+    );
+    Ok(())
+}
+
+/// Prepares all initial game messages from `settings` and the validated `registry`.
 ///
 /// The startup thread restores the world from `db` before entering Tokio.
 ///
 /// # Errors
 ///
-/// Propagates spawn validation, database and wire encoding failures.
-/// Initial world identity persists even if subsequent serialization fails.
-pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Prepared> {
+/// Propagates validation, database and encoding failures. A failed
+/// preparation rolls back initialization of the world and its dictionary.
+pub(crate) fn prepare(
+    settings: &Settings,
+    db: &Connection,
+    registry: &Registry,
+) -> anyhow::Result<Prepared> {
     let mut spawns = world::regions();
     world::apply_spawns(&mut spawns, &settings.spawn)?;
-    let (items, definitions) = crate::wardrobe::world_dictionary()?;
+    // Registration does not authorize new grants, containers or save formats.
+    let (_, definitions) = crate::wardrobe::world_dictionary()?;
     let sandbox = [
         ("StartYear", "1"),
         ("StartMonth", "7"),
@@ -129,7 +169,8 @@ pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Pr
             })?,
         );
     }
-    let world = restore(db)?;
+    let tx = db.unchecked_transaction()?;
+    let world = restore(&tx)?;
     let options = public_options(settings, capacity, &world);
     let details = ConnectionDetails {
         capacity,
@@ -142,15 +183,10 @@ pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Pr
             berry: world.berry,
             mushroom: world.mushroom,
         },
-        dictionary: Dictionary {
-            items: &items,
-            entities: &[],
-            objects: &[],
-            sprites: &[],
-            overlays: &[],
-        },
+        dictionary: registry.dictionary(),
     }
     .encode()?;
+    bind_dictionary(&tx, world.reset_id, details.dictionary_bytes())?;
     let content = Content {
         resources: Resources::new(u64::from(world.reset_id.unsigned_abs()), &[])?,
         station: Service::Radio.reply(world.frequency, world.reset_id)?,
@@ -161,6 +197,12 @@ pub(crate) fn prepare(settings: &Settings, db: &Connection) -> anyhow::Result<Pr
         frequency: world.frequency,
         last_wipe: world.last_wipe,
     };
+    tx.commit()?;
+    tracing::debug!(
+        dictionary_bytes = details.dictionary_bytes().len(),
+        parts = details.count(),
+        "world dictionary bound"
+    );
     Ok(Prepared {
         setup: Bootstrap {
             regions,

@@ -288,7 +288,11 @@ async fn pending_visit(
     use crate::{bootstrap, udp::entry::Context};
     use protocol::raknet::{Ack, SystemIndex};
 
-    let world = bootstrap::prepare(&listener.settings, &Connection::open_in_memory()?)?;
+    let world = bootstrap::prepare(
+        &listener.settings,
+        &Connection::open_in_memory()?,
+        crate::test_registry::registry(),
+    )?;
     let mut current = peer();
     // The transport fixture has already sampled a 40 ms ACK.
     current.started -= Duration::from_millis(40);
@@ -652,6 +656,96 @@ fn world_delivery() {
     assert!(out.is_empty());
 }
 
+/// Drives the complete catalog through the bounded reliable sender for a nonzero slot.
+///
+/// # Errors
+///
+/// Propagates world initialization, transport and decoding failures.
+///
+/// # Panics
+///
+/// Fails on premature profile access, missing regions, lost credit, reordered
+/// parts, changes to the common dictionary or duplicate delivery after completion.
+#[test]
+fn catalog_delivery_with_ack_credit() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    let world = crate::bootstrap::prepare(
+        &crate::settings::Settings::default(),
+        &db,
+        crate::test_registry::registry(),
+    )?
+    .setup;
+    let mut session = peer().session;
+    let slot = Slot(1);
+    let mut transfer = Transfer::new(slot);
+    let mut part = 0;
+    let mut body = Vec::new();
+    let mut pending = Vec::new();
+    for _ in 0..world.regions.len() {
+        let mut out = Vec::new();
+        transfer.poll(&world, &mut session, &mut out)?;
+        assert!(!out.is_empty());
+        for packet in out {
+            let Datagram::Data { sequence, .. } = Datagram::decode(&packet)? else {
+                panic!()
+            };
+            pending.push(sequence);
+        }
+    }
+    let mut out = Vec::new();
+    let mut stalls = 0;
+    for _ in 0..=world.details.count() * 2 {
+        transfer.poll(&world, &mut session, &mut out)?;
+        if out.is_empty() {
+            assert!(!pending.is_empty());
+            stalls += 1;
+            for sequence in pending.drain(..) {
+                let ack = Datagram::Ack(protocol::raknet::Ack {
+                    first: sequence,
+                    last: sequence,
+                })
+                .encode()?;
+                session.receive(&ack, [0; 8])?;
+            }
+            continue;
+        }
+        assert!(stalls > 0);
+        for packet in out.drain(..) {
+            let Datagram::Data {
+                sequence, records, ..
+            } = Datagram::decode(&packet)?
+            else {
+                panic!()
+            };
+            pending.push(sequence);
+            for record in records {
+                assert!(record.fragment.is_none());
+                assert_eq!(record.body, world.details.part(part, slot)?);
+                assert_eq!(
+                    usize::try_from(u32::from_be_bytes(record.body[9..13].try_into()?))?,
+                    body.len()
+                );
+                body.extend_from_slice(&record.body[17..]);
+                part += 1;
+            }
+        }
+        if part == world.details.count() {
+            break;
+        }
+        assert!(transfer.receive(fixture!("profile-zero")).is_err());
+    }
+    assert!(stalls >= 3);
+    assert!(part > 48);
+    assert_eq!(part, world.details.count());
+    assert_eq!(body[6], slot.0);
+    assert!(body.ends_with(world.details.dictionary_bytes()));
+    transfer.receive(fixture!("details-client"))?;
+    transfer.receive(fixture!("profile-zero"))?;
+    transfer.poll(&world, &mut session, &mut out)?;
+    assert!(out.is_empty());
+    Ok(())
+}
+
 /// Only a terminal empty response opens the queue, for both captured rosters.
 ///
 /// The returning roster keeps the captured profile envelope fields but
@@ -669,7 +763,12 @@ fn roster_before_queue() -> anyhow::Result<()> {
     use crate::{bootstrap, profiles::Answer, settings::Settings, udp::join::Join};
     use protocol::{character, create::CreatePlayer, profile::Reply};
 
-    let content = bootstrap::prepare(&Settings::default(), &Connection::open_in_memory()?)?.content;
+    let content = bootstrap::prepare(
+        &Settings::default(),
+        &Connection::open_in_memory()?,
+        crate::test_registry::registry(),
+    )?
+    .content;
     let Reply::Present { position, name, .. } = Reply::decode(fixture!("present-zero"))? else {
         anyhow::bail!("expected a returning survivor");
     };
@@ -763,7 +862,12 @@ fn roster_before_queue() -> anyhow::Result<()> {
 fn reject_scrubbed_character_before_delivery() -> anyhow::Result<()> {
     use crate::{bootstrap, profiles::Answer, settings::Settings, udp::join::Join};
 
-    let content = bootstrap::prepare(&Settings::default(), &Connection::open_in_memory()?)?.content;
+    let content = bootstrap::prepare(
+        &Settings::default(),
+        &Connection::open_in_memory()?,
+        crate::test_registry::registry(),
+    )?
+    .content;
     let (gate, mut jobs) = Gate::new(Auth::default());
     let mut session = peer().session;
     let mut join = Join::default();
@@ -809,7 +913,8 @@ fn standalone_character_lifecycle() -> anyhow::Result<()> {
     profiles::initialize(&db)?;
     let mut saved = Vec::new();
     for returning in [false, true] {
-        let world = bootstrap::prepare(&Settings::default(), &db)?;
+        let world =
+            bootstrap::prepare(&Settings::default(), &db, crate::test_registry::registry())?;
         let (gate, mut jobs) = Gate::new(Auth::default());
         let mut session = peer().session;
         let mut join = Join::default();

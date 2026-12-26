@@ -1,15 +1,21 @@
-//! Embeds the project icon and Cargo version in the Windows executable.
+//! Builds the cross-platform catalog and embeds Windows project metadata.
+
+#[path = "build/catalog.rs"]
+mod catalog;
 
 use std::{env, fs, io::Write, path::PathBuf};
 
-/// Links Windows resources for Windows targets.
+/// Packages the catalog on every host and links Windows resources for Windows targets.
 ///
 /// # Errors
 ///
-/// Returns an error if Cargo's environment is incomplete, a numeric version
+/// Returns an error if the catalog is invalid, Cargo's environment is incomplete, a numeric version
 /// component exceeds 16 bits, or generating or compiling the resources fails.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cargo = std::io::stdout().lock();
+    writeln!(cargo, "cargo::rerun-if-changed=catalog.tsv")?;
+    writeln!(cargo, "cargo::rerun-if-changed=build/catalog.rs")?;
+    catalog::compile(&PathBuf::from(env::var("OUT_DIR")?))?;
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" {
         return Ok(());
     }

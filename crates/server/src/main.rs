@@ -4,12 +4,17 @@
 //! See `docs/SERVER.md` for configuration and account maintenance.
 mod accounts;
 mod bootstrap;
+mod catalog;
 #[cfg(any(target_os = "linux", test))]
 mod desktop;
 mod events;
 mod logging;
 mod profiles;
+mod registry;
 mod settings;
+#[cfg(test)]
+#[path = "../tests/unit/test_registry.rs"]
+mod test_registry;
 mod udp;
 mod wardrobe;
 
@@ -18,7 +23,7 @@ use std::io::Write;
 
 /// Handles standalone information requests or opens the server's local world.
 ///
-/// Version, license and Linux desktop commands never initialize player storage.
+/// Catalog, version, license and Linux desktop commands never initialize player storage.
 ///
 /// # Errors
 ///
@@ -58,6 +63,11 @@ fn main() -> anyhow::Result<()> {
     let root = executable
         .parent()
         .context("missing executable directory")?;
+    if let [command, rest @ ..] = args.as_slice()
+        && command == "--catalog"
+    {
+        return catalog::inspect(&catalog::open(root)?, rest);
+    }
     let mut config = settings::Settings::load(&root.join("server.toml"))?;
     // Maintenance can run beside the live server, which exclusively owns rotation.
     if !args.is_empty() {
@@ -86,16 +96,28 @@ fn main() -> anyhow::Result<()> {
             ["account", "ban", name, reason] => accounts::ban(&db, name, Some(reason))?,
             ["account", "unban", name] => accounts::ban(&db, name, None)?,
             _ => anyhow::bail!(
-                "usage: Ruzoid [--version | --license | account create|verify|ban|unban NAME [REASON] | container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]]"
+                "usage: Ruzoid [--version | --license | --catalog [KIND [NAME | #ID]] | account create|verify|ban|unban NAME [REASON] | container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]]"
             ),
         }
         tracing::info!("account operation completed");
         return Ok(());
     }
     let secret = config.secret()?;
+    let registry = {
+        let catalog = catalog::open(root).context("open embedded game catalog")?;
+        let records: u32 = catalog.query_row("SELECT sum(total) FROM counts", [], |r| r.get(0))?;
+        let registry = registry::Registry::load(&catalog)?;
+        tracing::info!(
+            records,
+            build = protocol::login::VERSION,
+            "game catalog verified"
+        );
+        registry
+    };
     let db = accounts::open(&database)?;
+    let world = bootstrap::prepare(&config, &db, &registry)?;
+    drop(registry);
     profiles::initialize(&db)?;
-    let world = bootstrap::prepare(&config, &db)?;
     let drops =
         profiles::restore_inventory(&db, world.content.reset_id, &world.content.definitions)?;
     let slots =

@@ -41,7 +41,7 @@ refer to the [two reference joins](#evidence-and-units).
 | 15 | [PlayerDataRequest](game-015-PlayerDataRequest.md) | Client → server | Request a visible survivor's current appearance. |
 | 41 | [RequestZipList](game-041-RequestZipList.md) | Client → server | Request terrain chunks and report checksums for cached copies. |
 | 42 | [NotRequiredInZip](game-042-NotRequiredInZip.md) | Server → client | Resolve pending chunk requests without transferring chunk contents. |
-| 43 | [RequestData](game-043-RequestData.md) | Both directions | Transfer world settings and named loading resources, including multipart data. |
+| 43 | [RequestData](game-043-RequestData.md) | Both directions | Transfer world settings, the [built-in world dictionary](game-043-RequestData.md#independent-server-definitions) and named loading resources, including multipart data. |
 | 100 | [TimeSync](game-100-TimeSync.md) | Both directions | Estimate the server clock offset from a timed round trip. |
 | 102 | [AccessDenied](game-102-AccessDenied.md) | Server → client | Explain why the server refused game admission before disconnecting. |
 | 105 | [PlayerTimeout](game-105-PlayerTimeout.md) | Server → client | Remove a departing survivor by online ID. |
