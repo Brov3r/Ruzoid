@@ -75,8 +75,8 @@ pub(super) fn retire(
             ensure!(changed == 1, "level pane changed before impact");
         } else {
             let present:bool=tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM level_window_controls WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4)",
-                params![reset,x,y,z],|row|row.get(0))?;
+                "SELECT EXISTS(SELECT 1 FROM level_window_controls WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4 AND object_index=?5)",
+                params![reset,x,y,z,object.index],|row|row.get(0))?;
             ensure!(!present, "level window controls changed before impact");
         }
         return Ok(());
@@ -125,7 +125,7 @@ impl Openings {
         &mut self,
         db: &Connection,
         reset: i32,
-        broken: &HashMap<Square, i16>,
+        broken: &HashSet<(Square, i16)>,
     ) -> anyhow::Result<()> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS window_controls(
@@ -168,7 +168,7 @@ impl Openings {
             let curtain: Option<u8> = row.get(4)?;
             let revision: i64 = row.get(5)?;
             let health: i32 = row.get(7)?;
-            let destroyed = broken.get(&square);
+            let destroyed = broken.contains(&(square, index));
             let host = [square.x, square.y, i32::from(square.z)];
             let (_, attached) = binding(host, index).ok_or(Error::Index)?;
             ensure!(
@@ -178,9 +178,10 @@ impl Openings {
                     && curtain.is_some() == attached.is_some()
                     && revision >= 0
                     && row.get::<_, bool>(6)?
-                    && match destroyed {
-                        Some(saved) => *saved == index && open == 0 && health == 0,
-                        None => health == 50,
+                    && if destroyed {
+                        open == 0 && health == 0
+                    } else {
+                        health == 50
                     }
                     && !self.states.contains_key(&square),
                 "inconsistent intact window control at {square:?}"
@@ -193,7 +194,7 @@ impl Openings {
             let state = State {
                 index,
                 open: open == 1,
-                broken: destroyed.is_some(),
+                broken: destroyed,
                 curtain: curtain.map(|n| n == 1),
                 revision,
                 slot: u8::try_from(entries.len())?,
@@ -233,23 +234,30 @@ impl Openings {
         object: Object,
         session: SessionId,
     ) -> Result<Option<State>, Error> {
-        let state = self.states.get(&object.square).copied();
+        let state = self
+            .states
+            .get(&object.square)
+            .copied()
+            .filter(|s| s.index == object.index);
         if self
             .pending
             .iter()
             .any(|p| p.event.session == session || p.transition.object.square == object.square)
-            || state.is_some_and(|s| {
-                s.open || s.broken || s.index != object.index || s.revision == i64::MAX
-            })
+            || state.is_some_and(|s| s.open || s.broken || s.revision == i64::MAX)
         {
             return Err(Error::Field);
         }
         Ok(state)
     }
 
-    /// Retires just the intact projection at `square` following a committed strike.
-    pub(super) fn smashed(&mut self, square: Square) {
-        if let Some(state) = self.states.get_mut(&square) {
+    /// Retires only the projection for the committed `object`, preserving a neighbor.
+    pub(super) fn smashed(&mut self, object: Object) {
+        let square = object.square;
+        if let Some(state) = self
+            .states
+            .get_mut(&square)
+            .filter(|s| s.index == object.index)
+        {
             state.broken = true;
             state.revision += 1;
             if let Some(slot) = self
@@ -448,8 +456,9 @@ impl Job {
             levels::unclaimed(&tx, self.reset, object.square)?;
             let current:bool=tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM characters WHERE player_id=?1 AND reset_id=?2 AND slot=0)
-                 AND EXISTS(SELECT 1 FROM level_window_impacts WHERE reset_id=?2 AND x=?3 AND y=?4 AND z=?5)=?6",
-                params![player.0,self.reset,x,y,z,before.broken], |row|row.get(0))?;
+                 AND EXISTS(SELECT 1 FROM level_window_impacts WHERE reset_id=?2 AND x=?3 AND y=?4 AND z=?5 AND object_index=?7
+                 UNION ALL SELECT 1 FROM level_corner_impacts WHERE reset_id=?2 AND x=?3 AND y=?4 AND z=?5 AND object_index=?7)=?6",
+                params![player.0,self.reset,x,y,z,before.broken,before.index], |row|row.get(0))?;
             ensure!(current, "level window impact or owner changed");
             let changed = if self.transition.initial {
                 tx.execute(
@@ -657,7 +666,9 @@ impl Hub {
         let before = if let Some(state) = saved {
             state
         } else {
-            if request.kind != ObjectActionKind::Window || self.windows.broken.contains(&square) {
+            if request.kind != ObjectActionKind::Window
+                || self.windows.broken.contains(&(square, object.index))
+            {
                 return Err(Error::Index);
             }
             let (_, attached) = binding(request.square, object.index).ok_or(Error::Index)?;

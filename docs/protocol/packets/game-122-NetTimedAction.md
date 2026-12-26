@@ -1148,3 +1148,21 @@ by client claims. The timed owner must still have its verified
 position before the [report](game-197-SyncIsoObject.md#multilevel-windows)
 is accepted. **UNVERIFIED** are live Ruzoid upper-level and basement
 interactions and placements generated outside the static cell packs.
+
+`luautils.walkAdjWindowOrDoor` uses `AdjacentFreeTileFinder.FindWindowOrDoor`.
+It prefers the same room and uses `IsoGridSquare.canStand` for direct
+positions on either side. An opaque solid blocks the actor. A transparent
+solid immediately adjacent to the edge can support the actor without
+supporting [loose glass](game-137-AddBrokenGlass.md#multilevel-windows).
+The index distinguishes active panes, destroyed placements, protected
+edges and unsupported surfaces. A signed layer with no verified direct
+approach cannot authorize a request. Fallback diagonal pathfinding is
+**UNVERIFIED** and remains unavailable.
+
+An admitted movable storage site directly across the window does not
+change its ordinal. None of the fifteen supported variants blocks a
+stance on that edge. The opening and a reverse strike therefore do not
+depend on the current placement. A forward strike additionally reserves
+the [variable landing](game-137-AddBrokenGlass.md#movable-furniture).
+Placing storage on committed glass, or changing the landing while such
+an impact is pending, uses the existing private timed refusal.

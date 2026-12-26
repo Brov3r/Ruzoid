@@ -503,6 +503,342 @@ fn multilevel_basement_impact_keeps_negative_z() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Commits both corner panes across a reload and keeps their landings separate.
+///
+/// # Errors
+///
+/// Propagates fixture, transaction and delivery failures.
+///
+/// # Panics
+///
+/// Fails if the first strike consumes the other ordinal, a transparent
+/// obstruction receives glass, or either impact can be repeated.
+#[test]
+fn corner_panes_have_independent_commits() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    for member in scene.hub.members.values_mut() {
+        member.position = [96.5, 8948.5, 0.0];
+    }
+    for (n, index) in [(0, 2), (1, 1)] {
+        let mut strike = at_pane(96, 8948, index);
+        strike[3] += n;
+        scene.hub.dispatch(OWNER, &strike)?;
+        assert!(scene.hub.windows.timed(OWNER));
+        finish_strike(&mut scene)?;
+        let [mut smash, mut glass] = pair();
+        smash[4..15].copy_from_slice(&strike[55..66]);
+        let sent = delivered(&mut peer)?;
+        if index == 2 {
+            assert_eq!(sent, [smash]);
+        } else {
+            glass[3..7].copy_from_slice(&95_i32.to_be_bytes());
+            glass[7..11].copy_from_slice(&8948_i32.to_be_bytes());
+            assert_eq!(sent, [smash, glass]);
+        }
+        scene.hub.windows = Changes::load(&scene.db, 17)?;
+    }
+    assert!(scene.hub.windows.has_glass(Square {
+        x: 95,
+        y: 8948,
+        z: 0
+    }));
+    assert!(!scene.hub.windows.has_glass(Square {
+        x: 96,
+        y: 8947,
+        z: 0
+    }));
+    for (n, index) in [(2, 1), (3, 2)] {
+        let mut repeat = at_pane(96, 8948, index);
+        repeat[3] += n;
+        scene.hub.dispatch(OWNER, &repeat)?;
+        assert!(!scene.hub.windows.timed(OWNER));
+    }
+    scene
+        .db
+        .execute("UPDATE level_corner_impacts SET object_index=1", [])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    Ok(())
+}
+
+/// A saved broken west pane leaves its neighboring north pane controllable.
+///
+/// # Errors
+///
+/// Propagates fixture, worker, transport and storage failures.
+///
+/// # Panics
+///
+/// Fails if an unrelated impact invalidates an opening on furniture or a
+/// closed-state projection accidentally retires the other ordinal.
+#[test]
+fn corner_impact_preserves_neighbor_opening() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    scene.db.execute(
+        "INSERT INTO level_window_impacts(reset_id,x,y,z,object_index,reversed,target_x,target_y,clear)
+        VALUES(17,607,9764,0,2,0,606,9764,0)",[])?;
+    scene.hub.windows = Changes::load(&scene.db, 17)?;
+    for member in scene.hub.members.values_mut() {
+        member.position = [607.5, 9764.5, 0.0];
+    }
+    let (mut action, mut report) = new_pane([607, 9764]);
+    action[60] = 3;
+    report[15] = 3;
+    let (jobs, mut queue) = mpsc::channel(1);
+    scene.hub.dispatch(OWNER, &action)?;
+    std::thread::sleep(Duration::from_millis(25));
+    scene.hub.settle_windows(&jobs, 17);
+    scene.hub.dispatch(OWNER, &report)?;
+    scene.hub.settle_windows(&jobs, 17);
+    let Work::Opening(job) = queue.try_recv()? else {
+        panic!("missing corner opening")
+    };
+    job.run(&mut scene.db);
+    scene.hub.settle_windows(&jobs, 17);
+    assert_eq!(delivered(&mut peer)?, [report]);
+    assert!(Changes::load(&scene.db, 17)?.has_snapshots());
+    Ok(())
+}
+
+/// Checks refusals for destroyed, removed, protected and unreachable glass.
+///
+/// # Errors
+///
+/// Propagates fixture, routing or database failures.
+///
+/// # Panics
+///
+/// Fails on an authorized toggle, injury stage or map mutation.
+#[test]
+fn inactive_map_windows_reject_impacts_and_openings() -> anyhow::Result<()> {
+    for (x, y, z, index) in [
+        (567_u16, 9416_u16, 0, 1),
+        (406, 9649, 0, 1),
+        (1349, 5903, 0, 2),
+        (369, 9879, 1, 1),
+    ] {
+        let (mut scene, _peer) = room()?;
+        scene.hub.members.get_mut(&OWNER).unwrap().position =
+            [f32::from(x) + 0.5, f32::from(y) + 0.5, f32::from(z)];
+        let (mut action, _) = new_pane([i32::from(x), i32::from(y)]);
+        action[60] = index;
+        action[69] = z;
+        assert!(scene.hub.dispatch(OWNER, &action).is_err());
+        let mut strike = at_pane(i32::from(x), i32::from(y), i16::from(index));
+        strike[65] = z;
+        scene.hub.dispatch(OWNER, &strike)?;
+        assert!(!scene.hub.windows.timed(OWNER));
+        assert_eq!(
+            drain(&mut scene.viewer, &mut transport()?)?,
+            [(1, reject_action(ActionId(strike[3]), OnlineId(4))?.to_vec())]
+        );
+        assert!(scene.hub.windows.is_empty());
+    }
+    Ok(())
+}
+
+/// Rechecks a transparent carton during an impact and preserves that historical decision.
+///
+/// # Errors
+///
+/// Propagates fixture, transaction, routing and restart failures.
+///
+/// # Panics
+///
+/// Fails on an unreserved landing, retroactive shards or an accepted future revision.
+#[test]
+fn variable_landing_survives_later_pickup() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    for member in scene.hub.members.values_mut() {
+        member.position = [451.5, 9799.5, 1.0];
+    }
+    let landing = Square {
+        x: 451,
+        y: 9798,
+        z: 1,
+    };
+    let mut strike = at_pane(451, 9799, 2);
+    strike[65] = 1;
+    scene.hub.dispatch(OWNER, &strike)?;
+    assert!(scene.hub.windows.reserves_landing(landing));
+    finish_strike(&mut scene)?;
+    let [mut smash, _] = pair();
+    smash[4..15].copy_from_slice(&strike[55..66]);
+    assert_eq!(delivered(&mut peer)?, [smash]);
+    assert!(!scene.hub.windows.reserves_landing(landing));
+    assert!(!Changes::load(&scene.db, 17)?.has_glass(landing));
+    scene.db.execute(
+        "INSERT INTO cartons(reset_id,origin_x,origin_y,origin_z,origin_object,version,owner_id,item_id)
+        VALUES(17,451,9798,1,1,1,1,512)",[])?;
+    assert!(!Changes::load(&scene.db, 17)?.has_glass(landing));
+    scene
+        .db
+        .execute("UPDATE window_landing_furniture SET version=2", [])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    Ok(())
+}
+
+/// A furniture change after admission must cancel a strike before storage.
+///
+/// # Errors
+///
+/// Propagates fixture, world and dispatch errors.
+///
+/// # Panics
+///
+/// Fails if a stale landing retains a claim or can produce a map write.
+#[test]
+fn variable_landing_rechecked_on_tick() -> anyhow::Result<()> {
+    use world::furniture::{Address, Package};
+    let (mut scene, mut peer) = room()?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [451.5, 9799.5, 1.0];
+    let mut strike = at_pane(451, 9799, 2);
+    strike[65] = 1;
+    scene.hub.dispatch(OWNER, &strike)?;
+    assert!(scene.hub.windows.timed(OWNER));
+    let layout = &mut scene.hub.items.furniture;
+    let before = layout
+        .at(Address {
+            square: [451, 9798, 1],
+            object: 1,
+        })
+        .unwrap();
+    layout.pick_up(
+        before,
+        Package {
+            owner: PlayerId(1),
+            item: 512,
+        },
+        &[Some(0)],
+    )?;
+    let (jobs, pending) = mpsc::channel(1);
+    scene.hub.settle_windows(&jobs, 17);
+    assert!(!scene.hub.windows.timed(OWNER));
+    assert!(pending.is_empty() && delivered(&mut peer)?.is_empty());
+    assert!(Changes::load(&scene.db, 17)?.is_empty());
+    Ok(())
+}
+
+/// Revalidates a bare floor against a placement made after worker submission.
+///
+/// # Errors
+///
+/// Propagates setup, routing, worker and query failures.
+///
+/// # Panics
+///
+/// Fails if a concurrent placement can cause loose glass or injury.
+#[test]
+fn variable_landing_rechecked_at_commit() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    let original = scene.saved()?.to_character()?;
+    for member in scene.hub.members.values_mut() {
+        member.position = [723.5, 9615.5, 0.0];
+    }
+    scene.hub.dispatch(OWNER, &at_pane(723, 9615, 3))?;
+    let (jobs, mut pending) = mpsc::channel(1);
+    std::thread::sleep(Duration::from_millis(710));
+    scene.hub.settle_windows(&jobs, 17);
+    let Work::Window(job) = pending.try_recv()? else {
+        panic!("missing landing job")
+    };
+    scene.db.execute(
+        "INSERT INTO cartons(reset_id,origin_x,origin_y,origin_z,origin_object,version,x,y,z,object_index)
+        VALUES(17,451,9798,1,1,2,723,9614,0,1)",[])?;
+    job.run(&mut scene.db);
+    scene.hub.settle_windows(&jobs, 17);
+    assert!(scene.hub.windows.is_empty() && delivered(&mut peer)?.is_empty());
+    assert!(Changes::load(&scene.db, 17)?.is_empty());
+    assert_eq!(original, scene.saved()?.to_character()?);
+    Ok(())
+}
+
+/// Persists a real clear landing and rejects contradictory occupancy on restart.
+///
+/// # Errors
+///
+/// Propagates setup, worker, query and projection errors.
+///
+/// # Panics
+///
+/// Fails if glass is missing, duplicated or restored over an opaque placement.
+#[test]
+fn variable_landing_on_empty_floor() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = room()?;
+    for member in scene.hub.members.values_mut() {
+        member.position = [723.5, 9615.5, 0.0];
+    }
+    let strike = at_pane(723, 9615, 3);
+    scene.hub.dispatch(OWNER, &strike)?;
+    finish_strike(&mut scene)?;
+    let [mut smash, mut glass] = pair();
+    smash[4..15].copy_from_slice(&strike[55..66]);
+    glass[3..7].copy_from_slice(&723_i32.to_be_bytes());
+    glass[7..11].copy_from_slice(&9614_i32.to_be_bytes());
+    assert_eq!(delivered(&mut peer)?, [smash, glass]);
+    assert!(Changes::load(&scene.db, 17)?.has_glass(Square {
+        x: 723,
+        y: 9614,
+        z: 0
+    }));
+    scene.db.execute(
+        "INSERT INTO cartons(reset_id,origin_x,origin_y,origin_z,origin_object,version,x,y,z,object_index)
+        VALUES(17,451,9798,1,1,2,723,9614,0,1)",[])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    Ok(())
+}
+
+/// Rejects furniture history without an impact in the same reset.
+///
+/// # Errors
+///
+/// Propagates fixture setup and database errors.
+///
+/// # Panics
+///
+/// Fails if another reset's history leaks across resets or an orphan is accepted.
+#[test]
+fn variable_landing_orphan_history() -> anyhow::Result<()> {
+    let (scene, _peer) = room()?;
+    scene.db.execute(
+        "INSERT INTO window_landing_furniture VALUES(18,451,9799,1,2,451,9798,1,0)",
+        [],
+    )?;
+    assert!(Changes::load(&scene.db, 17)?.is_empty());
+    assert!(Changes::load(&scene.db, 18).is_err());
+    Ok(())
+}
+
+/// Rejects an occupied landing with an invalid current or origin ordinal.
+///
+/// # Errors
+///
+/// Propagates fixture setup and storage errors.
+///
+/// # Panics
+///
+/// Fails if an invalid placement is silently treated as an empty floor.
+#[test]
+fn variable_landing_invalid_ordinal() -> anyhow::Result<()> {
+    let (scene, _peer) = room()?;
+    scene.db.execute(
+        "INSERT INTO level_window_impacts(reset_id,x,y,z,object_index,reversed,target_x,target_y,clear)
+        VALUES(17,723,9615,0,3,0,723,9614,1)",[])?;
+    assert!(Changes::load(&scene.db, 17)?.has_glass(Square {
+        x: 723,
+        y: 9614,
+        z: 0
+    }));
+    scene.db.execute(
+        "INSERT INTO cartons(reset_id,origin_x,origin_y,origin_z,origin_object,version,x,y,z,object_index)
+        VALUES(17,451,9798,1,1,2,723,9614,0,2)",[])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    scene
+        .db
+        .execute("UPDATE cartons SET origin_object=2,object_index=1", [])?;
+    assert!(Changes::load(&scene.db, 17).is_err());
+    Ok(())
+}
+
 /// Restores a closed unlocked window and its open curtain in the active reset.
 ///
 /// # Errors

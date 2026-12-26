@@ -167,7 +167,7 @@ impl Hub {
         };
         let state = &mut self.windows;
         let Some((pair, player)) = [false, true].into_iter().find_map(|reverse| {
-            let pair = Pair::directed(window, reverse)?;
+            let pair = Pair::directed(window, reverse)?.surveyed(&self.items)?;
             Some((pair, pair.player(actor)?))
         }) else {
             return decline("unknown pane or actor outside both sides");
@@ -182,7 +182,7 @@ impl Hub {
         let Ok(control) = state.openings.strike(window, session) else {
             return decline("open or reserved pane");
         };
-        if state.broken.contains(&window.square) {
+        if state.broken.contains(&(window.square, window.index)) {
             return decline("already broken");
         }
         if state.pending.len() >= 128

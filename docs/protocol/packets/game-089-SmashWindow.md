@@ -154,3 +154,14 @@ the second message. The extra addresses only accept timed impacts,
 never direct 89 or 137 claims. The additional save rows have independent
 keys including Z and preserve legacy ground saves. Live nonzero-floor
 impacts remain **UNVERIFIED**.
+
+### Multiple panes on one square
+
+The object ordinal disambiguates two panes meeting at a corner. An impact
+on one must not retire the other. The loader maps a placed glass-removed
+or shattered sprite back to its base before creating an already destroyed
+`IsoWindow`. See `IsoWorld`'s reverse sprite lists, `CellLoader.DoTileObjectCreation`
+and `ISSmashWindow.complete`. Neither state may create a second strike,
+wound or glass placement. A map-authored destroyed sprite is already
+visible to the client without replaying 89. Live corner cases remain
+**UNVERIFIED**.

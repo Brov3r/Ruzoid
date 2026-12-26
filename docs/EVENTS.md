@@ -167,6 +167,15 @@ be closed and intact to accept an impact. Its control revision and
 health change in the impact transaction. No second decision runs.
 The curtain keeps its own position after the pane is destroyed.
 Each pane, room side, glass tile and curtain binds to its exact floor.
+Two panes sharing a host retain distinct object ordinals. Reservations
+remain exclusive to the host but a committed impact retires only its
+own ordinal. Pre-damaged and unreachable panes issue no decisions.
+The actor's standing permission never by itself grants a glass landing.
+A strike toward movable furniture and a move of that furniture exclude
+each other before policy. The landing owner rechecks its exact placement
+and revision at submission and inside the impact transaction. Placement
+on committed glass cannot claim an empty object slot. Picking up an
+existing object there remains possible.
 The same decisions apply across stories. Snapshot replays are observations.
 First indoor openings also reserve a new projection slot. Only one
 such reservation per 8-by-8 chunk is active at a time. If the worker

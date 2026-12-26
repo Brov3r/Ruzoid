@@ -163,6 +163,61 @@ fn ready_at(origin: Address, empty: bool) -> anyhow::Result<(Scene, Viewer)> {
     Ok((scene, peer))
 }
 
+/// A pending pickup and a strike onto the same carton exclude each other.
+///
+/// # Errors
+///
+/// Propagates fixture, request, transport and storage failures.
+///
+/// # Panics
+///
+/// Fails if the second request acquires a claim or receives a false success.
+#[test]
+fn variable_landing_carton_and_window_are_exclusive() -> anyhow::Result<()> {
+    let origin = Address {
+        square: [451, 9798, 1],
+        object: 1,
+    };
+    for window_first in [true, false] {
+        let (mut scene, mut peer) = ready_at(origin, true)?;
+        let position = [451.5, 9799.5, 1.0];
+        scene.hub.members.get_mut(&PEER).unwrap().position = position;
+        scene.hub.index.upsert(PEER, position, 13);
+        let mut strike = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../protocol/tests/fixtures/equipment/window-smash.bin"
+        ))
+        .to_vec();
+        strike[41..43].copy_from_slice(&8_i16.to_be_bytes());
+        strike[55..57].copy_from_slice(&2_i16.to_be_bytes());
+        strike[57..61].copy_from_slice(&451_i32.to_be_bytes());
+        strike[61..65].copy_from_slice(&9799_i32.to_be_bytes());
+        strike[65] = 1;
+        let pickup = cursor_at(2, None, origin, "furniture_storage_02_19");
+        if window_first {
+            scene.hub.dispatch(PEER, &strike)?;
+            scene.hub.dispatch(OWNER, &pickup)?;
+            assert_eq!(
+                drain(&mut scene.viewer, &mut transport()?)?,
+                [(1, reject_action(ActionId(2), OnlineId(4))?.to_vec())]
+            );
+        } else {
+            scene.hub.dispatch(OWNER, &pickup)?;
+            scene.hub.dispatch(PEER, &strike)?;
+            assert_eq!(
+                drain(&mut peer, &mut transport()?)?,
+                [(1, reject_action(ActionId(strike[3]), OnlineId(8))?.to_vec())]
+            );
+        }
+        assert_eq!(
+            scene.hub.windows.reserves_landing(endpoint(origin).square),
+            window_first
+        );
+        assert_eq!(scene.hub.items.pending.contains_key(&OWNER), !window_first);
+    }
+    Ok(())
+}
+
 /// Exercises three kinds of crates through storage, replay and sprite checks.
 ///
 /// # Errors

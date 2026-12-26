@@ -103,5 +103,27 @@ receives no glass. No search for a lower floor occurs.
 
 A [timed impact](game-089-SmashWindow.md#multilevel-windows) commits
 the checked result once. Coalescing and [glass contact](game-175-PlayerSteppedOnGlass.md#multilevel-windows)
-use all three coordinates. Stair exceptions and ambiguous surfaces are
-outside this extension. Live nonzero-floor delivery is **UNVERIFIED**.
+use all three coordinates. In `IsoGridSquare.isFree(false)` the six
+north or west stair segments override the floor and obstruction check.
+In contrast `canStand` permits a solid-transparent square next to a
+window. This authorizes a position but cannot itself authorize glass.
+Both predicates are evaluated separately for each side. Ambiguous
+surfaces have no authority. Live nonzero-floor delivery is **UNVERIFIED**.
+
+### Movable furniture
+
+The checked one-tile furniture sites across a pane always have a plain
+floor. `IsoGridSquare.canStand` permits both a bare floor and a transparent
+solid adjacent to the window. All fifteen movable storage variants retain
+this permission. Only eleven have `solidtrans`. They suppress loose glass
+while present. The remaining four small chests have neither `solid` nor
+`solidtrans`. A successful `IsoGridSquare.addBrokenGlass` appends an object,
+so a subsequent furniture placement cannot assume the former bare-floor
+ordinal. Removal of existing furniture is still possible.
+
+The tick excludes a pending move and reserves a variable landing until
+the impact resolves. The worker verifies the furniture identity and
+revision and commits the snapshot with the impact. A later pickup does
+not create glass retroactively. Competing changes and an invalid snapshot
+must never produce a successful 89 or 137. Live verification of a strike
+across a relocated container is **UNVERIFIED**.

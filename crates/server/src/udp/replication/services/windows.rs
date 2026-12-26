@@ -25,6 +25,7 @@ use world::{
 };
 
 pub(in crate::udp) mod doors;
+mod landing;
 mod levels;
 mod locks;
 pub(in crate::udp) mod openings;
@@ -40,8 +41,10 @@ struct Pair {
     origin: Square,
     /// Landing across the pane from the actor.
     opposite: Square,
-    /// The static landing surface permits loose glass.
+    /// The checked landing surface permits loose glass.
     clear: bool,
+    /// Current furniture revision when the landing can be changed.
+    support: landing::Support,
 }
 
 /// Resolves each half against the same immutable address index.
@@ -58,6 +61,7 @@ impl Pair {
             origin: window.square,
             opposite: Square { x, y, z },
             clear,
+            support: landing::Support::Fixed,
         })
     }
 
@@ -66,28 +70,35 @@ impl Pair {
     /// Both sides require a known base-map pane at the exact object index.
     fn directed(window: Object, reverse: bool) -> Option<Self> {
         let Square { x, y, z } = window.square;
-        let sides = if let Some(level) = levels::resolve(window) {
+        let mut support = landing::Support::Fixed;
+        let (sides, landing) = if let Some(site) = levels::resolve(window) {
+            let level = site.active?;
             // An empty upper-story square cannot serve as the actor's
             // approach even if the other side is a verified indoor tile.
             if (reverse && !level.sides.opposite_clear) || (!reverse && !level.sides.host_clear) {
                 return None;
             }
-            level.sides
+            if !reverse && site.condition == world::geometry::WindowCondition::Mutable {
+                support = landing::Support::Vacant;
+            }
+            (level.sides, site.landing)
         } else {
-            pane([x, y, i32::from(z)], window.index)?
+            let sides = pane([x, y, i32::from(z)], window.index)?;
+            (sides, sides)
         };
         let [x, y, _] = sides.opposite;
         let neighbor = Square { x, y, z };
         let (origin, opposite, clear) = if reverse {
-            (neighbor, window.square, sides.host_clear)
+            (neighbor, window.square, landing.host_clear)
         } else {
-            (window.square, neighbor, sides.opposite_clear)
+            (window.square, neighbor, landing.opposite_clear)
         };
         Some(Self {
             window,
             origin,
             opposite,
             clear,
+            support,
         })
     }
 
@@ -190,24 +201,36 @@ impl Job {
             origin,
             opposite,
             clear,
+            ..
         } = self.pair;
+        self.pair.save_surface(&tx, self.reset)?;
         let duplicate: bool = tx.query_row(
             "SELECT (?4=0 AND EXISTS(SELECT 1 FROM smashed_windows WHERE reset_id=?1 AND x=?2 AND y=?3
              UNION ALL SELECT 1 FROM smashed_windows_over_beds WHERE reset_id=?1 AND x=?2 AND y=?3
              UNION ALL SELECT 1 FROM window_impacts WHERE reset_id=?1 AND x=?2 AND y=?3
              UNION ALL SELECT 1 FROM shopfront_impacts WHERE reset_id=?1 AND x=?2 AND y=?3))
-             OR EXISTS(SELECT 1 FROM level_window_impacts WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4)",
-            params![self.reset, window.square.x, window.square.y,window.square.z],
+             OR EXISTS(SELECT 1 FROM level_window_impacts WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4 AND object_index=?5
+             UNION ALL SELECT 1 FROM level_corner_impacts WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4 AND object_index=?5)",
+            params![self.reset, window.square.x, window.square.y,window.square.z,window.index],
             |row| row.get(0),
         )?;
         anyhow::ensure!(!duplicate, "window already broken");
         openings::retire(&tx, self.reset, window, self.control)?;
-        let n = if levels::resolve(window).is_some() {
+        let n = if let Some(site) = levels::resolve(window) {
             tx.execute(
-                "INSERT INTO level_window_impacts(reset_id,x,y,z,object_index,reversed,target_x,target_y,clear)
-                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 FROM characters WHERE player_id=?10 AND reset_id=?1 AND slot=0",
-                params![self.reset,window.square.x,window.square.y,window.square.z,window.index,
-                    origin != window.square,opposite.x,opposite.y,clear,self.player.0],
+                levels::impact_insert(site.secondary),
+                params![
+                    self.reset,
+                    window.square.x,
+                    window.square.y,
+                    window.square.z,
+                    window.index,
+                    origin != window.square,
+                    opposite.x,
+                    opposite.y,
+                    clear,
+                    self.player.0
+                ],
             )?
         } else if window.index == 1 {
             tx.execute(
@@ -316,7 +339,7 @@ struct Playback {
 #[derive(Default)]
 pub(in crate::udp) struct Changes {
     /// A committed pane can never be smashed again in this reset.
-    broken: HashSet<Square>,
+    broken: HashSet<(Square, i16)>,
     /// Two adjacent windows can share the same glass landing.
     glass: HashSet<Square>,
     /// Append-only per-chunk playback lists, indexed by tile coordinates divided by eight.
@@ -406,11 +429,14 @@ impl Changes {
              SELECT x,y,target_x,target_y,1,revision,1,reversed,1,0,0 FROM shopfront_impacts WHERE reset_id=?1
              UNION ALL
              SELECT x,y,target_x,target_y,clear,revision,object_index,reversed,1,z,1 FROM level_window_impacts WHERE reset_id=?1
+             UNION ALL
+             SELECT x,y,target_x,target_y,clear,revision,object_index,reversed,1,z,2 FROM level_corner_impacts WHERE reset_id=?1
              ORDER BY clear DESC,revision",
         )?;
         let mut rows = query.query([reset])?;
         let mut changes = Self::default();
         let mut verified = HashMap::new();
+        let mut history_rows = 0_i64;
         while let Some(row) = rows.next()? {
             let square = Square {
                 x: row.get(0)?,
@@ -421,8 +447,9 @@ impl Changes {
                 square,
                 index: row.get(6)?,
             };
+            let source = levels::resolve(window).map_or(0, |site| 1 + u8::from(site.secondary));
             anyhow::ensure!(
-                levels::resolve(window).is_some() == row.get::<_, bool>(10)?
+                source == row.get::<_, u8>(10)?
                     && row.get::<_, u8>(7)? <= 1
                     && row.get::<_, u8>(4)? <= 1,
                 "invalid window source at {square:?}"
@@ -432,7 +459,8 @@ impl Changes {
             } else {
                 Pair::resolve(window)
             }
-            .ok_or(Error::Index)?;
+            .ok_or(Error::Index)?
+            .restored(db, reset)?;
             let opposite = Square {
                 x: row.get(2)?,
                 y: row.get(3)?,
@@ -441,13 +469,24 @@ impl Changes {
             anyhow::ensure!(
                 pair.opposite == opposite
                     && pair.clear == row.get::<_, bool>(4)?
-                    && !changes.broken.contains(&square),
+                    && !changes.broken.contains(&(square, window.index)),
                 "inconsistent window change at {square:?}"
             );
-            verified.insert(square, window.index);
+            if source == 0 {
+                verified.insert(square, window.index);
+            }
+            if matches!(pair.support, landing::Support::Occupied { .. }) {
+                history_rows += 1;
+            }
             changes.insert(pair, pair.messages()?, &HashMap::new());
         }
-        changes.openings.load(db, reset, &verified)?;
+        let recorded: i64 = db.query_row(
+            "SELECT count(*) FROM window_landing_furniture WHERE reset_id=?1",
+            [reset],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(history_rows == recorded, "orphan window landing history");
+        changes.openings.load(db, reset, &changes.broken)?;
         changes.locks = locks::load(db, reset, verified, &mut changes.doors)?;
         changes.restore_map_doors(db, reset)?;
         Ok(changes)
@@ -456,6 +495,13 @@ impl Changes {
     /// Returns whether `square` contains loose glass committed in this reset.
     pub(in crate::udp::replication) fn has_glass(&self, square: Square) -> bool {
         self.glass.contains(&square)
+    }
+
+    /// Holds a variable landing `square` until a pending impact resolves.
+    pub(in crate::udp::replication) fn reserves_landing(&self, square: Square) -> bool {
+        self.pending.iter().any(|pending| {
+            pending.pair.support != landing::Support::Fixed && pending.pair.opposite == square
+        })
     }
 
     /// Adds the immutable map `lamps` once after restoring the current world.
@@ -514,7 +560,7 @@ impl Changes {
         messages: (Body, Option<Body>),
         members: &HashMap<SessionId, Presence>,
     ) {
-        self.broken.insert(pair.window.square);
+        self.broken.insert((pair.window.square, pair.window.index));
         let pane = (pair.window.square, messages.0);
         let glass = pair
             .glass()
@@ -674,7 +720,7 @@ impl Hub {
         let player = pair.player(actor).ok_or(Error::Index)?;
         let state = &mut self.windows;
         let host = pair.window.square;
-        if state.broken.contains(&host)
+        if state.broken.contains(&(host, pair.window.index))
             || state
                 .attempted
                 .get(&session)
@@ -751,7 +797,7 @@ impl Hub {
             if let Some(attempts) = self.windows.attempted.get_mut(&pending.event.session) {
                 attempts.remove(&pending.pair.window.square);
             }
-            self.windows.openings.smashed(pending.pair.window.square);
+            self.windows.openings.smashed(pending.pair.window);
             self.windows
                 .insert(pending.pair, pending.messages, &self.members);
             self.events.emit(Outcome::Applied(pending.event));
@@ -782,6 +828,7 @@ impl Hub {
                 }
             } else if !self.members.get(&p.event.session).is_some_and(|actor| {
                 p.pair.player(actor) == Some(p.player)
+                    && p.pair.surveyed(&self.items) == Some(p.pair)
                     && p.timed.as_ref().is_none_or(|t| t.hands_match(actor))
             }) {
                 false

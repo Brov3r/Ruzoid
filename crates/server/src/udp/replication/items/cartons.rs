@@ -231,8 +231,10 @@ impl Hub {
             .prepare_carton(session, actor, request, duration)
             .and_then(|proposal| {
                 if let Some(Transfer::Carton(edit)) = &proposal.1.transfer
-                    && matches!(edit.after.location, Position::Placed(_))
-                    && blocked(&self.index, &self.members, edit.square)
+                    && (self.windows.reserves_landing(edit.square)
+                        || (matches!(edit.after.location, Position::Placed(_))
+                            && (self.windows.has_glass(edit.square)
+                                || blocked(&self.index, &self.members, edit.square))))
                 {
                     return Err(Error::Index);
                 }
@@ -322,6 +324,23 @@ fn slot(square: Square) -> StationKey {
 
 /// Read-only staging against the authoritative map and inventory.
 impl Store {
+    /// Reads the authoritative occupant of the verified movable landing `square`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an outstanding move before its result changes the world.
+    pub(in crate::udp::replication) fn window_occupant(
+        &self,
+        square: Square,
+    ) -> Result<Option<State>, Error> {
+        if self.pending.values().any(
+            |change| matches!(&change.transfer,Some(Transfer::Carton(edit)) if edit.square==square),
+        ) {
+            return Err(Error::Field);
+        }
+        Ok(self.furniture.at(address(square)))
+    }
+
     /// Builds private and public replies for `request` by `actor` in `session`.
     ///
     /// # Errors

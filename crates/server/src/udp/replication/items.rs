@@ -2361,8 +2361,9 @@ impl Hub {
                         && self.index.contains_point(session, car.position()))
                 } else { !reachable(actor.position, d.reservation().0)
                 || matches!(d,Transfer::Stationary(edit) if !edit.current(&self.items.stations,session,actor))
-                || matches!(d,Transfer::Carton(edit) if matches!(edit.after.location,world::furniture::Location::Placed(_))
-                    && cartons::blocked(&self.index,&self.members,edit.square)) })
+                || matches!(d,Transfer::Carton(edit) if self.windows.reserves_landing(edit.square)
+                    || (matches!(edit.after.location,world::furniture::Location::Placed(_))
+                    && (self.windows.has_glass(edit.square) || cartons::blocked(&self.index,&self.members,edit.square)))) })
             {
                 finished.push((session, Some(false)));
                 continue;
