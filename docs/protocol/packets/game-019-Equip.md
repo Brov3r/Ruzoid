@@ -113,3 +113,13 @@ exercise the source-derived visual form separately from capture coverage.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs) ·
 [Secondary and shared slots](../../../crates/protocol/tests/hands.rs)
+
+## Held construction tools
+
+The complete [tool save](game-125-AddInventoryItemToContainer.md#pristine-construction-tools)
+has no item visual, so the existing ID 19 hand record ends in the false
+visual marker. A two-handed tool uses the shared reference for the
+second slot. Both the owner and observers see the same pristine state.
+The server checks [per-tool occupancy](game-122-NetTimedAction.md#equipping-construction-tools)
+before publishing, including after a character reload. **UNVERIFIED**
+on live traffic for these five specific records.

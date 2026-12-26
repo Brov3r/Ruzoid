@@ -24,7 +24,9 @@ use std::{
 };
 
 /// Owned items and mutable equipment from a validated player save. See [Inventory].
-pub use crate::connected::appearance::{Alarm, Clothing, Inventory, VitalsRevision};
+pub use crate::connected::appearance::{
+    Alarm, Clothing, ConstructionTool, Inventory, VitalsRevision,
+};
 
 mod medicine;
 mod plain;
@@ -82,7 +84,8 @@ pub struct Benefits {
 #[derive(Default)]
 pub struct Definitions {
     /// Short item type to dictionary ID, clothing visual name and canonical body location.
-    /// Both strings are empty for [`HOUSEHOLD_ITEMS`], [clocks](Alarm) and [cartons](Clothing::carton).
+    /// Both strings are empty for [`HOUSEHOLD_ITEMS`], [clocks](Alarm),
+    /// [tools](ConstructionTool) and [cartons](Clothing::carton).
     pub clothing: HashMap<String, (i16, String, String)>,
     /// Additional nonwearable supplies with catalog weights, outside the editor.
     pub plain: PlainItems,

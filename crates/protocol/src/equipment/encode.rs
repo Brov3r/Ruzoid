@@ -215,7 +215,7 @@ pub(crate) fn empty_clothing(actor: OnlineId) -> Result<Vec<u8>, Error> {
 /// Builds server ID 18 for `actor` from clean clothing and bag `layers`.
 ///
 /// Each entry is either the garment's maximum condition or absent for
-/// a bag. No supported starter item contributes weapon blood.
+/// a bag. A primary `weapon` contributes its ID and zero blood.
 ///
 /// # Errors
 ///
@@ -223,6 +223,7 @@ pub(crate) fn empty_clothing(actor: OnlineId) -> Result<Vec<u8>, Error> {
 pub(crate) fn pristine_visuals(
     actor: OnlineId,
     layers: impl ExactSizeIterator<Item = Option<i32>>,
+    weapon: Option<ItemId>,
 ) -> Result<Vec<u8>, Error> {
     if !(0..1024).contains(&actor.0) {
         return Err(Error::Field);
@@ -230,7 +231,7 @@ pub(crate) fn pristine_visuals(
     if layers.len() > LIST_LIMIT {
         return Err(Error::Length);
     }
-    let mut out = Vec::with_capacity(7 + layers.len() * 230);
+    let mut out = Vec::with_capacity(7 + layers.len() * 230 + usize::from(weapon.is_some()) * 8);
     out.extend([0x86, 0, 18]);
     player(&mut out, Actor::Online(actor));
     out.push(u8::try_from(layers.len()).map_err(|_| Error::Length)?);
@@ -246,7 +247,11 @@ pub(crate) fn pristine_visuals(
             out.extend(value.to_be_bytes());
         }
     }
-    out.push(0);
+    out.push(u8::from(weapon.is_some()));
+    if let Some(item) = weapon {
+        out.extend(item.0.to_be_bytes());
+        out.extend([0; 4]);
+    }
     Ok(out)
 }
 

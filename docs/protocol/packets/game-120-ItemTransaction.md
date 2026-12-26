@@ -496,3 +496,13 @@ and again before delayed submission. A newly blocked endpoint follows the
 existing refusal path without an inventory write. See [stationary access](game-134-RequestItemsForContainer.md#physical-access).
 The wire form does not change. Live handling of a door closing during
 transfer is **UNVERIFIED**.
+
+## Construction tool transfers
+
+The owner may move a single pristine [tool](game-125-AddInventoryItemToContainer.md#pristine-construction-tools)
+through the existing direct transfer forms. New general storage may
+supply these records. The server uses the saved item weight, preserves
+the full weapon suffix and rejects substitution of a plain item record.
+The paired simple-item route excludes weapon records. The transfer
+does not authorize a weapon stat change. **UNVERIFIED** on stock
+traffic for these specific weapon transfers.

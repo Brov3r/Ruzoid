@@ -342,6 +342,20 @@ attached items and weapon types are outside the starter item subset.
 **UNVERIFIED** — both flags true, non-null lighting options and a
 wearable item used as a hand item.
 
+## Equipping construction tools
+
+`ISEquipWeaponAction.new` clears the two-hands flag for a one-handed
+weapon and forces it for `RequiresEquippedBothHands`. The client
+`ISDPadWheels` path also supplies primary true with the item's
+two-handed flag. The wire combination true/true is **UNVERIFIED** in
+captures. The server permits it only after resolving an owned root
+Crowbar, Plank, Sledgehammer or Sledgehammer2. The timer, actor,
+reference, argument types and null light argument retain their previous
+checks. A Hammer can occupy one hand. Crowbar and Plank allow one or
+both. Each sledgehammer requires both. Invalid replacements leave the
+previous hands unchanged. The resulting [ID 19](game-019-Equip.md#held-construction-tools)
+uses the original inventory identity.
+
 ## Moving stationary furniture
 
 The Build 42.23.0 furniture cursor queues `ISMoveablesAction` after

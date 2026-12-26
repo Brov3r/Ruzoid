@@ -396,3 +396,44 @@ channel 0 [full vehicle](game-069-VehicleFullUpdate.md#cargo).
 Use the save for first introduction. Retrieval uses the ordinary
 private root addition instead. **UNVERIFIED** — a capture of kind 6
 additions. The encoder uses the shared writer and observed item groups.
+
+## Pristine construction tools
+
+Version 253 uses `HandWeapon` for the plank as well as four tools.
+The inventory change carries a normal length-prefixed item with a
+seven-byte registry and instance header. Only server-created, full
+condition items are projected. IDs in the table illustrate the current
+catalog snapshot. The loader looks them up by script name, validates
+the field profile, then uses the resulting dictionary on every save.
+
+| Short name | ID | Weight | Condition | Max range | Min damage | Max damage | Min angle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Crowbar | 1300 | 2 | 15 | 1.25 | 0.6 | 1.15 | 0.75 |
+| Hammer | 1914 | 1.5 | 10 | 1.1 | 0.5 | 1 | 0.67 |
+| Plank | 3542 | 3 | 10 | 1.3 | 0.4 | 0.6 | 0.75 |
+| Sledgehammer | 4131 | 6 | 10 | 1.35 | 2 | 3 | 0.8 |
+| Sledgehammer2 | 4132 | 6 | 10 | 1.35 | 2 | 3 | 0.8 |
+
+`Item.InstanceItem`, `InventoryItem.save/load` and `HandWeapon.save/load`
+establish the common and weapon sections. Byte 0x40 selects a u32 mask.
+Bits 13 and 25 select f32 wet cooldown zero and initialized status.
+Hammers also set bit 26. The optional entity body contains two components.
+`GameEntity.saveEntity` gives each an i32 length including its i16
+component ID but excluding the length word. Component 1 uses the 8-bit
+attribute index form, u16 count two, then index 1 and i32 head condition
+10, index 4 and i32 repair count zero. Component 9 has two true bytes
+for an item with a script name, then the full UTF name. See
+`Item.DoParam`, `GameEntityFactory.CreateInventoryItemEntity`,
+`AttributeContainer`, `Attribute`, `AttributeInstance.Int` and `EntityScriptInfo`.
+
+The weapon u32 mask 0x01800219 selects the four table floats in order
+followed by f32 minimum and maximum sight ranges, both zero for these
+scripts. The plank uses 0x01800211 because minimum damage equals the
+0.4 default. Melee minimum range differs from ranged minimum range.
+It does not set bit 1. No ammo, attachments, model override or blood
+fields are present. The receiver constructs the item by registry ID
+and reads each selected field before inserting it in the container.
+
+**UNVERIFIED** on stock traffic for these five saves, including the
+ordering of components in a client re-save. Ruzoid accepts only the
+canonical server projection. No client weapon statistics are imported.

@@ -379,7 +379,7 @@ fn weapon_surface(r: &mut Reader<'_>) -> Result<Option<(ItemId, f32)>, Error> {
     }
 }
 
-/// Compares ID 18 `body` with clean `layers` in display order and no weapon.
+/// Compares ID 18 `body` with clean `layers` and an optional primary `weapon`.
 ///
 /// Each expected layer gives the initial garment condition or absence for a bag.
 /// A mismatch still validates all client fields before returning false.
@@ -391,6 +391,7 @@ fn weapon_surface(r: &mut Reader<'_>) -> Result<Option<(ItemId, f32)>, Error> {
 pub(crate) fn matches_pristine(
     body: &[u8],
     mut layers: impl ExactSizeIterator<Item = Option<i32>>,
+    weapon: Option<ItemId>,
 ) -> Result<bool, Error> {
     let [0x86, 0, 18, 0, 0, count, input @ ..] = body else {
         return Err(Error::Message);
@@ -405,7 +406,7 @@ pub(crate) fn matches_pristine(
         let (clean, condition) = surface(&mut r)?;
         matches &= layers.next() == Some(condition) && clean;
     }
-    matches &= weapon_surface(&mut r)?.is_none();
+    matches &= weapon_surface(&mut r)? == weapon.map(|id| (id, 0.));
     if !r.0.is_empty() {
         return Err(Error::Length);
     }
@@ -693,6 +694,20 @@ impl Equip {
     /// # Ok::<(), protocol::equipment::Error>(())
     /// ```
     pub fn decode(body: &[u8], player: OnlineId) -> Result<Self, Error> {
+        Self::for_owner(body, player, |_| false)
+    }
+
+    /// Decodes `body` for `player`, accepting both flags only if `two_handed`
+    /// confirms a matching owned weapon.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid framing, actor, action fields or an unsupported hand pair.
+    pub(crate) fn for_owner(
+        body: &[u8],
+        player: OnlineId,
+        two_handed: impl FnOnce(ItemId) -> bool,
+    ) -> Result<Self, Error> {
         if body.len() != 129 {
             return Err(Error::Length);
         }
@@ -706,6 +721,7 @@ impl Equip {
             (true, false) => Hand::Primary,
             (false, false) => Hand::Secondary,
             (false, true) => Hand::Both,
+            (true, true) if two_handed(item) => Hand::Both,
             (true, true) => return Err(Error::Unsupported),
         };
         argument(&mut r, "alwaysTurnOn", 27)?;

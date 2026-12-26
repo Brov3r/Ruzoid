@@ -80,8 +80,8 @@ item scripts, only `Shoes_TrainerTINT`, `Shoes_Strapped` and
 `Shoes_Random` override that maximum, all to 24.
 The schoolbag is an InventoryContainer and omits the condition block.
 
-No supported hand item is a HandWeapon. The final flag is zero even
-when holding a garment or schoolbag. With an empty worn list the entire
+The final flag is zero when holding a garment or schoolbag. With an
+empty worn list and no primary weapon the entire
 server message is seven bytes including the game header, OnlineID,
 zero layer count and zero weapon marker. No client condition data
 is applied. **UNVERIFIED** — empty-list delivery and generated layer
@@ -113,3 +113,14 @@ fixtures and the T2374 server layout.
 **UNVERIFIED** — extra patch records and other non-clothing layer types.
 
 [Fixture tests](../../../crates/protocol/tests/equipment.rs)
+
+## Primary construction tool
+
+`SyncVisualsPacket.write` checks the primary slot for a HandWeapon.
+For a [pristine tool or plank](game-125-AddInventoryItemToContainer.md#pristine-construction-tools)
+Ruzoid sends a true byte, its i32 instance ID and f32 blood level zero.
+This suffix occurs once for a shared item and is absent for a secondary
+tool alone. The stock N10125 fixture verifies the suffix and layer order.
+The server checks the same fields on incoming reports without applying
+the reported identity or blood. **UNVERIFIED** for the specific tool
+models on a live client.

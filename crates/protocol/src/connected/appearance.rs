@@ -20,6 +20,9 @@ mod fields;
 mod lights;
 mod progress;
 mod rotation;
+mod tools;
+/// Reviewed nonwearable weapons for construction and demolition.
+pub use tools::ConstructionTool;
 mod wound;
 
 /// Version-253 ComboItem header, initialization and wet cooldown mask, and f32 zero.
@@ -51,7 +54,7 @@ struct Record {
     bag: Option<Box<bags::Bag>>,
 }
 
-/// A validated garment, schoolbag, supply, clock or carried carton. See [`Inventory`].
+/// A validated garment, bag, supply, tool, clock or carried carton. See [`Inventory`].
 ///
 /// Cloning shares immutable data for staging changes. Only the server
 /// may authorize transfer of an item between inventories.
@@ -105,6 +108,9 @@ impl Clothing {
             return Self::plain(id, registry, &HOUSEHOLD_FIELDS, definitions);
         }
         let (registry, asset, _) = definitions.clothing.get(kind).ok_or(Error::Field)?;
+        if let Some(tool) = ConstructionTool::from_key(kind) {
+            return Self::plain(id, *registry, &tool.fields(kind)?, definitions);
+        }
         if let Some((uses, _)) = lights::limits(kind) {
             return Self::plain(id, *registry, &lights::fields(false, uses), definitions);
         }
@@ -145,7 +151,12 @@ impl Clothing {
             (None, Some((key, (_, asset, location))))
                 if asset.is_empty() && location.is_empty() && entries.next().is_none() =>
             {
-                if key == alarm::KEY && alarm::read(fields).is_some() {
+                if let Some(tool) = ConstructionTool::from_key(key) {
+                    if fields != tool.fields(key)? {
+                        return Err(Error::Field);
+                    }
+                    (key.as_str(), tool.profile().0)
+                } else if key == alarm::KEY && alarm::read(fields).is_some() {
                     (key.as_str(), 1000)
                 } else if let Some((_, weight)) = lights::limits(key) {
                     lights::read(key, fields).ok_or(Error::Field)?;
@@ -220,6 +231,7 @@ impl Clothing {
             || [cartons::KEY, alarm::KEY]
                 .iter()
                 .chain(&lights::KEYS)
+                .chain(&tools::KEYS)
                 .any(|key| {
                     definitions
                         .clothing
@@ -251,6 +263,7 @@ impl Clothing {
         let (expected, asset, location) = definitions.clothing.get(key).ok_or(Error::Field)?;
         if matches!(key, bags::KEY | cartons::KEY | alarm::KEY)
             || lights::KEYS.contains(&key)
+            || ConstructionTool::from_key(key).is_some()
             || household_weight(key).is_some()
             || definitions.plain.registry(key).is_some()
             || flags & !6 != 9
@@ -695,10 +708,17 @@ impl Inventory {
                 *hand = Some(item.id());
             }
         }
-        if items
-            .iter()
-            .any(|item| item.lit() && !hands.contains(&Some(item.id())))
-        {
+        if items.iter().any(|item| {
+            let id = Some(item.id());
+            let requested = match (hands[0] == id, hands[1] == id) {
+                (true, true) => Hand::Both,
+                (true, false) => Hand::Primary,
+                (false, true) => Hand::Secondary,
+                (false, false) => return item.lit(),
+            };
+            item.construction_tool()
+                .is_some_and(|tool| !tool.permits(requested))
+        }) {
             return Err(Error::Field);
         }
         let mut displaced = 0;
@@ -775,7 +795,7 @@ impl Inventory {
     /// # Errors
     ///
     /// Leaves the inventory unchanged if `id` is missing from the root,
-    /// identifies a carton or would displace a powered light.
+    /// identifies a carton, cannot occupy `hand` or would displace a powered light.
     pub fn equip(&mut self, id: ItemId, hand: Hand) -> Result<bool, Error> {
         let [primary, secondary] = self.hands;
         let other = |slot: Option<ItemId>| slot.filter(|&old| old != id && primary != secondary);
@@ -797,7 +817,11 @@ impl Inventory {
             .iter_mut()
             .find(|item| item.id() == id)
             .ok_or(Error::Index)?;
-        if item.carton_sprite().is_some() {
+        if item.carton_sprite().is_some()
+            || item
+                .construction_tool()
+                .is_some_and(|tool| !tool.permits(hand))
+        {
             return Err(Error::Field);
         }
         let changed = self.hands != next;
@@ -1139,10 +1163,12 @@ impl Inventory {
                 };
                 Ok(self.layers().map(Clothing::garment).eq(items))
             }
-            [0x86, 0, 18, ..] => {
-                equipment::matches_pristine(body, self.layers().map(Clothing::pristine_condition))
-                    .map_err(|_| Error::Field)
-            }
+            [0x86, 0, 18, ..] => equipment::matches_pristine(
+                body,
+                self.layers().map(Clothing::pristine_condition),
+                self.primary_tool(),
+            )
+            .map_err(|_| Error::Field),
             _ => Err(Error::Message),
         }
     }
@@ -1170,8 +1196,12 @@ impl Inventory {
     ///
     /// Rejects an invalid online ID or unencodable layers.
     pub fn sync_visuals(&self, actor: OnlineId) -> Result<Vec<u8>, Error> {
-        equipment::pristine_visuals(actor, self.layers().map(Clothing::pristine_condition))
-            .map_err(|_| Error::Field)
+        equipment::pristine_visuals(
+            actor,
+            self.layers().map(Clothing::pristine_condition),
+            self.primary_tool(),
+        )
+        .map_err(|_| Error::Field)
     }
 
     /// Builds server ID 17 for `actor` using only owned worn layers. See [`Inventory`].

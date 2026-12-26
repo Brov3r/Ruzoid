@@ -96,6 +96,7 @@ impl Definitions {
                 "Bag_Schoolbag" | "Moveable" | "AlarmClock2" | "Torch" | "HandTorch"
             )
             || household_weight(kind).is_some()
+            || super::ConstructionTool::from_key(kind).is_some()
             || self.clothing.contains_key(kind)
             || self.clothing.values().any(|entry| entry.0 == registry)
             || self.plain.records.contains_key(&registry)
