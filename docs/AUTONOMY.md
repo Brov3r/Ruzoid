@@ -1,16 +1,20 @@
 # Autonomous Build 42 world
 
 This plan targets [42.23.0](protocol/VERSION.md). The first stage provides
-a [built-in reference catalog](CATALOG.md). The first playable target is a
-persistent neighborhood where two stock clients can take an item, change an
-obstacle, attract a zombie and return after a restart.
+a [built-in reference catalog](CATALOG.md). The current target is a
+persistent neighborhood where stock clients can take an item, change an
+obstacle, treat an injury and return after a restart. Administration,
+zombies and animals are separate workstreams. The current live check uses
+one client. All multi-client acceptance tests below are deferred.
 
 ## Independence and deployment
 
 **Distribute one executable** per platform, `Ruzoid.exe` or `Ruzoid`.
-Exclude the official dedicated server from data preparation, builds,
-tests, deployment and recovery. No server install, process, saves, generated
-dictionary, media, JVM, game libraries or proxy. Ruzoid owns gameplay in Rust.
+Data preparation, builds, automated tests, deployment and recovery require
+no official server install, process, saves, generated dictionary, media,
+JVM, game libraries or proxy. Ruzoid owns gameplay in Rust. An optional
+separate loopback session can supply protocol observations for development.
+Only reviewed, sanitized examples may become test inputs.
 
 1. **Prepare a version.** A maintainer compares a licensed client and its
    matching read-only reference against the versioned snapshot. Review the
@@ -41,7 +45,7 @@ an extracted database is assumed. Seek written clarification from The
 Indie Stone before distributing derived catalogs or maps, including
 compressed ones. Review the existing embedded map indexes, starter keys,
 authentication model and any attribution requirements before distribution.
-No publication of the current local snapshot or binaries is implied.
+The development snapshot is in the repository. No binary release is implied.
 Keep client sources, scripts, artwork and third-party binaries out of Git.
 
 Measure executable, archive, generated database, cold start, peak memory
@@ -54,6 +58,13 @@ ZIP measured 5,172,518 bytes. The embedded database archive accounted for
 1,727,631 bytes and produced a 13,664,256-byte cache. An independent offline
 build reopened the same world with the identical dictionary. These are
 local measurements for 42.23.0.
+
+The later build with [game message routing](protocol/REGISTRY.md#runtime-routing)
+and the standalone object indexes measured 10,534,912 bytes on Windows x64.
+Its single-file ZIP measured 6,046,525 bytes. The embedded catalog
+archive measured 1,727,506 bytes
+and expands to a 13,672,448-byte cache. The [isolated check](protocol/SOLO.md#standalone-package)
+passed using a fresh install and a disposable copy of the active save.
 
 A local size experiment on the two
 [embedded indexes](../tools/map-discovery.md) gave the following results.
@@ -72,16 +83,25 @@ Full map size and runtime cost remain **UNVERIFIED**. Compare compact
 spatial blocks with direct lookup as coverage expands. Keep mutable saves
 out of cache replacement. Never rewrite the binary or unpack executable code.
 
+The [implemented storage and furniture encoding](../tools/map-discovery.md)
+uses 475,785 and 33,512 bytes respectively. Cargo verifies a byte-exact
+round trip. Startup expands both in memory before Tokio. The combined
+509,297 bytes save 1,575,775 bytes before executable packaging. This
+measurement excludes the new geometry and window indexes.
+
 ## Current implementation
 
 | Area | Verified in the tree | Missing capability |
 | --- | --- | --- |
-| Catalog | [99 groups](CATALOG.md), 92,399 records, 5,312 shared item and entity IDs. Startup binds the full dictionary to the world. The reliable sender exercises all parts in tests. | Live client verification of script versions, six absent animation declarations and effective defaults. |
+| Catalog | [99 groups](CATALOG.md), 92,399 records, 5,312 shared item and entity IDs. [Stock client](protocol/SOLO.md) accepted all 120 parts during creation and restore. | Six absent animation declarations, effective defaults and individual runtime script compatibility. |
 | Sessions | [RakNet](../crates/net/src/lib.rs), admission, profile creation and restore, four spawn regions, nearby players, chat and some services. [Previous stock runs](protocol/VERSION.md) cover no-Steam entry and selected interactions. | Sustained multiplayer, many gameplay actions, Steam and additional local players remain **UNVERIFIED**. |
 | Ownership | [50 ms tick](../crates/server/src/udp/game.rs), bounded queues, session generations, [movement budgets](../crates/world/src/simulation.rs), visibility, [events](EVENTS.md) and a SQLite worker. | A speed limit alone permits walking through obstacles. There is no general tile geometry, path planner or zombie simulation. |
-| Items | [Wardrobe](../crates/server/src/wardrobe.rs) gives 43 garments, a schoolbag, ten household types and `Moveable` permanent IDs 0–54. [Loot](../crates/world/src/loot.rs) selects by name from 54 types across 11 local profiles. Fridges stay empty. | [Definitions](../crates/protocol/src/character.rs) and [item records](../crates/protocol/src/connected/appearance.rs) specialize in clothing. Empty slots or extra names cannot express food, weapon or component behavior. |
+| Items | [Loot](INVENTORY.md) can issue 597 types, including 543 additional simple records. `Moveable` is separate. Seven one-input recipes include tearing supported cotton. A held root can be dropped on the current square. Short item reports are checked against 543 simple supply definitions. The original 55 keys retain their numbers. Selected clocks, held lights and loose placements have saved state. | Food, weapons, fluids, components, repairs, most recipes and general batch operations. Fridges stay empty. |
+| Character | Creation validates 25 professions, 97 traits and 35 skills. Body, XP, carry limit and initial grants survive restoration. The timed pane path persists an injury. Applying and removing a clean rag updates the inventory and injury together. Private snapshots refresh health, stats, effects, XP and damage. Saved craft history covers seven recipes. Injury motion requires a supported gait on one of 1,805,382 indexed interior floor squares. Barefoot glass injuries require a matching step onto a saved landing. | General combat, death, needs, ongoing blood loss, healing and treatment of other survivors. |
+| Vehicles | [One autonomous CarNormal](VEHICLES.md#operating-sedan), 41 component slots, doors, four seats, ignition, bounded driver updates, passenger positions, lights, horn, heater, six cargo slots, audio and persisted pose and charge. Four saved wreck profiles support private collision authority corrections. | Verify cargo display, signal feedback and remote interpolation with the real client. Trailer links, mechanical damage, engine failure, fuel simulation and terrain collision remain open. |
+| Environment and community | Active world time persists, including idle checkpoints with a connected player. Dry conditions vary with seed and date. Faction membership, renaming, owner transfers and dissolution are durable. Whisper and faction grants expire when their owners leave. Sessions have speech colors and faction flags. The weather station reports temperature and humidity hourly. Registered stationary battery radios run on active game minutes. Faction positions are opt-in. Accepted pairs can settle eligible root items with an [atomic journal](SERVER.md#trade-history). | Storms, farming, utilities, wider trade, territory, radio and two-client verification. |
 | Persistence | [SQLite](SERVER.md#sqlite-layout) holds world identity, a dictionary binding, version-253 characters, floor drops, stationary storage and other services. [Cartons](CARTONS.md) store sparse furniture revisions. [Transfers](INVENTORY.md) can atomically move owned item trees. | Cross-version migrations, global editable terrain, exploration history and persistent zombie population remain outstanding. Account schema version 3 and save version 253 have different meanings. |
-| Map | [Scanner](../tools/discover_map.rs) reads selected layers. The embedded indexes contain 220,260 candidate slots on 202,124 squares, 4,775 single movable objects and 12,347 neighboring floors. | Unsupported stacks and special objects are filtered out. [Terrain](../crates/protocol/src/terrain.rs) answers every accepted chunk request as unchanged. The client supplies base terrain. No general changed-chunk response. |
+| Map | [Scanner](../tools/map-discovery.md) reads 4,065 cells. The server publishes readiness for 65,040 covered 64-tile cells and supports public texture markers. The indexes cover 266,875 candidate slots, 4,775 single movable objects, 12,347 neighboring floors, directional interaction limits, 81,805 indexed panes and 77,937 single door leaves across signed floors. The [map audit](../tools/map-audit.md) separates verified addresses from first-use eligibility. A first interior opening is available at 40,884 window addresses. Static checks permit a first change at 73,067 single doors. Timed strikes use the approach side. A blocked landing suppresses only the glass. Window changes replay on entry and approach. Trusted controls enable ordinary doors, windows and curtains. Explicit saved locks can be queried with 216. The server also projects 518 plants, 71 industrial fridge overlays and 4,016 table lamps. | Base terrain still comes from the client. No general changed-chunk response, full movement collision, arbitrary construction or automatic inference of door locks. |
 | Zombies | [Loading](../crates/protocol/src/loading.rs) prepares 500 outfit seeds and an empty reanimated-player list. Four zombie-related IDs in the group below have captured tests. | No live zombie path. [World noise](protocol/packets/game-180-WorldSoundPacket.md) currently has no AI consumer. |
 
 ## Delivery order
@@ -104,11 +124,13 @@ out of cache replacement. Never rewrite the binary or unpack executable code.
 
 The [catalog audit](CATALOG.md#texture-and-clip-audit) and the implementation
 of [step 2](protocol/packets/game-043-RequestData.md#local-verification-on-2026-12-26)
-are complete locally. The next acceptance check is a stock 42.23.0 client
-creating and restoring characters on Ruzoid, followed by two concurrent
-connections, saved item identity checks and inspection of client dictionary
-diagnostics. This live gate is **UNVERIFIED**. Keep the packet matrix and
-load measurements current throughout all steps.
+passed the [one-client creation and restore check](protocol/SOLO.md).
+The same session series exercised portions of steps 3, 4, 6, 7 and 8.
+The current scope defers step 5 and the animal and administration work.
+A separate [driving session](VEHICLES.md#driving-session) added protocol evidence for step 9.
+Steps 9–13 have partial coverage. Next verify one shared container under
+contention, a second observer of the impact and a late join with a cold
+cache. Existing simultaneous-client checks predate the expanded catalog.
 
 ## Content and database
 
@@ -123,8 +145,9 @@ and its ordering against independent client evidence.
 
 ### Separate definitions from an evolving world
 
-The catalog and exact dictionary binding exist. Spatial indexing and
-mutable chunk storage are planned. Keep refresh tooling out of the binary.
+The catalog, exact dictionary binding and selected immutable spatial
+indexes exist. General mutable chunk storage is planned. Keep refresh
+tooling out of the binary.
 
 | Store | Data and keys | Access |
 | --- | --- | --- |
@@ -148,19 +171,18 @@ closed until the wire representation is verified.
 Do a dry run, compare old and new decoded ownership and re-encode supported
 saves. Validate the entire candidate before committing the binding in one
 transaction. A conflict rolls back. Recovery restores a matched content
-file and database backup. Share one validated immutable view across
-[bootstrap](../crates/server/src/bootstrap.rs), the tick and the
-[carton worker](../crates/server/src/profiles/inventory/cartons.rs), which
-currently reconstructs its own definitions. Index by ID and by full type
-to avoid scanning thousands of entries per item. Keep the character
+file and database backup. [Bootstrap](../crates/server/src/bootstrap.rs),
+the tick and the [carton worker](../crates/server/src/profiles/inventory/cartons.rs)
+share the validated inventory definitions. Keep ID and full-type lookups
+independent of the number of registered items. Keep the character
 editor allowlist independent from the registry.
 
 Measure the real encoded [connection details](protocol/packets/game-043-RequestData.md#connectiondetails).
 The observed block was 133,393 bytes. Ruzoid currently requires a block
 strictly below 204,800 bytes. The [synthetic test](../crates/protocol/tests/world.rs)
 uses 5,093 generated names. The default [catalog transfer](protocol/packets/game-043-RequestData.md#local-verification-on-2026-12-26)
-uses 120 parts. Validate client script acceptance, retransmission,
-concurrent slots and startup memory. Multi-window
+uses 120 parts. The client accepted this transfer. Verify retransmission,
+concurrent slots and startup memory under load. Multi-window
 flow control is **UNVERIFIED**. Never truncate a registry to fit.
 
 ### Make registered items usable
@@ -179,9 +201,9 @@ placeable or portable.
   Keep game rules in `world`, version-253 encoders in `protocol` and
   durable ownership changes in `server`. Plan a caller migration before
   replacing the public clothing-centric API.
-* Start with another ordinary item and a supported container. Verify
-  saved state, grouped identical records, pickup, drop, direct storage,
-  rejoining and competing claims. Next prove one consumable including
+* The [solo check](protocol/SOLO.md) covered a crafted rag, grouping,
+  direct storage and rejoining. Next verify two competing claims for
+  the same item, and prove one consumable including
   partial use, refusal, status change and restart. [Eating](protocol/packets/game-090-EatFood.md)
   has only a recorded server direction in the listed runs.
   [Drinking](protocol/packets/game-091-Drink.md) alone cannot identify
@@ -315,27 +337,27 @@ These are planning groups, independent of the client's handler masks.
 
 **Used** means a fixture and a reviewed server path, including partial
 handling. **Fixture only** means a captured form with no reviewed live
-path. **Source only** means a synthetic test without a captured test.
-Used and fixture-only tests together cover 106 IDs. This is a
+path. **Source only** means a synthetic test without a captured test. This includes [36 specific server paths](protocol/REGISTRY.md#runtime-routing). ID 149 has a fixture for a different variant from the short reconciliation path.
+Used and fixture-only tests together cover 122 IDs. Including the 36 source-derived paths gives 146 IDs with some runtime behavior. This is a
 snapshot of codec evidence, independent of how many actions work in game.
 
 | Group | IDs | Total | Used | Fixture only | Source only | Scope |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| Session, world setup and lifecycle | 0–12, 38, 43, 100–108, 115–117 | 27 | 13 | 2 | 12 | Entry, denial, clocks, settings, coop and conditional authentication |
-| Survivors and health | 13–28, 33–37, 87, 93, 96, 167–172, 209, 298 | 32 | 10 | 11 | 11 | Movement, appearance, needs, consent, XP, death and respawn |
-| Terrain, indoor regions and maps | 39–42, 44, 110–111, 118–119, 193–194, 215–216 | 13 | 4 | 3 | 6 | Loaded areas, cache replacement, visibility, private exploration and symbols |
-| Inventory and crafting | 90–91, 120–122, 125–128, 134–136, 140–141, 143, 146, 149–151, 300–302 | 22 | 7 | 1 | 14 | Ownership, timed actions, food, item lists and entity resources |
-| Map objects and construction | 89, 94–95, 123, 129–133, 137–139, 142, 196–197, 199–201, 205–206, 211–212, 214 | 23 | 2 | 9 | 12 | Doors, windows, placement, remains, damage, lighting and overlays |
+| Session, world setup and lifecycle | 0–12, 38, 43, 100–108, 115–117 | 27 | 15 | 0 | 12 | Entry, denial, clocks, settings, coop and conditional authentication |
+| Survivors and health | 13–28, 33–37, 87, 93, 96, 167–172, 209, 298 | 32 | 21 | 0 | 11 | Movement, appearance, needs, consent, XP, death and respawn |
+| Terrain, indoor regions and maps | 39–42, 44, 110–111, 118–119, 193–194, 215–216 | 13 | 8 | 1 | 4 | Loaded areas, cache replacement, visibility, private exploration and symbols |
+| Inventory and crafting | 90–91, 120–122, 125–128, 134–136, 140–141, 143, 146, 149–151, 300–302 | 22 | 8 | 0 | 14 | Ownership, timed actions, food, item lists and entity resources |
+| Map objects and construction | 89, 94–95, 123, 129–133, 137–139, 142, 196–197, 199–201, 205–206, 211–212, 214 | 23 | 10 | 1 | 12 | Doors, windows, placement, remains, damage, lighting and overlays |
 | Zombies | 45–57, 97, 99, 182, 202 | 17 | 0 | 4 | 13 | Population, replication, attacks on bodies, appearance and death |
-| Combat | 152–166, 173–176 | 19 | 0 | 0 | 19 | Strikes, collision, ammunition, wounds and statistics |
+| Combat | 152–166, 173–176 | 19 | 2 | 0 | 17 | Targetless shove reports only. Damage, ammunition, wounds and statistics remain open. |
 | Wildlife and gathering | 29–32, 58–67, 124, 217–218 | 17 | 1 | 0 | 16 | Animal ownership, tracks, foraging and fishing |
-| Vehicles | 68–86 | 19 | 0 | 3 | 16 | Spawn, physics, seats, attachments and removal |
+| Vehicles | 68–86 | 19 | 12 | 2 | 5 | Spawn, physics, seats, attachments and removal |
 | Environment and audio | 88, 92, 98, 177–181, 183–185, 188–192, 203–204, 207, 219 | 20 | 6 | 0 | 14 | Ambient events, fire, annotated maps, sound and weather |
-| Shared systems and metadata | 144–145, 147–148, 198, 208 | 6 | 1 | 0 | 5 | Explicit vanilla commands and validated data per subsystem |
-| Community, zones and trade | 195, 242–254, 261–268, 279–288 | 32 | 2 | 7 | 23 | Membership, safe areas, ownership and atomic exchanges |
-| Chat and radio | 112–113, 210, 213, 269–278, 292–297 | 20 | 11 | 3 | 6 | Channels, commands, radio range and permissions |
+| Shared systems and metadata | 144–145, 147–148, 198, 208 | 6 | 2 | 0 | 4 | Explicit vanilla commands and validated data per subsystem |
+| Community, zones and trade | 195, 242–254, 261–268, 279–288 | 32 | 7 | 2 | 23 | Membership, safe areas, ownership and atomic exchanges |
+| Chat and radio | 112–113, 210, 213, 269–278, 292–297 | 20 | 14 | 0 | 6 | Channels, commands, radio range and permissions |
 | Operations and restricted actions | 109, 114, 186–187, 220–241, 255–260, 289–291, 299, 303–305 | 39 | 4 | 2 | 33 | Roles, moderation, tickets, diagnostics, administration and debug actions |
-| **All** | **0–305** | **306** | **61** | **45** | **200** | |
+| **All** | **0–305** | **306** | **110** | **12** | **184** | |
 
 ### How to implement each group
 
@@ -346,17 +368,19 @@ snapshot of codec evidence, independent of how many actions work in game.
    strikes](protocol/packets/game-152-PlayerHit.md) 153–158 belong only
    inside 152. Implement server-originated traffic on the send path. Check
    inbound permissions independently.
-2. **Prioritize evidence.** Close the 61 partial or active paths with
-   behavioral tests. Use the 45 fixture-only cases when the world owner
-   exists. Of the 200 source-only IDs, 38 have at least one observation
+2. **Prioritize evidence.** Close the 110 partial or active paths with
+   behavioral tests. Use the 12 fixture-only cases when the world owner
+   exists. Of the 184 source-only IDs, 31 have at least one observation
    in the registry's original five runs. Start by checking availability of
-   sanitized evidence for 40, 46–49, 53, 90, 136, 152, 159, 193, 202
-   and 215. A historical count does not establish that the bytes remain
+   sanitized evidence for 46–49, 53, 90, 136, 159, 193 and 202.
+   A historical count does not establish that the bytes remain
    available. Record missing cases explicitly. For unavailable server
    messages, keep synthetic work offline until there is independent
    client evidence. Never promote generated output by capturing it back.
-3. **Implement only verified forms.** Keep [reference decoding](../crates/protocol/src/reference.rs)
-   offline. Use bounded typed codecs and real sanitized fixtures, including
+3. **Implement verified forms.** Use [structural validation](../crates/protocol/src/reference.rs)
+   for bounded inspection and independently check each operation at its owner.
+   Record source-derived live forms separately from captured tests. Use
+   typed codecs and real sanitized fixtures where available, including
    truncated, oversized, malformed and wrong-direction tests. Follow
    [coverage recording](protocol/VERSION.md#readme-packet-coverage).
    Check channels, packet sizes, retries and ordering with [RakNet](../crates/net/src/send.rs).

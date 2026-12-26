@@ -39,14 +39,21 @@ A stock client displayed loot at spawn and moved items through the player
 inventory. Direct transfers, [moving empty boxes, crates and small chests](./docs/CARTONS.md)
 and liquid components still need stock client tests.
 
+The [one-client check](./docs/protocol/SOLO.md) also covered ripping a shirt,
+moving two rags, breaking a window, saving an injury and changing a dressing.
+The [autonomy plan](./docs/AUTONOMY.md#delivery-order) separates client
+observations from offline checks. The [vehicle session](./docs/VEHICLES.md#driving-session)
+verified packet layouts. Ruzoid can publish explicitly saved wrecks.
+Driving and item exchange are still unavailable.
+
 ### 📊 Packet coverage
 
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 106 of 306 fixture-tested (34.6%), 200 source-only, 0 remaining. 61 tested and used, 45 tested but unused."></p>
+<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 122 of 306 fixture-tested (39.9%), 184 source-only, 0 remaining. 110 tested and used, 12 tested but unused."></p>
 
-<sub>One square per ID. **61/306 (19.9%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
+<sub>One square per ID. **110/306 (35.9%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features
