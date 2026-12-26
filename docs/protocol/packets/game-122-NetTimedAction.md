@@ -1,5 +1,50 @@
 # NetTimedAction
 
+## Demolition and barricades
+
+See [construction and replay](../../CONSTRUCTION.md) for Ruzoid's
+supported slots, resource checks and committed world effects.
+
+`ISDestroyCursor` queues `ISDestroyStuffAction` for ordinary sledgehammer
+work. This is separate from the privileged
+[139](game-139-SledgehammerDestroy.md) path. `NetTimedAction.set` reads
+the constructor's parameters in order. For the primary client request
+the common header has a nonzero reference, phase 1, i16 local slot zero,
+UTF action class and empty UTF name. An i32 argument count follows.
+Each key uses tag 1 and UTF. The first two entries are `character`
+(tag 8, i16 online ID and i8 local index 0) and `item` (tag 7, present
+NetObject with marker 1, i16 object ordinal, i32 X/Y, signed i8 Z).
+Here `item` identifies a map object. No hammer or material IDs occur.
+
+* `ISDestroyStuffAction` adds `cornerCounter`, tag 2 f64, −1 for the
+  whole object or 0 west and 1 north for a wall direction. Its client
+  tests a usable sledgehammer and distance at most 1.6 tiles from
+  the target center on each axis. The ordinary duration starts at
+  300 − 10 × Strength level action units.
+* `ISBarricadeAction` adds `isMetal` and `isMetalBar`, both tag 5.
+  False/false means plank. At most one may be true. The legacy action
+  uses 100 − 5 × Woodwork for a plank or 170 − 5 × MetalWelding for
+  metal, less 20 for Handy. This constructor appears in the client action
+  tests. The regular barricade menu uses
+  [the entity build request](game-123-BuildAction.md#building-entities).
+* `ISUnbarricadeAction` has only the two common arguments. The side
+  depends on the actor. A wooden board requires a removal tool and a
+  current board on that side. The ordinary duration starts at
+  200 − 5 × Woodwork, less 20 for Handy.
+
+`NetTimedAction.getDuration` adjusts action units before multiplying by
+20 milliseconds. As for other timed requests the private server phase is
+Reject (0), Accept (2 plus i64 milliseconds) or Done (3), with the original
+reference and i16 online ID. No object change follows from merely decoding
+the request. `LuaManager.removeAction` normally sends
+[121](game-121-GeneralAction.md) to stop. The state-zero branch of
+`NetTimedActionPacket.processServer` is also distinct from a new request.
+Evidence includes the named Lua constructors, `ISWorldObjectContextMenu`,
+`PlayerID`, `NetObject`, `NetTimedActionPacket` and `ActionManager`.
+**UNVERIFIED** actual request bytes for these three variants, compensation
+and complete live effects. [Tests](../../../crates/protocol/tests/construction.rs)
+use source-derived requests and captured shared phase replies only.
+
 ## Applying a rag to oneself
 
 Solo treatment frame 16 is a 106-byte request from the unmodified

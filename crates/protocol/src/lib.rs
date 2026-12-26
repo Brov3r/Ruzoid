@@ -27,6 +27,7 @@ pub mod character;
 pub mod climate;
 pub mod connect;
 pub mod connected;
+pub mod construction;
 pub mod cooperative;
 pub mod create;
 pub mod environment;

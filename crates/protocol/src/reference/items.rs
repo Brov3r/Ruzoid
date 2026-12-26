@@ -368,6 +368,21 @@ fn build(c: &mut Cursor<'_>) -> Result<(), Error> {
                     5 => {
                         c.boolean()?;
                     }
+                    8 => {
+                        actor(c, Direction::Server)?;
+                        require(matches!(c.i8()?, -1..=3))?;
+                    }
+                    18 => {
+                        require(!c.utf()?.is_empty())?;
+                    }
+                    26 => {
+                        let count = c.i32()?;
+                        require((0..=64).contains(&count))?;
+                        for _ in 0..count {
+                            require(c.u8()? == 9)?;
+                            container(c, Direction::Client)?;
+                        }
+                    }
                     _ => return Err(Error::Unsupported),
                 }
             }
