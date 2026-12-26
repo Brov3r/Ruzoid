@@ -194,6 +194,8 @@ enum Constructor {
 /// Static facts needed to count objects and candidate slots on a square.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Tile {
+    /// Extra collision flags independent of ordering and activation rules.
+    collision: map_collision::Properties,
     /// Loader facts independent of placement and gameplay eligibility.
     order: map_order::Facts,
     /// Indoor plant, south-facing fridge or east-facing fridge, respectively.
@@ -374,6 +376,7 @@ impl Tile {
     ///
     /// Rejects nonnumeric capacity declarations.
     fn property(&mut self, key: &str, value: &str) -> Result<()> {
+        self.collision.observe(key);
         self.order.observe(key, value);
         let capacity = || value.parse::<u8>().map(|n| n.max(1)).map_err(|_| invalid());
         match key {
@@ -879,6 +882,7 @@ impl Cell {
         for _ in 0..r.count(65536)? {
             local.push(tiles.get(r.line()?).copied().unwrap_or(Tile {
                 skip: true,
+                collision: map_collision::Properties::missing(),
                 order: map_order::Facts::missing(),
                 ..Tile::default()
             }));
@@ -1953,6 +1957,9 @@ fn include_floors(map: &Path, tiles: &HashMap<String, Tile>, sites: &mut Vec<Sit
     Ok(())
 }
 
+/// Compact static movement flags and cross-cell validation.
+mod map_collision;
+
 /// Row runs for indoor flooring and supported lamp placements.
 mod map_sites;
 
@@ -1983,6 +1990,15 @@ mod window_floors;
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let media = args.next().ok_or_else(invalid)?;
+    if media == "--collision" {
+        let media = args.next().ok_or_else(invalid)?;
+        let data = args.next().ok_or_else(invalid)?;
+        let output = args.next().ok_or_else(invalid)?;
+        if args.next().is_some() {
+            return Err(invalid());
+        }
+        return map_collision::run(Path::new(&media), Path::new(&data), Path::new(&output));
+    }
     if media == "--sites" {
         let media = args.next().ok_or_else(invalid)?;
         let output = args.next().ok_or_else(invalid)?;
