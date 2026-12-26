@@ -21,6 +21,8 @@
 use crate::simulation::valid_position;
 use std::f32::consts::FRAC_1_SQRT_2;
 
+mod collision;
+
 /// Selects a verified road site for a configured primary spawn.
 pub use super::parking::parking_near;
 
@@ -184,9 +186,23 @@ impl CarNormal {
         let Some([lateral, longitudinal]) = self.offsets(self.origin, actor) else {
             return false;
         };
-        let center = if front { 1.5385 } else { -1.5385 } * 1.82;
+        let center = Self::panel_axis(front);
         lateral.abs() <= 0.8901 * 1.82 / 2. + 0.5
             && (longitudinal - center).abs() <= 0.4725 * 1.82 / 2. + 0.5
+    }
+
+    /// Returns the longitudinal offset to the `front` or rear service area.
+    fn panel_axis(front: bool) -> f32 {
+        if front { 1.5385 * 1.82 } else { -1.5385 * 1.82 }
+    }
+
+    /// Returns the center of the hood (`front`) or trunk area in world tiles.
+    ///
+    /// This point is the destination of an on-foot reach check. The caller
+    /// separately verifies [Self::at_panel] and the current lock state.
+    /// See the [placement example](crate::vehicles::geometry).
+    pub fn panel_center(&self, front: bool) -> [f32; 3] {
+        self.project(0., Self::panel_axis(front))
     }
 
     /// Tests whether world position `actor` lies within the vehicle extents.

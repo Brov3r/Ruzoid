@@ -153,6 +153,18 @@ pub struct Layout {
 
 /// Lookup and exclusive movement of already-authorized single-tile objects.
 impl Layout {
+    /// Tests the committed obstruction on a recognized movable `square`.
+    ///
+    /// Both standing boxes and placed crates block movement. A carried
+    /// item, an empty destination or a small chest leaves the tile clear.
+    /// Only call this for the movable layer. Fixed objects are independent.
+    /// See the [placement example](crate::furniture).
+    pub fn blocks_movement(&self, square: [i32; 3]) -> bool {
+        self.at(Address { square, object: 1 })
+            .and_then(|state| blocks_glass(state.origin))
+            .unwrap_or(false)
+    }
+
     /// Returns changed objects, including carried instances. See [crate::furniture].
     pub fn changes(&self) -> impl Iterator<Item = State> + '_ {
         self.states.values().copied()

@@ -143,6 +143,7 @@ fn exclusive_locations() {
 /// Fails on invalid metadata, a duplicate address or unsupported capacity.
 #[test]
 fn carton_tiles() {
+    let layout = Layout::default();
     let tiles = &storage::catalog().unwrap().sites;
     assert_eq!(
         tiles.as_flattened(),
@@ -159,6 +160,7 @@ fn carton_tiles() {
             i32::from(u16::from_be_bytes([c, d])),
             i32::from(i8::from_be_bytes([z])),
         ];
+        assert_eq!(layout.blocks_movement(square), matches!(kind, 1..=11));
         if kind == 0 {
             assert!(!storage::occupied(square));
         } else {
@@ -175,4 +177,27 @@ fn carton_tiles() {
             assert!(storage::single(square, 1));
         }
     }
+}
+
+/// Follows a solid carton across pickup, placement and restart.
+///
+/// # Panics
+///
+/// Fails if carried furniture blocks a tile or a restored object leaves a ghost.
+#[test]
+fn movement_follows_committed_placement() {
+    let mut layout = Layout::default();
+    assert!(layout.blocks_movement(BOX.square));
+    assert!(!layout.blocks_movement(FLOOR.square));
+    let source = layout.at(BOX).unwrap();
+    let held = layout.pick_up(source, ITEM, &[Some(0)]).unwrap();
+    assert!(layout.reserved(BOX.square));
+    assert!(!layout.blocks_movement(BOX.square));
+    assert!(!layout.blocks_movement(FLOOR.square));
+    let placed = layout.place(held, ITEM, FLOOR).unwrap();
+    assert!(layout.blocks_movement(FLOOR.square));
+    let mut loaded = Layout::default();
+    loaded.restore(placed).unwrap();
+    assert!(!loaded.blocks_movement(BOX.square));
+    assert!(loaded.blocks_movement(FLOOR.square));
 }
