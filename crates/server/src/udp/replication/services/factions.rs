@@ -1,4 +1,4 @@
-//! Account-bound faction creation and paced publication of committed snapshots.
+//! Account-bound factions and paced publication of committed snapshots.
 
 use super::*;
 use crate::{events::EventManager, udp::auth::Work};
@@ -7,10 +7,15 @@ use std::collections::HashSet;
 use tokio::sync::oneshot;
 use world::simulation::PlayerId;
 
+mod membership;
+mod revision;
+mod storage;
+
 /// Local bound on cached groups per world, including in-flight proposals.
 const LIMIT: usize = 4096;
 
 /// A validated founder and a snapshot encoded once for every observer.
+#[derive(Clone)]
 struct Group {
     /// Immutable account from the admitted inventory.
     owner: PlayerId,
@@ -20,7 +25,11 @@ struct Group {
     title: Box<str>,
     /// Lowercase uniqueness key.
     key: String,
-    /// Public ID 253, without a tag or additional members.
+    /// Additional accounts and authenticated names in joining order.
+    members: Vec<(PlayerId, Box<str>)>,
+    /// Optional display tag and its packed ABGR color.
+    tag: Option<(String, u32)>,
+    /// Public ID 253 shared across authenticated sessions.
     snapshot: Body,
 }
 
@@ -46,9 +55,56 @@ impl Group {
             username: username.into(),
             title: title.into(),
             key: title.to_lowercase(),
+            members: Vec::new(),
+            tag: None,
             snapshot,
         })
     }
+}
+
+/// One serialized operation on a reserved group.
+#[derive(Clone)]
+enum Change {
+    /// Insert the initial owner and title.
+    Create,
+    /// Replace the display tag for an existing group.
+    Tag(
+        /// Directory position adjusted when an earlier group is removed.
+        usize,
+    ),
+    /// Add the final account in the candidate's ordered member list.
+    Member {
+        /// Current directory index.
+        index: usize,
+        /// Positive response to publish only after a successful insert.
+        acceptance: Body,
+    },
+    /// Atomically replace or retire an existing group.
+    Revise {
+        /// Current directory index.
+        index: usize,
+        /// Committed identity and roster against which the write was authorized.
+        previous: Arc<Group>,
+        /// Public update held until the worker commits.
+        update: Revision,
+    },
+}
+
+/// Client-visible consequence of a durable group revision.
+#[derive(Clone)]
+enum Revision {
+    /// Publish an updated roster under the same title.
+    Roster,
+    /// Replace the previous title using the approved title pair.
+    Rename(
+        /// Public rename envelope.
+        Body,
+    ),
+    /// Release every account and the shared channel.
+    Disband(
+        /// Public removal envelope addressed by the old title.
+        Body,
+    ),
 }
 
 /// Single atomic write on the SQLite worker.
@@ -57,29 +113,25 @@ pub(in crate::udp) struct Job {
     reset: i32,
     /// Immutable proposal approved by the tick.
     group: Arc<Group>,
+    /// Approved operation to persist.
+    change: Change,
     /// Completion returned only after SQLite has finished.
     reply: oneshot::Sender<bool>,
 }
 
 /// Commits an owner and unique name together.
 impl Job {
-    /// Inserts a group into `db` only if the owner still has this world's primary character.
+    /// Applies a validated change to `db` under the original world and account.
     pub(in crate::udp) fn run(self, db: &Connection) {
         let g = &self.group;
-        let result = db.execute(
-            "INSERT INTO factions(reset_id,player_id,title,title_key)
-            SELECT ?1,p.id,?3,?4 FROM players p JOIN characters c ON c.player_id=p.id
-            WHERE p.id=?2 AND p.username=?5 AND c.reset_id=?1 AND c.slot=0
-            ON CONFLICT DO NOTHING",
-            params![self.reset, g.owner.0, g.title, g.key, g.username],
-        );
+        let result = self.write(db);
         let ok = match result {
             Ok(1) => true,
             Ok(_) => {
                 tracing::debug!(
                     player_id = g.owner.0,
                     reset_id = self.reset,
-                    "faction owner or title unavailable"
+                    "faction change lost its reservation"
                 );
                 false
             }
@@ -104,6 +156,8 @@ struct Pending {
     event: Event,
     /// Approved account and name.
     group: Arc<Group>,
+    /// Identity of the reserved group and the kind of write.
+    change: Change,
     /// Present after handoff to the database owner.
     result: Option<oneshot::Receiver<bool>>,
 }
@@ -113,18 +167,27 @@ struct Pending {
 pub(in crate::udp) struct Directory {
     /// Immutable snapshots in append order.
     groups: Vec<Arc<Group>>,
-    /// Committed identities, independent of temporary online IDs.
-    owners: HashSet<PlayerId>,
+    /// Committed owners and additional members, independent of online IDs.
+    accounts: HashSet<PlayerId>,
     /// Uniqueness keys of committed names.
     names: HashSet<String>,
     /// At most one proposal per founder, bounded by the player limit.
     pending: Vec<Pending>,
     /// Index of the next unsent snapshot per connected generation.
     cursors: HashMap<SessionId, usize>,
+    /// Live invitations keyed by founder and recipient generations.
+    offers: HashSet<(SessionId, SessionId)>,
+    /// One shared faction channel per founder for this server lifetime.
+    channels: HashMap<PlayerId, ChatId>,
 }
 
 /// Tracks unique names and identities independently of login order.
 impl Directory {
+    /// Returns whether an empty metadata snapshot can safely describe this directory.
+    pub(super) fn vacant(&self) -> bool {
+        self.groups.is_empty() && self.pending.is_empty()
+    }
+
     /// Restores the bounded directory for `reset` on a blocking worker with `db`.
     ///
     /// # Errors
@@ -140,16 +203,27 @@ impl Directory {
           PRIMARY KEY(reset_id,player_id), UNIQUE(reset_id,title_key)
         ) STRICT;",
         )?;
-        let mut query=db.prepare("SELECT f.player_id,p.username,f.title,f.title_key FROM factions f
-          LEFT JOIN players p ON p.id=f.player_id WHERE f.reset_id=?1 ORDER BY f.player_id LIMIT ?2")?;
+        storage::initialize(db)?;
+        let mut query=db.prepare("SELECT f.player_id,p.username,f.title,f.title_key,t.tag,t.tag_key,t.color FROM factions f
+          LEFT JOIN players p ON p.id=f.player_id
+          LEFT JOIN faction_tags t ON t.reset_id=f.reset_id AND t.owner_id=f.player_id
+          WHERE f.reset_id=?1 ORDER BY f.player_id LIMIT ?2")?;
         let mut rows = query.query(params![reset, i64::try_from(LIMIT + 1)?])?;
         let mut directory = Self::default();
         while let Some(row) = rows.next()? {
-            let g = Group::new(
+            let mut g = Group::new(
                 PlayerId(row.get(0)?),
                 &row.get::<_, String>(1)?,
                 &row.get::<_, String>(2)?,
             )?;
+            if let Some(tag) = row.get::<_, Option<String>>(4)? {
+                anyhow::ensure!(
+                    tag.to_lowercase() == row.get::<_, String>(5)?,
+                    "invalid faction tag key"
+                );
+                g.set_tag(&tag, row.get(6)?)?;
+            }
+            g.load_members(db, reset, &directory.accounts)?;
             anyhow::ensure!(
                 g.key == row.get::<_, String>(3)? && directory.available(&g),
                 "invalid faction identity or directory limit"
@@ -161,19 +235,23 @@ impl Directory {
 
     /// Returns whether `group` fits without conflicting with committed or reserved entries.
     fn available(&self, group: &Group) -> bool {
-        self.groups.len() + self.pending.len() < LIMIT
+        let creations = self
+            .pending
+            .iter()
+            .filter(|p| matches!(p.change, Change::Create))
+            .count();
+        self.groups.len() + creations < LIMIT
             && !self.names.contains(&group.key)
-            && !self.owners.contains(&group.owner)
-            && !self
-                .pending
-                .iter()
-                .any(|p| p.group.owner == group.owner || p.group.key == group.key)
+            && self.free(group.owner)
+            && !self.pending.iter().any(|p| p.group.key == group.key)
     }
 
     /// Publishes `group` to the in-memory indexes only after a successful insert.
     fn insert(&mut self, group: Arc<Group>) {
         self.names.insert(group.key.clone());
-        self.owners.insert(group.owner);
+        self.accounts.insert(group.owner);
+        self.accounts
+            .extend(group.members.iter().map(|(id, _)| *id));
         self.groups.push(group);
     }
 
@@ -191,8 +269,15 @@ impl Directory {
         events: &EventManager,
     ) {
         self.cursors.remove(&session);
+        self.offers
+            .retain(|&(host, recipient)| host != session && recipient != session);
         self.pending.retain(|p| {
-            if p.event.session == session && p.result.is_none() {
+            if p.result.is_none()
+                && (p.event.session == session || matches!(
+                    p.event.action,
+                    Action::FactionAccept(peer) | Action::FactionChangeOwner(peer) if peer == session
+                ))
+            {
                 events.emit(Outcome::Cancelled(p.event));
                 return false;
             }
@@ -240,6 +325,7 @@ impl Hub {
         }
         self.factions.pending.push(Pending {
             event,
+            change: Change::Create,
             group: Arc::new(group),
             result: None,
         });
@@ -249,6 +335,10 @@ impl Hub {
     /// Publishes one `pending` result according to the worker's `committed` flag.
     fn finish_faction(&mut self, pending: Pending, committed: bool) {
         if committed {
+            if !matches!(pending.change, Change::Create) {
+                self.publish_change(pending);
+                return;
+            }
             let next = self.factions.groups.len();
             tracing::debug!(
                 player_id = pending.group.owner.0,
@@ -295,6 +385,7 @@ impl Hub {
                     permit.send(Work::Faction(Job {
                         reset,
                         group: p.group.clone(),
+                        change: p.change.clone(),
                         reply,
                     }));
                 }
@@ -317,33 +408,15 @@ impl Hub {
                 return false;
             };
             for group in directory.groups.iter().skip(*index).take(4) {
-                let owner = actor
-                    .inventory
-                    .as_ref()
-                    .is_some_and(|(player, _)| *player == group.owner);
-                let mailbox = &mut actor.mailbox;
-                if mailbox.tx.capacity() < if owner { 3 } else { 1 } {
+                if !membership::publish(
+                    actor,
+                    group,
+                    &mut directory.channels,
+                    &mut self.next_private,
+                    None,
+                ) {
                     return true;
                 }
-                if owner {
-                    let channel = ChatId(self.next_private.max(6));
-                    let (Some(next), Ok(join)) = (
-                        channel.0.checked_add(1),
-                        social::join(channel, Kind::Faction, None),
-                    ) else {
-                        tracing::error!(
-                            player_id = group.owner.0,
-                            "could not allocate faction channel"
-                        );
-                        actor.changes = None;
-                        return false;
-                    };
-                    self.next_private = next;
-                    mailbox.faction = Some(channel);
-                    mailbox.send(join.into(), Mode::Reliable, None);
-                    mailbox.send(MAIN_TAB.clone(), Mode::Reliable, None);
-                }
-                mailbox.send(group.snapshot.clone(), Mode::Reliable, None);
                 *index += 1;
             }
             *index < directory.groups.len()

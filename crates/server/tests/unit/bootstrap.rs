@@ -96,3 +96,27 @@ fn world_binding() -> anyhow::Result<()> {
     assert_eq!(legacy, restore(&db)?);
     Ok(())
 }
+
+/// Checks map position sharing is opt-in and advertises only the faction mode.
+///
+/// # Errors
+///
+/// Propagates database or configuration setup errors.
+///
+/// # Panics
+///
+/// Fails on unintended public coordinates or disagreement with the client policy.
+#[test]
+fn faction_map_policy() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    let world = restore(&db)?;
+    let policy = |cfg: &Settings| {
+        public_options(cfg, 7, &world)
+            .into_iter()
+            .find_map(|(name, value)| (name == "MapRemotePlayerVisibility").then_some(value))
+    };
+    assert_eq!(policy(&Settings::default()), None);
+    let enabled: Settings = toml::from_str("faction_map = true")?;
+    assert_eq!(policy(&enabled).as_deref(), Some("2"));
+    Ok(())
+}

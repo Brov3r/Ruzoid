@@ -2,6 +2,8 @@
 use super::*;
 use crate::profiles::{Job, NewPlayer, initialize, save_position};
 
+#[path = "inventory/cargo.rs"]
+mod cargo_tests;
 #[path = "inventory/stationary.rs"]
 mod stationary_tests;
 

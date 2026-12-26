@@ -4,7 +4,7 @@
 //! Only startup may initialize explicitly configured loot. Live transfers
 //! compare the complete bounded row set before inserting or deleting one tree.
 
-use super::{Clothing, Definitions, ItemId, PlayerId, Transfer, replace, reserve};
+use super::{Clothing, Definitions, Inventory, ItemId, PlayerId, Transfer, replace, reserve};
 use anyhow::{Context, ensure};
 use protocol::equipment::Container;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -260,6 +260,76 @@ impl Stationary {
         }
         self.validate(current.is_none().then_some(moved))?;
         Ok(current.is_none())
+    }
+
+    /// Transfers two matching plain items between this slot and `player` in one SQLite commit.
+    ///
+    /// Rebuilds the character from `previous` and the ordered `pair`, compares
+    /// it with `next` and validates the intermediate slot. Both row changes on
+    /// `db` must observe the expected contents in the same `reset_id`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects mixed or duplicate entries, equipment changes, capacity errors,
+    /// substituted records, stale snapshots and failed writes without partial effects.
+    pub(crate) fn replace_pair(
+        &self,
+        db: &mut Connection,
+        player: PlayerId,
+        reset_id: i32,
+        previous: &Inventory,
+        next: &Inventory,
+        pair: [&Clothing; 2],
+    ) -> anyhow::Result<()> {
+        let [first, second] = pair;
+        ensure!(
+            first.plain_pair_weight_milli(second).is_some(),
+            "incompatible simple item pair"
+        );
+        let mut candidate = previous.clone();
+        let mut intermediate = self.clone();
+        let deposit = self.deposit(first)?;
+        for item in pair {
+            let id = item.id();
+            ensure!(
+                !previous.held(id) && !previous.worn(id),
+                "equipped item in pair"
+            );
+            if deposit {
+                ensure!(
+                    candidate.take(id)?.record() == item.record(),
+                    "pair item changed"
+                );
+            } else {
+                candidate.insert(item.clone())?;
+            }
+        }
+        if deposit {
+            intermediate.contents.push(first.clone());
+        } else {
+            intermediate
+                .contents
+                .retain(|child| child.id() != first.id());
+        }
+        ensure!(
+            intermediate.deposit(second)? == deposit,
+            "mixed pair direction"
+        );
+        let replacement = next.to_character()?;
+        ensure!(
+            candidate.to_character()? == replacement,
+            "unexpected pair replacement"
+        );
+        replace(
+            db,
+            player,
+            reset_id,
+            &previous.to_character()?,
+            &replacement,
+            Some(Transfer::StationPair {
+                steps: [(self, first), (&intermediate, second)],
+            }),
+        )
     }
 
     /// Claims a loose item from `floor` and deposits `moved` into this exact slot.
@@ -557,8 +627,8 @@ pub(crate) fn discover(
     else {
         anyhow::bail!("invalid map storage endpoint")
     };
-    let slot =
-        world::storage::lookup([x, y, z], object, index).context("unknown map storage endpoint")?;
+    let (slot, eligible) = world::storage::lookup_with_policy([x, y, z], object, index)
+        .context("unknown map storage endpoint")?;
     let mut state = Stationary {
         target,
         capacity: slot.capacity,
@@ -590,14 +660,56 @@ pub(crate) fn discover(
              WHERE NOT EXISTS (SELECT 1 FROM floor_drops WHERE reset_id=?1 AND x=?2 AND y=?3 AND z=?4)")?
              .execute(params![reset_id,x,y,z,object,index,slot.capacity])?;
         ensure!(changed == 1, "map slot conflicts with floor state");
-        for kind in world::loot::roll(
+        // A declared slot permits storage but cannot imply a loot table.
+        // Persist the empty first visit under the same reservation.
+        if !eligible {
+            state.validate(None)?;
+            tx.commit()?;
+            return Ok(state);
+        }
+        for kind in world::loot::roll_with_supplies(
             seed.cast_unsigned(),
             [x, y, z],
             object,
             index,
             slot.profile,
             slot.capacity,
+            definitions.plain.keys(),
         ) {
+            let item = Clothing::loot(mint(&tx, reset_id)?, kind, definitions)?;
+            insert(&tx, key, &item)?;
+            state.contents.push(item);
+        }
+        if state.contents.len() < usize::from(slot.capacity)
+            && definitions.clothing.contains_key("AlarmClock2")
+            && let Some((hour, minute)) = world::loot::alarm_clock(
+                seed.cast_unsigned(),
+                [x, y, z],
+                object,
+                index,
+                slot.profile,
+            )
+        {
+            let alarm = protocol::character::Alarm {
+                hour,
+                minute,
+                enabled: false,
+                suppressed: -1,
+            };
+            let item = Clothing::alarm_clock(mint(&tx, reset_id)?, alarm, definitions)?;
+            insert(&tx, key, &item)?;
+            state.contents.push(item);
+        }
+        if state.contents.len() < usize::from(slot.capacity)
+            && let Some(kind) = world::loot::flashlight(
+                seed.cast_unsigned(),
+                [x, y, z],
+                object,
+                index,
+                slot.profile,
+            )
+            && definitions.clothing.contains_key(kind)
+        {
             let item = Clothing::loot(mint(&tx, reset_id)?, kind, definitions)?;
             insert(&tx, key, &item)?;
             state.contents.push(item);
@@ -607,7 +719,8 @@ pub(crate) fn discover(
     tx.commit()?;
     if current.is_none() {
         tracing::debug!(reset_id,x,y,z,object,index,profile=?slot.profile,items=state.contents.len(),
-            version=world::loot::VERSION,"initialized stationary loot");
+            version=world::loot::VERSION,supplies_version=world::loot::SUPPLIES_VERSION,
+            "initialized stationary loot");
     }
     Ok(state)
 }
@@ -652,10 +765,13 @@ pub(super) fn restore(
     })?;
     if !seeds.is_empty() {
         let mut next = 1_i32;
+        let parts = super::cargo::saved_parts(db, reset_id)?;
         let mut occupied =
             db.prepare_cached("SELECT 1 FROM temp.inventory_ids WHERE reset_id=?1 AND item_id=?2")?;
         for key in &seeds {
-            while occupied.exists([reset_id, next])? {
+            while parts.as_ref().is_some_and(|range| range.contains(&next))
+                || occupied.exists([reset_id, next])?
+            {
                 next = next
                     .checked_add(1)
                     .context("inventory identity space exhausted")?;

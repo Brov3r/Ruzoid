@@ -2,6 +2,8 @@
 name = "Ruzoid"
 # Public message shown by the stock chat after joining the world.
 motd = ""
+# Members of the same faction can see one another on the world map when enabled.
+faction_map = false
 bind = "127.0.0.1"
 port = 16261
 # Empty allows incoming connections without a transport password.

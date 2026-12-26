@@ -14,8 +14,21 @@ use protocol::{
 };
 /// Shared fixed-window limiter for transport admission and tick-side validation.
 pub(super) use services::Rate;
+/// Private map preferences shared with the database owner.
+pub(super) use services::authors;
 /// Durable faction snapshots and work requests shared with the database owner.
 pub(super) use services::factions;
+/// Saved stationary radio calibrations restored before the tick starts.
+pub(super) use services::receivers::Receivers;
+use services::safety::Protection;
+/// Dynamic passenger vehicle on the world clock.
+pub(super) use services::sedan::Sedan;
+/// Public map symbol directory and database operations.
+pub(super) use services::symbols;
+/// Paired inventory transactions awaiting the database owner.
+pub(super) use services::trading;
+/// Durable paired window changes shared with the database owner.
+pub(super) use services::windows;
 use services::{Delivery, Mailbox};
 use std::{
     collections::{HashMap, VecDeque},
@@ -41,14 +54,39 @@ const EXPIRY: Duration = Duration::from_secs(5);
 /// A reference to a single immutable, game-framed payload.
 type Body = Arc<[u8]>;
 
+/// Returns the bare-hands instance advertised to the owner and observers of `id`.
+pub(super) fn bare_hands(id: OnlineId) -> BareHandsId {
+    BareHandsId(-2 - i32::from(id.0))
+}
+
 /// Public state belonging to one confirmed world member.
 pub(super) struct Presence {
     /// Ownership and server-issued inventory, available after publication.
     pub(super) inventory: Option<(world::simulation::PlayerId, protocol::character::Inventory)>,
+    /// Active world time when this character became visible.
+    published: Duration,
+    /// Persisted game hours at publication, separate from later craft snapshots.
+    initial_hours: f64,
+    /// World time shared by simultaneous introductions of this generation.
+    introduced: Duration,
     /// Last committed or policy-vetoed timed and transfer references, independently.
     completed: [Option<protocol::equipment::ActionId>; 2],
+    /// Last accepted movement indicated running or sprinting.
+    running: bool,
+    /// One unconsumed entry onto committed glass by this barefoot generation.
+    glass_step: Option<protocol::objects::Square>,
     /// Durable floor instances already announced to this generation.
     known_items: std::collections::HashSet<protocol::equipment::ItemId>,
+    /// This generation has received the current sedan's complete introduction.
+    car_known: bool,
+    /// Last brake indication delivered, since a full car omits this transient bit.
+    car_braking: bool,
+    /// Engine audio last queued for this generation, even beyond model range.
+    car_sound: Option<services::sedan::Sound>,
+    /// Full stationary vehicle records awaiting this generation's bounded delivery.
+    pending_wrecks: std::collections::BTreeSet<i16>,
+    /// Ordered deadlines for periodic reports of published zero-seat models.
+    wreck_refresh: VecDeque<(Instant, protocol::objects::VehicleId)>,
     /// Player services scoped to the current membership generation.
     mailbox: Mailbox,
     /// Online identity assigned by the server.
@@ -61,8 +99,12 @@ pub(super) struct Presence {
     appearance: Appearance,
     /// Latest world-approved position in tiles.
     position: [f32; 3],
+    /// Minimum 64-tile cell of this generation's last successfully queued ID 39.
+    last_grid: Option<[i32; 2]>,
     /// Introduction shared by observers until the next position change.
     intro: Option<Body>,
+    /// Latest authoritative safety transition and its monotonic deadline.
+    safety: watch::Sender<Protection>,
     /// Latest public hand state shared by active and returning observers.
     hands: watch::Sender<Option<Body>>,
     /// Latest accepted animation, including stationary reports.
@@ -92,15 +134,27 @@ impl Presence {
         let (mailbox, delivery) = Mailbox::pair();
         let presence = Self {
             inventory: None,
+            published: Duration::ZERO,
+            initial_hours: 0.0,
+            introduced: Duration::ZERO,
             completed: [None; 2],
+            running: false,
+            glass_step: None,
             known_items: Default::default(),
+            car_known: false,
+            car_braking: false,
+            car_sound: None,
+            pending_wrecks: Default::default(),
+            wreck_refresh: VecDeque::new(),
             mailbox,
             id,
             username: username.into(),
             width,
             appearance,
             position: [0.0; 3],
+            last_grid: None,
             intro: None,
+            safety: watch::Sender::new(Protection::restored(true)),
             hands: watch::Sender::new(None),
             motion: watch::Sender::new(None),
             changes: Some(changes),
@@ -116,24 +170,47 @@ impl Presence {
         )
     }
 
+    /// Returns hours survived through active world time `elapsed` at sixteen-fold speed.
+    fn lived(&self, elapsed: Duration) -> f64 {
+        self.initial_hours + elapsed.saturating_sub(self.published).as_secs_f64() * 16.0 / 3600.0
+    }
+
+    /// Applies `enabled` from the account's admission result before publication.
+    pub(super) fn restore_safety(&mut self, enabled: bool) {
+        self.safety.send_replace(Protection::restored(enabled));
+        self.intro = None;
+    }
+
     /// Shares a fresh introduction and a cursor for `session`'s current animation.
     ///
     /// # Errors
     ///
     /// Returns an error for an invalid server-assigned identity or position.
     fn show(&mut self, session: SessionId) -> Result<Feed, protocol::login::Error> {
-        if self.intro.is_none() {
-            let body = RemotePlayer {
+        let safety = self.safety.subscribe();
+        let intro = if let Some(cached) = &self.intro {
+            cached.clone()
+        } else {
+            let state = safety.borrow().current(Instant::now());
+            let body: Body = RemotePlayer {
                 online_id: self.id,
-                bare_hands: BareHandsId(-2 - i32::from(self.id.0)),
+                bare_hands: bare_hands(self.id),
                 position: self.position,
                 username: &self.username,
-                hours_survived: 0.0,
+                hours_survived: self.lived(self.introduced),
                 appearance: &self.appearance,
             }
-            .encode()?;
-            self.intro = Some(body.into());
-        }
+            .encode_with_preferences(
+                state,
+                self.mailbox.speech,
+                self.mailbox.faction_settings.unwrap_or([true, false]),
+            )?
+            .into();
+            if state.toggle == 0.0 {
+                self.intro = Some(body.clone());
+            }
+            body
+        };
         if self.hands.borrow().is_none()
             && let Some((_, inventory)) = &self.inventory
             && inventory.hand_ids() != [None; 2]
@@ -147,7 +224,8 @@ impl Presence {
         motion.mark_changed();
         Ok(Feed {
             session,
-            intro: self.intro.clone(),
+            intro: Some(intro),
+            safety,
             hands,
             motion,
             hidden: None,
@@ -159,10 +237,34 @@ impl Presence {
 /// Single-owner spatial membership for the current generation of each peer.
 #[derive(Default)]
 pub(super) struct Hub {
+    /// Active world time at the beginning of the current simulation step.
+    pub(super) elapsed: Duration,
+    /// Trusted labels for rejected timed requests, independent of policy.
+    pub(super) action_names: Arc<crate::registry::ActionNames>,
+    /// Recently disconnected accounts whose protection was off, in departure order.
+    unprotected: VecDeque<world::simulation::PlayerId>,
+    /// Active reset's checked vehicle instances with per-model component bindings.
+    pub(super) vehicles: world::vehicles::Fleet,
+    /// One running or parked car with generation-bound passenger grants.
+    pub(super) sedan: Option<Sedan>,
+    /// Reused staging area for at most four passengers per accepted action.
+    pub(super) rider_moves: Vec<(world::simulation::PlayerId, SessionId, [f32; 3])>,
+    /// Persistent pane changes and bounded per-session replay cursors.
+    pub(super) windows: windows::Changes,
     /// World-scoped group reservations, committed snapshots and late join cursors.
     pub(super) factions: factions::Directory,
+    /// Per-viewer map author preferences once durable world storage is available.
+    pub(super) authors: Option<authors::Directory>,
     /// Pending actions and the active world's floor index.
     items: items::Store,
+    /// At most one immutable settlement per pair of active owners.
+    trades: Vec<trading::Settlement>,
+    /// Dynamic emergency station tied to the active world clock.
+    station: services::broadcast::Station,
+    /// Battery state for explicit stationary world devices.
+    pub(super) radios: Receivers,
+    /// Revisions for reusable online slots, absent when map sharing is disabled.
+    pub(super) marker_revisions: Option<HashMap<OnlineId, i16>>,
     /// Registration completes before the simulation starts.
     pub(super) events: Arc<crate::events::EventManager>,
     /// Monotone private channel counter. IDs 0 through 5 are reserved.
@@ -171,15 +273,37 @@ pub(super) struct Hub {
     index: Index,
     /// Confirmed survivors, keyed independently of reusable wire IDs.
     members: HashMap<SessionId, Presence>,
+    /// Checked map symbol records, pending owner edits and late introductions.
+    pub(super) symbols: symbols::Directory,
+    /// Complete base cells, disabled until startup restores the mutable world.
+    pub(super) coverage: Option<world::geometry::Coverage>,
 }
 
 /// Applies visibility transitions only when a directed relationship changes.
 impl Hub {
+    /// Returns protection for an authenticated `player` before local admission.
+    pub(super) fn safety_enabled(&self, player: world::simulation::PlayerId) -> bool {
+        !self.unprotected.contains(&player)
+    }
+
     /// Publishes `presence` for `session` at the admitted `position`.
     pub(super) fn enter(&mut self, session: SessionId, position: [f32; 3], mut presence: Presence) {
+        if let Some((id, inventory)) = &presence.inventory {
+            self.unprotected.retain(|other| other != id);
+            presence.initial_hours = inventory.hours_survived();
+            presence.published = self.elapsed;
+        }
+        if let Some(revisions) = &mut self.marker_revisions {
+            let revision = revisions.entry(presence.id).or_default();
+            *revision = revision.checked_add(1).unwrap_or(1);
+        }
         let width = presence.width;
         presence.position = position;
+        if let Some(directory) = &mut self.authors {
+            directory.subscribe(session, &presence);
+        }
         self.members.insert(session, presence);
+        self.symbols.subscribe(session);
         self.factions.subscribe(session);
         self.visible_floor(session, None);
         let changes = self.index.upsert(session, position, width);
@@ -202,25 +326,56 @@ impl Hub {
             }
         };
         member.motion.send_replace(Some(Body::from(body)));
-        if member.position != position {
+        member.running = sample.running();
+        let moved = member.position != position;
+        if moved {
             let previous = std::mem::replace(&mut member.position, position);
             member.intro = None;
             let changes = self.index.upsert(session, position, member.width);
+            if previous.map(f32::floor) != position.map(f32::floor) {
+                self.glass_transition(session);
+            }
             self.visible_floor(session, Some(previous));
             self.revisit_stations(session);
             self.notify(changes);
+            self.recheck_trade(session);
+        }
+        if sample.running() || moved {
+            self.interrupt_bandage(session, sample.running());
         }
     }
 
     /// Removes `session` and closes its motion source for every former observer.
     pub(super) fn leave(&mut self, session: SessionId) {
+        self.depart_sedan(session);
+        self.depart_trade(session);
         self.cancel_item(session, None);
         self.factions.depart(session, &self.events);
+        self.symbols.depart(session);
+        if let Some(directory) = &mut self.authors {
+            directory.depart(session);
+        }
+        self.windows.depart(session, &self.events);
         self.index.remove(session);
         if let Some(person) = self.members.remove(&session) {
+            if let Some((id, _)) = &person.inventory
+                && !person.safety.borrow().current(Instant::now()).enabled
+            {
+                if self.unprotected.len() >= 4096 {
+                    self.unprotected.pop_front();
+                }
+                self.unprotected.push_back(*id);
+            }
             for (id, other) in person.mailbox.private {
-                if let Some(peer) = self.members.get_mut(&other) {
+                if let Some(peer) = self.members.get_mut(&other)
+                    && peer.mailbox.private.get(&id) == Some(&session)
+                {
                     peer.mailbox.private.remove(&id);
+                    if let Err(error) = peer.mailbox.leave_chat(id, protocol::social::Kind::Whisper)
+                    {
+                        tracing::debug!(%error, client_id=other.0, "whisper departure needs subscriber refresh");
+                        peer.changes = None;
+                    }
                 }
             }
             self.events.emit(crate::events::Notice::Left(session));
@@ -254,6 +409,10 @@ impl Hub {
             };
             let id = member.id;
             let feed = if visible {
+                if member.introduced != self.elapsed {
+                    member.intro = None;
+                    member.introduced = self.elapsed;
+                }
                 match member.show(subject) {
                     Ok(feed) => Some(feed),
                     Err(error) => {
@@ -290,6 +449,8 @@ struct Feed {
     session: SessionId,
     /// Introduction to send before the first movement.
     intro: Option<Body>,
+    /// Latest transition after this generation's introduction.
+    safety: watch::Receiver<Protection>,
     /// Latest public hand projection, consumed after introduction delivery.
     hands: watch::Receiver<Option<Body>>,
     /// Independent cursor on the shared latest motion.
@@ -349,6 +510,15 @@ impl Track {
         if let Some(intro) = feed.intro.take() {
             self.shown = Some(feed.session);
             return Ok(Some((intro, Mode::Ordered(Channel(0)))));
+        }
+        if matches!(feed.safety.has_changed(), Ok(true)) {
+            let body = feed
+                .safety
+                .borrow_and_update()
+                .current(now)
+                .notification(id)
+                .map_err(|_| SessionError::Mismatch)?;
+            return Ok(Some((body.into(), Mode::Reliable)));
         }
         if matches!(feed.hands.has_changed(), Ok(true))
             && let Some(body) = feed.hands.borrow_and_update().clone()

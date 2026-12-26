@@ -15,12 +15,20 @@ use protocol::{
     loading::{Resource, Service},
     login::{ClientMessage, PlayerSlot},
     movement::player_data_request,
+    objects::DoorReport,
     profile::Reply,
     raknet::Channel,
     terrain,
 };
 use std::collections::VecDeque;
 use tokio::sync::oneshot;
+
+pub(super) mod bandage;
+mod vitals;
+pub(super) mod wound;
+
+/// Overall health of an admitted survivor, shared with the medical inspection.
+pub(super) use vitals::overall_health;
 
 /// Only one stage can own a database reply at any given time.
 #[derive(Default)]
@@ -61,6 +69,8 @@ pub(super) struct Join {
     actions: VecDeque<Vec<u8>>,
     /// Bounds copies of appearance, equipment, command and tile sound requests.
     report_rate: Rate,
+    /// Separate budget for unsupported envelopes after the local entry receipt.
+    diagnostics: Rate,
     /// Earliest time to diagnose another report flood on this connection.
     report_warning: Option<tokio::time::Instant>,
     /// Session-local queue for private support tickets.
@@ -75,6 +85,8 @@ pub(super) struct Join {
     appearance: Option<Appearance>,
     /// Trusted inventory accompanying this appearance until membership publication.
     inventory: Option<character::Inventory>,
+    /// One verified private owner update awaiting the local introduction receipt.
+    status: Option<vitals::Status>,
     /// Active neighbor subscriptions after local delivery confirmation.
     viewer: Option<Viewer>,
     /// World membership and the single outstanding ConnectedPlayer acknowledgment.
@@ -111,7 +123,12 @@ impl Join {
     /// The simulation checks individual rates, ownership and values separately.
     /// Timed actions and their cancellation do not spend report permits.
     fn queue_action(&mut self, body: &[u8]) {
-        if let [0x86, 0, id @ (16..=19 | 113 | 134 | 183), ..] = body
+        if let [
+            0x86,
+            0,
+            id @ (16..=19 | 23 | 24 | 113 | 134 | 152 | 173 | 183 | 199 | 209),
+            ..,
+        ] = body
             && !self.report_rate.admit(32)
         {
             let now = tokio::time::Instant::now();
@@ -144,12 +161,49 @@ impl Join {
     ///
     /// Rejects a repeated Login, unexpected first request or exhausted queue.
     pub(super) fn receive(&mut self, body: &[u8]) -> Result<(), SessionError> {
+        if matches!(self.stage, Stage::Done) && !super::packets::client(body) {
+            if let [0x86, hi, lo, ..] = body {
+                tracing::trace!(
+                    packet_id = u16::from_be_bytes([*hi, *lo]),
+                    "declined non-client game envelope"
+                );
+                return Ok(());
+            }
+            return Err(SessionError::Unexpected);
+        }
         if matches!(self.stage, Stage::Done)
             && let [0x86, 0, id @ (197 | 199), ..] = body
         {
-            // Neither a door report nor a player mod table proves authority.
-            // Drop before allocating queue space or deserializing script data.
-            tracing::trace!(packet_id = *id, "denied client object state replacement");
+            if *id == 199 {
+                if matches!(self.entry, Entry::InWorld { visit: None, .. })
+                    && matches!(body, [0x86, 0, 199, 2, _, _, 1, ..])
+                    && matches!(body.len(), 139 | 164 | 190)
+                {
+                    self.queue_action(body);
+                }
+                return Ok(());
+            }
+            if !matches!(self.entry, Entry::InWorld { visit: None, .. }) {
+                return Ok(());
+            }
+            if let Err(error) = DoorReport::decode(body)
+                && protocol::objects::WindowReport::decode_world(body).is_err()
+            {
+                tracing::trace!(%error, length = body.len(), "discarded unsupported object report");
+                return Ok(());
+            }
+        }
+        if matches!(self.stage, Stage::Done)
+            && matches!(body, [0x86, 0, 198, ..])
+            && (protocol::vehicles::ignition::start_command(body)
+                || protocol::vehicles::stoplights::command(body).is_some()
+                || protocol::vehicles::signals::headlights(body).is_some()
+                || protocol::vehicles::heater::command(body).is_some()
+                || protocol::vehicles::signals::horn(body).is_some())
+        {
+            if matches!(self.entry, Entry::InWorld { visit: None, .. }) {
+                self.queue_action(body);
+            }
             return Ok(());
         }
         if matches!(self.stage, Stage::Done)
@@ -163,28 +217,66 @@ impl Join {
                 [
                     0x86,
                     0,
-                    16..=19
+                    8 | 16..=19
+                        | 23
+                        | 24
+                        | 33
                         | 35
                         | 36
+                        | 37
+                        | 38
+                        | 68
+                        | 71
+                        | 72
+                        | 77
+                        | 78
+                        | 79
+                        | 81..=83
                         | 87
+                        | 89
                         | 113
+                        | 118
+                        | 119
                         | 120
                         | 121
                         | 122
+                        | 123
+                        | 124
                         | 134
+                        | 136
+                        | 137
+                        | 140
+                        | 141
+                        | 142
+                        | 143
                         | 146
+                        | 148
+                        | 149
+                        | 152
+                        | 173
+                        | 175
                         | 177
                         | 180
                         | 183
                         | 184
                         | 187
+                        | 197
                         | 208
+                        | 209
+                        | 213
                         | 216
-                        | 252,
+                        | 245..=252
+                        | 254,
                     ..
-                ] | [0x86, 1, 16 | 18 | 41, ..]
+                ] | [0x86, 1, 5..=10 | 16 | 18 | 37 | 41, ..]
             )
         {
+            if matches!(body, [0x86, 0, 152, ..] if body.len() != 94)
+                || matches!(body, [0x86, 0, 173, ..] if body.len() != 15)
+            {
+                tracing::trace!(length = body.len(), "ignored unsupported attack report");
+                return Ok(());
+            }
             if body.starts_with(&[0x86, 0, 134])
                 && !matches!(self.entry, Entry::InWorld { visit: None, .. })
             {
@@ -216,11 +308,14 @@ impl Join {
             }
             return Ok(());
         }
-        if matches!(self.stage, Stage::Done) && body.starts_with(&[0x86, 0, 13]) {
+        if matches!(self.stage, Stage::Done) && matches!(body, [0x86, 0, 13 | 14, ..]) {
             self.entry.movement(body);
             return Ok(());
         }
         if matches!(self.stage, Stage::Done) && !self.entry.handles(body)? {
+            if matches!(self.entry, Entry::InWorld { visit: None, .. }) {
+                super::packets::inspect(body, &mut self.diagnostics);
+            }
             return Ok(());
         }
         if self.inbox.len() >= 16 || body.len() > 16384 {
@@ -403,20 +498,31 @@ impl Join {
                 }
             }
         }
-        self.entry.poll(&context, position, session, out)?;
+        let hours = self
+            .inventory
+            .as_ref()
+            .map(character::Inventory::hours_survived);
+        self.entry.poll(&context, position, hours, session, out)?;
         if self.viewer.is_none()
             && let Entry::InWorld {
                 membership,
                 visit: None,
             } = &self.entry
         {
+            let id = OnlineId(i16::from(context.slot.0) * 4);
             self.viewer = membership.publish(
                 context.game,
-                OnlineId(i16::from(context.slot.0) * 4),
+                id,
                 context.username,
                 &mut self.appearance,
                 &mut self.inventory,
             )?;
+            if self.viewer.is_some() {
+                let status = self.status.take().ok_or(SessionError::Mismatch)?;
+                for (channel, body) in status.messages(id)? {
+                    out.extend(session.send(&body, Some(channel))?);
+                }
+            }
         }
         if let Some(viewer) = &mut self.viewer {
             self.tickets
@@ -440,12 +546,21 @@ impl Join {
         character: &[u8],
         content: &Content,
     ) -> Result<(), SessionError> {
-        let inventory = character::Inventory::from_character(character, &content.definitions)
-            .map_err(|error| {
-                tracing::debug!(%error, "could not validate public character appearance");
-                SessionError::Mismatch
-            })?;
+        let inventory = character::Inventory::from_character_checked(
+            character,
+            &content.definitions,
+            |job, traits| content.editor.allows(job, traits),
+        )
+        .map_err(|error| {
+            tracing::debug!(%error, "could not validate public character appearance");
+            SessionError::Mismatch
+        })?;
         let appearance = inventory.appearance().map_err(|_| SessionError::Mismatch)?;
+        if overall_health(inventory.health()) <= 0.0 {
+            tracing::debug!("inactive survivor in living primary slot");
+            return Err(SessionError::Mismatch);
+        }
+        self.status = Some(vitals::Status::read(&inventory)?);
         self.inventory = Some(inventory);
         self.position = Some(position);
         self.appearance = Some(appearance);
@@ -512,20 +627,8 @@ fn create(body: &[u8], content: &Content) -> Result<([f32; 3], Vec<u8>), Session
     let choice = usize::try_from(random % 65536).map_err(|_| SessionError::Limit)?;
     let position = world::spawn(&content.spawns, request.region, request.profession, choice)
         .ok_or(SessionError::Unexpected)?;
-    if !content
-        .definitions
-        .professions
-        .contains_key(request.profession)
-    {
-        tracing::debug!("unsupported starting profession");
-        return Err(SessionError::Unexpected);
-    }
-    if request
-        .traits
-        .iter()
-        .any(|id| !content.definitions.traits.contains_key(*id))
-    {
-        tracing::debug!("unsupported starting traits");
+    if !content.editor.allows(request.profession, &request.traits) {
+        tracing::debug!("invalid starting profession or trait selection");
         return Err(SessionError::Unexpected);
     }
     let bytes = character::initial(&request, position, &content.definitions).map_err(|error| {

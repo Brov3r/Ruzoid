@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "appearances.rs"]
+mod appearances;
+
 /// One base wardrobe in the Build 42.23.0 address set.
 const WARDROBE: StationKey = StationKey {
     square: Square {
@@ -92,6 +95,231 @@ fn resolve(scene: &mut Scene) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A nearby player across a wall cannot start a disclosure or finish a withdrawal.
+///
+/// # Errors
+///
+/// Propagates setup, request, worker, database and delivery errors.
+///
+/// # Panics
+///
+/// Fails if a blocked request fires an event, queues a job, discloses a slot
+/// or changes the stored inventory after the actor moves behind the wall.
+#[test]
+fn stationary_wall_rechecked_before_submission() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let behind = [10605.5, 9965.5, 1.0];
+    let (jobs, rx) = mpsc::channel(1);
+    scene.hub.members.get_mut(&OWNER).unwrap().position = behind;
+    scene.hub.dispatch(OWNER, OPEN)?;
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    assert!(rx.is_empty() && scene.hub.items.opening.is_empty());
+    assert!(drain(&mut scene.viewer, &mut transport()?)?.is_empty());
+    TIMELINE.with_borrow(|v| assert!(v.is_empty()));
+
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [10605.5, 9963.5, 1.0];
+    scene.hub.visible_floor(OWNER, Some(behind));
+    resolve(&mut scene)?;
+    assert_eq!(drain(&mut scene.viewer, &mut transport()?)?.len(), 1);
+    let slot = profiles::discover(&mut scene.db, 17, target(WARDROBE), &scene.definitions)?;
+    let item = slot.contents[0].id();
+    let claim = request(1, item, Location::Stationary(WARDROBE), Root);
+    scene.hub.dispatch(OWNER, &claim)?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = behind;
+    scene.expire(&jobs);
+    assert!(rx.is_empty() && scene.hub.items.pending.is_empty());
+    let replies = drain(&mut scene.viewer, &mut transport()?)?;
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1].1, reject_transfer(ActionId(1))?);
+    let saved = profiles::discover(&mut scene.db, 17, slot.target, &scene.definitions)?;
+    assert_eq!(saved.contents[0].id(), item);
+    assert!(scene.saved()?.get(item).is_none());
+    Ok(())
+}
+
+/// A pre-expansion drop can still be claimed before using its new storage slot.
+///
+/// # Errors
+///
+/// Propagates fixture, placement, world restart, transfer and delivery errors.
+///
+/// # Panics
+///
+/// Fails on early disclosure, hidden or duplicated inventory, an inferred loot
+/// roll, a public snapshot or a changed item after the server reloads.
+#[test]
+fn unstocked_map_storage_preserves_legacy_floor() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = populated()?;
+    let square = Square {
+        x: 10609,
+        y: 9953,
+        z: 1,
+    };
+    let key = StationKey {
+        square,
+        object: 2,
+        index: 0,
+    };
+    let open = [
+        0x86, 0, 134, 0, 0, 4, 0, 0, 41, 113, 0, 0, 38, 225, 1, 0, 2, 0, 0,
+    ];
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [10609.5, 9953.5, 1.0];
+    // Choose a seed that would stock an ordinary profile 6 container.
+    let seed = (0_i64..128)
+        .map(|i| (i << 32) + 17)
+        .find(|seed| {
+            !world::loot::roll_with_supplies(
+                seed.cast_unsigned(),
+                [10609, 9953, 1],
+                2,
+                0,
+                world::loot::Profile::Storage,
+                10,
+                scene.definitions.plain.keys(),
+            )
+            .is_empty()
+        })
+        .unwrap();
+    scene.db.execute("UPDATE world_state SET seed=?1", [seed])?;
+    let id = ItemId(71004);
+    let garment = Clothing::loot(id, "Belt2", &scene.definitions)?;
+    let body = floor_item(garment.item(), square, 0, [0.5, 0.5, 0.0], 1.0)?;
+    scene.db.execute("INSERT INTO floor_drops(reset_id,item_id,x,y,z,record,body) VALUES(17,?1,10609,9953,1,?2,?3)",
+        rusqlite::params![id.0,garment.record(),body])?;
+    scene.hub.restore(profiles::restore_inventory(
+        &scene.db,
+        17,
+        &scene.definitions,
+    )?);
+    scene.hub.visible_floor(OWNER, None);
+    let (jobs, rx) = mpsc::channel(1);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    assert!(rx.is_empty());
+    assert!(scene.hub.dispatch(OWNER, &open).is_err());
+    assert!(profiles::discover(&mut scene.db, 17, target(key), &scene.definitions).is_err());
+    assert!(scene.hub.items.opening.is_empty());
+    let mut wire = transport()?;
+    assert_eq!(drain(&mut scene.viewer, &mut wire)?, [(1, body)]);
+    scene
+        .hub
+        .dispatch(OWNER, &request(1, id, Floor(square), Root))?;
+    scene.commit()?;
+    drain(&mut scene.viewer, &mut wire)?;
+    assert_eq!(scene.saved()?.get(id).unwrap().record(), garment.record());
+    assert!(profiles::floor_drops(&scene.db, 17)?.is_empty());
+    scene.hub.dispatch(OWNER, &open)?;
+    scene.hub.dispatch(OWNER, &open)?;
+    resolve(&mut scene)?;
+    let empty = Packet::Add {
+        target: target(key),
+        groups: Vec::new(),
+    }
+    .encode()?;
+    assert_eq!(drain(&mut scene.viewer, &mut wire)?, [(1, empty)]);
+    assert!(drain(&mut peer, &mut transport()?)?.is_empty());
+    let location = Location::Stationary(key);
+    scene.hub.dispatch(OWNER, &request(2, id, Root, location))?;
+    scene.commit()?;
+    assert!(scene.saved()?.get(id).is_none());
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    let saved = profiles::discover(&mut scene.db, 17, target(key), &scene.definitions)?;
+    assert_eq!(saved.contents.len(), 1);
+    assert_eq!(saved.contents[0].record(), garment.record());
+    scene.hub.dispatch(OWNER, &request(3, id, location, Root))?;
+    scene.commit()?;
+    assert_eq!(scene.saved()?.get(id).unwrap().record(), garment.record());
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    assert!(
+        profiles::discover(&mut scene.db, 17, target(key), &scene.definitions)?
+            .contents
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A former local extension keeps its own capacity and inventory after mapping.
+///
+/// # Errors
+///
+/// Propagates fixture, insertion, inventory restart and snapshot errors.
+///
+/// # Panics
+///
+/// Fails if the slot is published twice, resized or stocked again on restart.
+#[test]
+fn unstocked_map_storage_preserves_manual_slot() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let address = Container::Object {
+        square: [10609, 9953, 1],
+        object: 2,
+        index: 0,
+    };
+    let garment = Clothing::loot(ItemId(71004), "Belt2", &scene.definitions)?;
+    scene.db.execute(
+        "INSERT INTO stationary_containers(reset_id,x,y,z,object_index,container_index,capacity,initialized)
+         VALUES(17,10609,9953,1,2,0,1,1)", [],
+    )?;
+    scene.db.execute(
+        "INSERT INTO stationary_items(reset_id,x,y,z,object_index,container_index,item_id,record)
+         VALUES(17,10609,9953,1,2,0,71004,?1)",
+        [garment.record()],
+    )?;
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    assert!(profiles::stationary_containers(&scene.db, 17, &scene.definitions)?.is_empty());
+    let saved = profiles::discover(&mut scene.db, 17, address, &scene.definitions)?;
+    assert_eq!(saved.capacity, 1);
+    assert_eq!(saved.contents.len(), 1);
+    assert_eq!(saved.contents[0].record(), garment.record());
+    Ok(())
+}
+
+/// Two object ordinals on one appliance square have separate private views.
+///
+/// # Errors
+///
+/// Propagates fixture, request, database and delivery errors.
+///
+/// # Panics
+///
+/// Fails on a shared cache entry, inferred loot, duplicate authorization,
+/// a forged ordinal or disclosure to an observer who did not open either slot.
+#[test]
+fn unstocked_map_storage_two_ordinals() -> anyhow::Result<()> {
+    let (mut scene, mut peer) = populated()?;
+    let mut wire = transport()?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [10609.5, 9964.5, 0.0];
+    scene.hub.members.get_mut(&PEER).unwrap().position = [10609.5, 9964.5, 0.0];
+    let mut query = [
+        0x86, 0, 134, 0, 0, 4, 0, 0, 41, 113, 0, 0, 38, 236, 0, 0, 1, 0, 0,
+    ];
+    assert!(scene.hub.dispatch(OWNER, &query).is_err());
+    for (object, capacity) in [(2, 16), (3, 5)] {
+        query[16] = object;
+        let address = Container::Object {
+            square: [10609, 9964, 0],
+            object: i16::from(object),
+            index: 0,
+        };
+        scene.hub.dispatch(OWNER, &query)?;
+        resolve(&mut scene)?;
+        let empty = Packet::Add {
+            target: address,
+            groups: Vec::new(),
+        }
+        .encode()?;
+        assert_eq!(drain(&mut scene.viewer, &mut wire)?, [(1, empty)]);
+        let slot = profiles::discover(&mut scene.db, 17, address, &scene.definitions)?;
+        assert_eq!(slot.capacity, capacity);
+        assert!(slot.contents.is_empty());
+        scene.hub.dispatch(OWNER, &query)?;
+        assert!(drain(&mut scene.viewer, &mut wire)?.is_empty());
+    }
+    assert_eq!(scene.hub.items.stations.len(), 2);
+    TIMELINE.with_borrow(|events| assert_eq!(events.len(), 2));
+    assert!(drain(&mut peer, &mut transport()?)?.is_empty());
+    Ok(())
+}
+
 /// Two explorers share a single roll and the winner keeps the only item after reload.
 ///
 /// # Errors
@@ -153,6 +381,90 @@ fn stationary_automatic_loot() -> anyhow::Result<()> {
             .is_empty()
     );
     assert!(scene.saved()?.get(single.id()).is_some());
+    Ok(())
+}
+
+/// Follows a dictionary sheet through discovery, claim, reload and redeposit.
+///
+/// # Errors
+///
+/// Propagates setup, delivery, transaction and restoration errors.
+///
+/// # Panics
+///
+/// Fails on a shifted dictionary ID, reroll, early ownership or duplicated claim.
+#[test]
+fn stationary_catalog_sheet() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let registry = crate::test_registry::registry();
+    let definitions = &registry.definitions;
+    let seed = (0_i64..8192)
+        .map(|i| (i << 32) + 17)
+        .find(|seed| {
+            world::loot::roll_with_supplies(
+                seed.cast_unsigned(),
+                [10605, 9964, 1],
+                1,
+                0,
+                world::loot::Profile::Wardrobe,
+                25,
+                definitions.plain.keys(),
+            ) == ["Sheet"]
+        })
+        .unwrap();
+    scene.db.execute("UPDATE world_state SET seed=?1", [seed])?;
+    // The local Scene helper also checks saves against a minimal dictionary.
+    scene.definitions.register_plain("Sheet", 3898, 1000)?;
+    scene.hub.dispatch(OWNER, OPEN)?;
+    let (jobs, mut rx) = mpsc::channel(1);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    let Work::Explore(job) = rx.try_recv()? else {
+        panic!("expected exploration")
+    };
+    job.run(&mut scene.db, definitions);
+    scene.hub.settle(&jobs, 17, Duration::ZERO);
+    let packets = drain(&mut scene.viewer, &mut transport()?)?;
+    assert_eq!(packets.len(), 1);
+    let Packet::Add {
+        target: address,
+        groups,
+    } = Packet::decode(&packets[0].1, Source::Server)?
+    else {
+        panic!("missing catalog item")
+    };
+    assert_eq!(address, target(WARDROBE));
+    assert_eq!(groups.len(), 1);
+    let item = groups[0].item;
+    assert_eq!(item.registry, 3898);
+    assert_eq!(registry.dictionary().items[3898], "Sheet");
+    let station = Location::Stationary(WARDROBE);
+    let claim = request(1, item.id, station, Root);
+    scene.hub.dispatch(OWNER, &claim)?;
+    assert!(scene.saved()?.get(item.id).is_none());
+    scene.commit()?;
+    assert!(scene.hub.dispatch(OWNER, &claim).is_err());
+    let pulled = scene.saved()?;
+    assert_eq!(pulled.get(item.id).unwrap().garment().kind, "Base.Sheet");
+    assert!(!pulled.can_wear(item.id));
+    profiles::restore_inventory(&scene.db, 17, definitions)?;
+    assert!(
+        profiles::discover(&mut scene.db, 17, address, definitions)?
+            .contents
+            .is_empty()
+    );
+    scene
+        .hub
+        .dispatch(OWNER, &request(2, item.id, Root, station))?;
+    scene.commit()?;
+    assert!(scene.saved()?.get(item.id).is_none());
+    scene.hub.leave(OWNER);
+    profiles::restore_inventory(&scene.db, 17, definitions)?;
+    let loaded = profiles::discover(&mut scene.db, 17, address, definitions)?;
+    assert_eq!(loaded.contents.len(), 1);
+    assert_eq!(
+        loaded.contents[0].record(),
+        pulled.get(item.id).unwrap().record()
+    );
     Ok(())
 }
 

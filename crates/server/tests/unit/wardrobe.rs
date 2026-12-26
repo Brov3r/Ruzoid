@@ -2,6 +2,60 @@
 use super::starter;
 use protocol::{character::initial, create::CreatePlayer};
 
+/// Checks every approved supply against the actual admission dictionary.
+///
+/// # Errors
+///
+/// Propagates any invalid item record or failed character restoration.
+///
+/// # Panics
+///
+/// Fails if a type changes ID, gains a worn location or enters the wrong family.
+#[test]
+fn catalog_plain_records() -> anyhow::Result<()> {
+    use protocol::{
+        character::{Clothing, Inventory},
+        equipment::ItemId,
+    };
+    let registry = crate::test_registry::registry();
+    let definitions = &registry.definitions;
+    let dictionary = registry.dictionary();
+    let mut request = CreatePlayer::decode(include_bytes!(
+        "../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    request.worn.clear();
+    let save = initial(&request, [1200.5, 3400.5, 0.0], definitions)?;
+    let mut inventory = Inventory::from_character(&save, definitions)?;
+    assert_eq!(definitions.plain.keys().len(), 543);
+    for (number, key) in (1..).zip(definitions.plain.keys()) {
+        let id = ItemId(number);
+        let item = Clothing::loot(id, key, definitions)?;
+        let index = usize::try_from(item.item().registry)?;
+        assert!(index >= 55);
+        assert_eq!(&dictionary.items[index], key);
+        assert_eq!(item.record().len(), 16);
+        assert!(item.garment().location.is_empty());
+        inventory.insert(item.clone())?;
+        assert!(!inventory.can_wear(id));
+        let mut restored = Inventory::from_character(&inventory.to_character()?, definitions)?;
+        assert_eq!(restored.take(id)?.record(), item.record());
+        inventory = restored;
+    }
+    assert_eq!(inventory.to_character()?, save);
+    for key in [
+        "Axe",
+        "WaterBottle",
+        "DuctTape",
+        "Apple",
+        "CreditCard",
+        "BathTowelWet",
+        "Yarn",
+    ] {
+        assert!(Clothing::loot(ItemId(100), key, definitions).is_err());
+    }
+    Ok(())
+}
+
 /// Verifies permanent indices and the absence of body slots for plain loot.
 ///
 /// # Errors

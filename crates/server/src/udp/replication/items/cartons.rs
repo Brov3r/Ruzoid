@@ -18,14 +18,14 @@ use world::furniture::{Address, Layout, Location as Position, Package, State, sp
 /// Current changes to vanilla floor tiles, grouped by the eight-tile chunk.
 #[derive(Default)]
 pub(super) struct Changes {
-    /// World dictionary shared with login and the storage worker.
-    definitions: Option<Arc<Definitions>>,
     /// Each square has at most one difference relative to its original image.
     chunks: HashMap<[i32; 2], HashMap<Square, Body>>,
 }
 
 /// Two immutable versions compared by the worker and delivered after commit.
 pub(super) struct Change {
+    /// Admission rules used by the worker to validate both inventory snapshots.
+    pub(super) definitions: Arc<Definitions>,
     /// Current authoritative object before pickup or installation.
     pub(super) before: State,
     /// Expected revision following the transaction.
@@ -70,16 +70,6 @@ fn notification(origin: Address, square: Square, pickup: bool) -> Result<Body, E
     }
     .encode_moved_carton()?
     .into())
-}
-
-/// Creates a positive candidate identity for a server-issued furniture item.
-///
-/// The worker reserves it in the same transaction as the character. A collision
-/// fails the operation before the new item can be announced.
-fn instance() -> Result<ItemId, Error> {
-    use std::hash::{BuildHasher, RandomState};
-    let number = RandomState::new().hash_one(()) % 2_147_483_647 + 1;
-    Ok(ItemId(i32::try_from(number).map_err(|_| Error::Field)?))
 }
 
 /// Checks whether an admitted player occupies the proposed placement tile.
@@ -132,10 +122,7 @@ impl Hub {
         layout: Layout,
         definitions: Arc<Definitions>,
     ) -> Result<(), Error> {
-        let mut changes = Changes {
-            definitions: Some(definitions),
-            ..Default::default()
-        };
+        let mut changes = Changes::default();
         for state in layout.changes() {
             if state.location == Position::Placed(state.origin) {
                 continue;
@@ -152,6 +139,7 @@ impl Hub {
             }
         }
         self.items.cartons = changes;
+        self.items.definitions = Some(definitions);
         self.items.furniture = layout;
         Ok(())
     }
@@ -237,7 +225,7 @@ impl Hub {
         if !fresh(actor, reference, false) || actor.inventory.is_none() {
             return Err(Error::Field);
         }
-        let mut duration = Duration::from_secs(2);
+        let duration = Duration::from_secs(2);
         let prepared = self
             .items
             .prepare_carton(session, actor, request, duration)
@@ -250,52 +238,7 @@ impl Hub {
                 }
                 Ok(proposal)
             });
-        let mut reject = || {
-            let actor = self.members.get_mut(&session).ok_or(Error::Index)?;
-            actor.completed[0] = Some(reference);
-            Self::refuse(actor, reference, false)
-        };
-        let (accept, mut pending) = match prepared {
-            Ok(change) => change,
-            Err(error) => {
-                tracing::debug!(
-                    client_id = session.0,
-                    action = reference.0,
-                    ?error,
-                    "declined furniture operation"
-                );
-                return reject();
-            }
-        };
-        let event = pending.event;
-        if !self.events.permits(event, Edit::Duration(&mut duration)) {
-            return reject();
-        }
-        let accept = if duration == Duration::from_secs(2) {
-            accept
-        } else {
-            if !(Duration::from_millis(10)..=Duration::from_secs(30)).contains(&duration)
-                || !duration.subsec_nanos().is_multiple_of(1_000_000)
-            {
-                self.events.emit(Notice::Rejected(event));
-                return reject();
-            }
-            pending.deadline = Instant::now() + duration;
-            let player = self.members.get(&session).ok_or(Error::Index)?.id;
-            encode(Packet::TimedResult {
-                action: reference,
-                player,
-                duration: Some(i64::try_from(duration.as_millis()).map_err(|_| Error::Length)?),
-            })?
-        };
-        let actor = self.members.get(&session).ok_or(Error::Index)?;
-        if !actor.mailbox.inventory(accept, 1) {
-            self.events.emit(Notice::Rejected(event));
-            return Err(Error::Length);
-        }
-        self.items.pending.insert(session, pending);
-        self.events.emit(Notice::Started(event, duration));
-        Ok(())
+        self.approve_timed(session, reference, duration, prepared)
     }
 
     /// Publishes one durable `edit` and removes all prior view permissions.
@@ -432,6 +375,7 @@ impl Store {
         let mut next = inventory.clone();
         let mut replies = Vec::with_capacity(3);
         let root = Container::Inventory(Actor::Online(id));
+        let definitions = self.definitions.as_ref().ok_or(Error::Field)?;
         let (after, item, update) = match request.mode {
             FurnitureMode::Pickup(1) => {
                 let station = self.stations.get(&slot(square)).ok_or(Error::Index)?;
@@ -456,11 +400,7 @@ impl Store {
                     .furniture
                     .preview_pickup(before, package, &[Some(station.state.contents.len())])
                     .map_err(|_| Error::Field)?;
-                let carton = Clothing::carton(
-                    item,
-                    expected.0,
-                    self.cartons.definitions.as_deref().ok_or(Error::Field)?,
-                )?;
+                let carton = Clothing::carton(item, expected.0, definitions)?;
                 replies.push(encode(Packet::Add {
                     target: root,
                     groups: vec![Group {
@@ -517,7 +457,7 @@ impl Store {
             accept,
             Pending {
                 event,
-                reference: action,
+                reference: Some(action),
                 deadline: Instant::now() + duration,
                 next,
                 appearance: None,
@@ -525,8 +465,9 @@ impl Store {
                 visuals: None,
                 hands: None,
                 transaction: false,
-                replies,
+                replies: Replies::Items(replies),
                 transfer: Some(Transfer::Carton(Arc::new(Change {
+                    definitions: Arc::clone(definitions),
                     before,
                     after,
                     square,

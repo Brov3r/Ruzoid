@@ -7,8 +7,8 @@ playable subset. A storage operation alone does not establish client support.
 
 ## What identifies an item
 
-The [starter dictionary](../crates/server/src/wardrobe.rs) gives each type a
-stable index. Many garments can use the same type. Each individual garment
+The [world dictionary](../crates/server/src/registry.rs) gives each type a
+stable index. Many instances can use the same type. Each individual item
 has a positive instance ID unique within its world reset. A worn slot refers
 to an index in the owner's ordered inventory. A floor object has an insertion
 index local to its square. Both indices can change when a different item
@@ -37,6 +37,34 @@ attachments, repeated groups in character saves, modifiers and nested
 contents. [SyncItemFields](protocol/packets/game-149-SyncItemFields.md)
 supplies no authority to replace any of those records.
 
+## Catalog supplies
+
+The [offline generator](../tools/catalog.py) examines the full declaration
+before dropping script-only fields. A positive `plainWeightMilli` means
+the item passed the reviewed ComboItem rules and has a positive weight
+of at most 15 units with up to three decimal places. Components, unknown
+fields, creation callbacks, variable models and non-default saved color
+or wet state prevent eligibility. Build 42.23.0 has 543 such types after
+the [original 55 entries](../crates/server/src/wardrobe.rs). Some earlier
+household items also have this marker and keep their original definitions.
+
+Startup loads these short keys, signed dictionary IDs and weights from
+the embedded SQLite catalog. An ID has a single meaning across admission,
+loot, held items, nested bags, furniture transactions and restart. The
+server can issue 597 loot types including the original clothing, bag and
+household items. The generic furniture script remains exclusive to
+authorized pickup. None of the new supplies is available to the clothing
+editor. In particular, dictionary membership alone cannot grant an axe,
+food or drainable items. The [group record](protocol/packets/game-125-AddInventoryItemToContainer.md#catalog-materials-and-supplies)
+contains no weight. Every enclosing schoolbag accounts for the complete
+unequipped weight in thousandths, including a 0.01 paperclip.
+
+The [catalog test](../crates/server/tests/unit/wardrobe.rs) checks every
+approved item through the version-253 save and the actual server dictionary.
+The [stationary sheet scenario](../crates/server/tests/unit/udp/replication/items/discovery.rs)
+follows ID 3898 through a first roll, private disclosure, transfer to the
+character, restart, return to storage and another startup scan.
+
 ## Inventory packet map
 
 The groups below follow the Build 42.23.0 `PacketTypes.PacketType`
@@ -60,6 +88,15 @@ and server support separately.
 | Inventory services | [220](protocol/packets/game-220-AddItemInInventory.md) delivers a separate inventory addition. 221 inspects inventory and 224–226 request, remove or update another player's item under `InspectPlayerInventory`. [305](protocol/packets/game-305-DebugRemoveItem.md) requires `EditItem`. These permissions cannot be inferred from a requested ID. |
 | Trade | [261](protocol/packets/game-261-RequestTrading.md) requests a trade. 262 and 263 accept or reject. 264 and 265 change offers. [266](protocol/packets/game-266-TradingUIUpdateState.md) changes trade state. A displayed offer proves no committed ownership transfer. |
 | Lists and entity resources | 300 routes a grouped item list to a recipient or the reference game's item-list event. [301](protocol/packets/game-301-GameEntity.md) addresses entity components including inventory items. 302 synchronizes an entity resource. |
+
+An accepted pair can offer up to eight eligible unequipped root instances per
+side. Bags and movable cartons are excluded. Both participants have to seal
+the current offers. A change to either list clears both seals. Before the
+writer receives a finalization, loss of eligibility or range can still abort
+the exchange. Once submitted, both character updates and the
+[transfer journal](SERVER.md#trade-history) share one SQLite transaction.
+Only a successful commit authorizes inventory receipts. Test coverage uses
+two simulated sessions. The complete stock UI sequence is **UNVERIFIED**.
 
 ### Following an instance across messages
 
@@ -106,6 +143,61 @@ exercise ownership changes and SQLite rollback. [Hand tests](../crates/server/te
 check the observer projection, generation changes and release before drop.
 Other portable container types and grouped identical children remain unsupported.
 
+## In-hand crafting
+
+The [handcraft decoder](../crates/protocol/src/equipment/handcraft.rs)
+checks two matching references to a single primary inventory item. The
+tick owner discards search hints and validates the input, hands, worn
+state, recipe, capacity and candidate outputs before
+[one policy decision](EVENTS.md). A recipe key cannot execute code.
+
+Supported [recipes](protocol/packets/game-122-NetTimedAction.md#one-input-handcraft-requests)
+convert a sheet to sheet rope and back, open boxes of fishing hooks,
+adhesive bandages, tongue depressors or shotgun shells, and
+[rip clean cotton](protocol/packets/game-122-NetTimedAction.md#ripping-clean-cotton).
+For the 25 eligible garments the server selects the yield once from the
+covered parts and verified Tailoring level. Products are pristine.
+The 32-instance limit includes all descendants. Excess output causes
+a rejection with no partial result or automatic floor drop.
+
+The owner reserves the timed reference even if policy cancels it. Only
+duration can change. Client cancellation or departure before submission
+discards the candidate. At the deadline the player must still own the
+same unequipped item. The [SQLite worker](../crates/server/src/profiles/inventory/craft.rs)
+reconstructs the expected replacement and compares the entire character
+to the database, preserving independent position checkpoints. It reserves
+each new identity and retires the ingredient in the same transaction.
+After commit, the owner receives the output groups, input removal and Done.
+If any reservation fails, the whole transaction rolls back.
+
+The [owner scenarios](../crates/server/tests/unit/udp/replication/items/craft.rs)
+exercise all seven recipes, ordered policy changes, rejection, cancellation,
+departure and a collision on the final result. The returning solo client
+completed Rip Clothing on a polo and saw two usable rags. **UNVERIFIED** —
+live completion of other recipes, ingredient provenance and filter-life mod data. No skill
+awards, workbench inputs, dirty materials or arbitrary callbacks are
+implemented by this path.
+
+## Moving two simple items
+
+The stock client's [two-entry transfer](protocol/packets/game-120-ItemTransaction.md#two-rags-in-one-transaction)
+reserves the entire disclosed slot once. Both loose items must belong to
+one direct parent. Only equal canonical types among the ten household goods
+and 543 [catalog supplies](#catalog-supplies) qualify. No other dictionary
+type, wearable item, carton or bag qualifies. Duration uses one item's
+trusted weight in thousandths, bounded to 10–3000 milliseconds. The slot
+budget continues to count instances. A held item, a partial fit, duplicated ID or mixed
+selection fails before acceptance. The worker compares the entire old
+save and slot, then commits the two changes together. The owner gets
+ordered per-instance removals and additions. Other viewers see only
+the public slot changes. Neither side sees a partially committed pair.
+
+After a restart the same stock client put Rag (2) into a cupboard and
+retrieved both with Grab All. The original IDs stayed in order. The
+inventory lost 0.20 weight and the cupboard gained 0.20, then both
+returned to their original weights. Other simple types and a second live
+observer remain **UNVERIFIED** with the stock client.
+
 ## Bags on the ground
 
 The server accepts [a direct child transfer](protocol/packets/game-120-ItemTransaction.md)
@@ -134,9 +226,9 @@ and reload, and the official action duration are **UNVERIFIED**.
 
 ## Stationary containers and initial loot
 
-An [embedded address set](../tools/map-discovery.md) identifies 220,260
-candidate slots on 202,124 distinct tiles in the Build 42.23.0 base world.
-There are 209,661 primary and 10,599 secondary slots. The server searches
+An [embedded address set](../tools/map-discovery.md) identifies 266,875
+candidate slots on 243,055 distinct tiles in the Build 42.23.0 base world.
+There are 256,276 primary and 10,599 secondary slots. The server searches
 read-only records by X, Y, Z, object index and container index. No item
 instances, room names, assets or original chunk data are in the records.
 The executable needs no external catalog, map reader or game installation.
@@ -145,6 +237,22 @@ resolves changes to supported boxes, crates and small chests before base lookup.
 stack can have multiple independent storage keys on one tile. The server
 can authorize access to each slot but never moves a stacked object.
 Ambiguous tiles and unsupported objects are skipped.
+
+The [additional storage](protocol/packets/game-134-RequestItemsForContainer.md#additional-stationary-storage)
+index marks 46,615 primary slots without a loot rule. They begin
+empty even in rooms that specialize other Storage slots. A player can
+deposit items and retrieve them through the usual transfers. Existing
+saved capacities and contents take priority. If an older save has loose
+items on the same square, collect them before opening the container.
+The [appliance subset](protocol/packets/game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices)
+supports storage in ovens, microwaves, wood stoves and barbecues.
+Opening these compartments does not activate the appliance or cook food.
+
+The [static reach index](../tools/map-discovery.md#interaction-masks) checks
+confirmed walls in addition to distance and floor, including both ends of a
+diagonal. The tick rechecks reach after movement before disclosure and
+transfer submission. The test applies to the current furniture position.
+It is a validation step in the existing action and fires no separate event.
 
 On a valid [134 request](protocol/packets/game-134-RequestItemsForContainer.md)
 the tick authorizes each viewer once. Up to 64 distinct cold requests may be
@@ -163,8 +271,13 @@ from the full world seed and address. The storage and room profile determines
 the empty chance, maximum draw count and relative item weights. Rolls sample
 without replacement and respect the server capacity. Ten stocked profiles
 cover wardrobes, dressers, school and gym lockers, clothing stores, general
-storage, offices, laundry, kitchens and bathrooms. The 54 possible types are
+storage, offices, laundry, kitchens and bathrooms. The original 54 types are
 43 garments, one schoolbag and [ten household goods](protocol/packets/game-125-AddInventoryItemToContainer.md#plain-household-items).
+An independent version-one supply draw can replace the first item with
+a room-appropriate [catalog supply](#catalog-supplies). General storage
+also has a chance to draw from the complete approved supply list. This
+preserves empty slots, counts and capacity prefixes. Existing initialized
+containers are never rolled again.
 Refrigerators and freezers start empty. Food, weapons, spoilage, item condition
 variation, liquid-bearing loot and automatic refill are outside this version.
 The distribution is specific to Ruzoid. Changes to weights affect only

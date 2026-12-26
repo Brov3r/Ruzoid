@@ -20,6 +20,8 @@ pub(crate) struct Content {
     pub(crate) fishing: Vec<u8>,
     /// Trusted base clothing and skill metadata.
     pub(crate) definitions: std::sync::Arc<Definitions>,
+    /// Catalog choices validated at character creation and recovery.
+    pub(crate) editor: std::sync::Arc<crate::registry::Editor>,
     /// Effective spawn points after applying operator rules.
     pub(crate) spawns: Vec<(String, Vec<world::Profession>)>,
     /// Saved world key for all profile queries.
@@ -32,6 +34,14 @@ pub(crate) struct Content {
 
 /// Read-only world data shared across the UDP loop.
 pub(crate) struct Prepared {
+    /// Persistent item identifiers used by the installed passenger vehicle.
+    pub(crate) car_parts: crate::vehicles::sedan::Bindings,
+    /// Catalog labels for bounded action diagnostics.
+    pub(crate) actions: std::sync::Arc<crate::registry::ActionNames>,
+    /// Pre-encoded table lamp states from the embedded catalog.
+    pub(crate) lamps: std::sync::Arc<[crate::registry::Lamp]>,
+    /// Model and component names shared with the fleet loader before admission.
+    pub(crate) vehicles: std::sync::Arc<world::vehicles::Catalog>,
     /// The four spawn messages and connection details.
     pub(crate) setup: Bootstrap,
     /// Resources requested after the user finishes profile selection.
@@ -78,6 +88,7 @@ pub(crate) fn restore(db: &Connection) -> anyhow::Result<World> {
 fn public_options(settings: &Settings, capacity: u8, world: &World) -> Vec<(String, String)> {
     let auth = settings.auth;
     [
+        ("AllowCoop", "false".into()),
         ("AllowNonAsciiUsername", auth.allow_non_ascii.to_string()),
         ("DefaultPort", settings.port.to_string()),
         ("DoLuaChecksum", "false".into()),
@@ -96,6 +107,11 @@ fn public_options(settings: &Settings, capacity: u8, world: &World) -> Vec<(Stri
         ("WorkshopItems", String::new()),
     ]
     .into_iter()
+    .chain(
+        settings
+            .faction_map
+            .then(|| ("MapRemotePlayerVisibility", "2".to_owned())),
+    )
     .map(|(key, value)| (key.to_owned(), value))
     .collect()
 }
@@ -137,7 +153,8 @@ fn bind_dictionary(db: &Connection, reset: i32, dictionary: &[u8]) -> anyhow::Re
 
 /// Prepares all initial game messages from `settings` and the validated `registry`.
 ///
-/// The startup thread restores the world from `db` before entering Tokio.
+/// The startup thread opens the embedded map indexes and restores the
+/// world from `db` before entering Tokio.
 ///
 /// # Errors
 ///
@@ -148,10 +165,9 @@ pub(crate) fn prepare(
     db: &Connection,
     registry: &Registry,
 ) -> anyhow::Result<Prepared> {
+    world::storage::prepare().context("open embedded map indices")?;
     let mut spawns = world::regions();
     world::apply_spawns(&mut spawns, &settings.spawn)?;
-    // Registration does not authorize new grants, containers or save formats.
-    let (_, definitions) = crate::wardrobe::world_dictionary()?;
     let sandbox = [
         ("StartYear", "1"),
         ("StartMonth", "7"),
@@ -191,7 +207,8 @@ pub(crate) fn prepare(
         resources: Resources::new(u64::from(world.reset_id.unsigned_abs()), &[])?,
         station: Service::Radio.reply(world.frequency, world.reset_id)?,
         fishing: Service::Fishing.reply(world.frequency, world.reset_id)?,
-        definitions: std::sync::Arc::new(definitions),
+        definitions: registry.definitions.clone(),
+        editor: registry.editor.clone(),
         spawns,
         reset_id: world.reset_id,
         frequency: world.frequency,
@@ -204,6 +221,10 @@ pub(crate) fn prepare(
         "world dictionary bound"
     );
     Ok(Prepared {
+        car_parts: crate::vehicles::sedan::bindings(registry.dictionary().items)?,
+        actions: registry.actions.clone(),
+        lamps: registry.lamps.clone(),
+        vehicles: registry.vehicles.clone(),
         setup: Bootstrap {
             regions,
             details,

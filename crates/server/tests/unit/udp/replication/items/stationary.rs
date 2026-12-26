@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "pairs.rs"]
+mod pairs;
+
 /// Authoritative test slot at the sanitized N transfer location.
 const KEY: StationKey = StationKey {
     square: TILE,

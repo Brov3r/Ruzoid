@@ -36,6 +36,36 @@ pub(super) struct Job {
 
 /// Bounded serial work for a single SQLite owner.
 pub(super) enum Work {
+    /// Apply one authenticated public map change for the current reset.
+    Symbol(
+        /// Checked operation with a single receipt for the simulation owner.
+        super::replication::symbols::Job,
+    ),
+    /// Load or update one authenticated viewer's hidden map authors.
+    Authors(
+        /// World-scoped account operation with one private completion channel.
+        super::replication::authors::Job,
+    ),
+    /// Update one enabled intact pane or its attached curtain.
+    Opening(
+        /// Checked transition with a private result channel.
+        super::replication::windows::openings::Job,
+    ),
+    /// Change one authoritative unlocked door under a checked revision.
+    Door(
+        /// Checked transition with a private result channel.
+        super::replication::windows::doors::Job,
+    ),
+    /// Persist one window and its paired glass under the active reset.
+    Window(
+        /// Checked proposal with a private result channel.
+        super::replication::windows::Job,
+    ),
+    /// Store both inventories with their itemized history.
+    Trade(
+        /// Immutable proposal and one private result channel.
+        super::replication::trading::Job,
+    ),
     /// Store an authenticated creation under a world-specific uniqueness constraint.
     Faction(
         /// Validated owner and final name with a private completion channel.
@@ -70,8 +100,14 @@ pub(super) enum Work {
     Positions {
         /// World that owns every entry in this batch.
         reset_id: i32,
+        /// Cumulative active real time, including earlier runs.
+        elapsed: Duration,
         /// Last validated tile and floor for each changed primary character.
         positions: HashMap<PlayerId, [f32; 3]>,
+        /// Absolute survivor clocks for departed characters only.
+        survival: HashMap<PlayerId, crate::profiles::Survival>,
+        /// Updated vehicle to save atomically with the passengers.
+        sedan: Option<crate::vehicles::sedan::Saved>,
     },
     /// One acknowledged world entry, independent of the lifetime of the socket.
     Visit {
@@ -86,14 +122,40 @@ pub(super) enum Work {
 ///
 /// `db` and the password engine are never accessed on the async socket thread.
 /// `policy` and the world item `definitions` are fixed for the listener lifetime.
+/// Returns true only if every world and character checkpoint succeeded.
 pub(super) fn work(
     mut db: Connection,
     policy: Auth,
     mut jobs: mpsc::Receiver<Work>,
     definitions: &protocol::character::Definitions,
-) {
+) -> bool {
+    let mut saved_all = true;
     while let Some(work) = jobs.blocking_recv() {
         let mut job = match work {
+            Work::Symbol(request) => {
+                request.run(&mut db);
+                continue;
+            }
+            Work::Authors(request) => {
+                request.run(&db);
+                continue;
+            }
+            Work::Door(request) => {
+                request.run(&mut db);
+                continue;
+            }
+            Work::Opening(request) => {
+                request.run(&mut db);
+                continue;
+            }
+            Work::Window(request) => {
+                request.run(&mut db);
+                continue;
+            }
+            Work::Trade(request) => {
+                request.run(&mut db);
+                continue;
+            }
             Work::Faction(request) => {
                 request.run(&db);
                 continue;
@@ -118,9 +180,16 @@ pub(super) fn work(
             Work::Positions {
                 reset_id,
                 positions,
+                elapsed,
+                survival,
+                sedan,
             } => {
-                if let Err(error) = checkpoint(&mut db, reset_id, positions) {
-                    tracing::error!(%error, "position checkpoint failed");
+                match checkpoint(&mut db, reset_id, elapsed, positions, survival, sedan) {
+                    Ok(complete) => saved_all &= complete,
+                    Err(error) => {
+                        saved_all = false;
+                        tracing::error!(%error, reset_id, active_ms = %elapsed.as_millis(), "world checkpoint failed");
+                    }
                 }
                 continue;
             }
@@ -149,11 +218,14 @@ pub(super) fn work(
             tracing::debug!("session ended before login result");
         }
     }
+    saved_all
 }
 
-/// Persists validated `positions` for `reset_id` in one transaction on `db`.
+/// Persists validated `positions` and active `elapsed` time for `reset_id` together on `db`.
 ///
-/// An inconsistent character is reported individually so other players can still save.
+/// Saves the optional `sedan` pose in the same transaction and departed `survival` clocks after positions. An inconsistent
+/// character is reported individually so other players can still save. Returns
+/// false if any individual write failed despite a successful commit.
 ///
 /// # Errors
 ///
@@ -161,29 +233,46 @@ pub(super) fn work(
 fn checkpoint(
     db: &mut Connection,
     reset_id: i32,
+    elapsed: Duration,
     positions: HashMap<PlayerId, [f32; 3]>,
-) -> anyhow::Result<()> {
+    survival: HashMap<PlayerId, crate::profiles::Survival>,
+    sedan: Option<crate::vehicles::sedan::Saved>,
+) -> anyhow::Result<bool> {
     let tx = db.transaction()?;
+    super::calendar::save(&tx, reset_id, elapsed)?;
+    if let Some(car) = sedan {
+        car.save(&tx, reset_id)?;
+    }
+    let mut complete = true;
     let mut saved = 0usize;
     for (player, position) in positions {
         match crate::profiles::save_position(&tx, player, reset_id, position) {
             Ok(()) => saved += 1,
             Err(error) => {
+                complete = false;
                 tracing::error!(%error, player_id=player.0, "character position not saved")
             }
         }
     }
+    for (player, clock) in survival {
+        if let Err(error) = clock.save(&tx, player, reset_id) {
+            complete = false;
+            tracing::error!(%error, player_id=player.0, reset_id, "survival clock not saved");
+        }
+    }
     tx.commit()?;
     tracing::debug!(saved, "character positions committed");
-    Ok(())
+    Ok(complete)
 }
 
 /// Game lifecycle independent of RakNet phase. Removing a peer releases its slot.
 #[derive(Default)]
 pub(super) enum Admission {
-    /// Waiting for one game Login.
+    /// Waiting for one game Login or a standalone status probe.
     #[default]
     Waiting,
+    /// Already answered the unauthenticated probe. No game admission is possible.
+    Probed,
     /// Slot and canonical name reserved until the worker responds.
     Checking {
         /// Exact spelling, checked by the account worker before promoting the peer.
@@ -402,6 +491,48 @@ impl Gate {
 
 /// Game transition actions on the transport owner.
 impl Peer {
+    /// Answers one pre-login status probe using the confirmed transport count.
+    ///
+    /// The address in `body` is opaque. The count `connected` includes this
+    /// peer and `capacity` is the configured maximum number of players.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid framing, excessive address lengths, impossible counters
+    /// or a failed transport send. No address enters logs or account storage.
+    pub(super) fn answer_probe(
+        &mut self,
+        body: &[u8],
+        connected: usize,
+        capacity: usize,
+    ) -> Result<Vec<Vec<u8>>, SessionError> {
+        use protocol::reference::{self, Direction, Value};
+        if !matches!(self.admission, Admission::Waiting)
+            || !matches!(body, [0x86, 0, 116, ..])
+            || body.len() > 260
+        {
+            return Err(SessionError::Unexpected);
+        }
+        let fields =
+            reference::decode(body, Direction::Client).map_err(|_| SessionError::Mismatch)?;
+        let [Value::Utf(label)] = fields.as_slice() else {
+            return Err(SessionError::Mismatch);
+        };
+        if label.is_empty() || label.chars().any(char::is_control) {
+            return Err(SessionError::Mismatch);
+        }
+        let count = i32::try_from(connected).map_err(|_| SessionError::Limit)?;
+        let limit = i32::try_from(capacity).map_err(|_| SessionError::Limit)?;
+        let response = reference::encode(
+            116,
+            Direction::Server,
+            &[Value::Utf(label), Value::I32(count), Value::I32(limit)],
+        )
+        .map_err(|_| SessionError::Mismatch)?;
+        self.admission = Admission::Probed;
+        self.session.send_with(&response, Mode::Unreliable, None)
+    }
+
     /// Sends `reason` once and reserves a bounded interval for delivery feedback.
     ///
     /// # Errors
@@ -442,6 +573,11 @@ impl Peer {
                 }
             }
             Admission::Authorized { .. } => {}
+            Admission::Probed => {
+                if now >= self.login_deadline {
+                    return self.session.kick();
+                }
+            }
             _ if now >= self.login_deadline => {
                 tracing::debug!(stage = self.progress(), "login deadline expired");
                 return self.deny(Reject::Denied);

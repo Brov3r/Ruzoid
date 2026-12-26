@@ -10,7 +10,7 @@ use net::{Mode, ReceiptId, Session, SessionError};
 use protocol::{
     climate::Snapshot,
     connect::{self, Incoming},
-    connected::{BareHandsId, ConnectedPlayer, GameTime, OnlineId},
+    connected::{ConnectedPlayer, GameTime, OnlineId},
     movement,
     raknet::Channel,
     welcome,
@@ -96,7 +96,12 @@ impl Entry {
             visit: None,
         } = self
         {
-            match movement::Motion::decode(body) {
+            let report = if body.starts_with(&[0x86, 0, 14]) {
+                movement::Motion::decode_unreliable(body)
+            } else {
+                movement::Motion::decode(body)
+            };
+            match report {
                 Ok(update) => membership.animate(update),
                 Err(error) => tracing::trace!(%error, length=body.len(), "discarded player update"),
             }
@@ -115,13 +120,7 @@ impl Entry {
         match body {
             [0x86, 0, 1..=5, ..] => Err(SessionError::Unexpected),
             [0x86, 0, 6 | 41 | 100 | 194 | 209 | 210, ..] => Ok(true),
-            [0x86, hi, lo, ..] => {
-                tracing::trace!(
-                    packet_id = u16::from_be_bytes([*hi, *lo]),
-                    "unsupported game message"
-                );
-                Ok(false)
-            }
+            [0x86, _, _, ..] => Ok(false),
             _ => Err(SessionError::Unexpected),
         }
     }
@@ -170,7 +169,8 @@ impl Entry {
 
     /// Emits initial chat, player and climate records once the game loop accepts `context`.
     ///
-    /// Uses the authoritative `position` and appends datagrams from `session`
+    /// Uses the authoritative `position` and saved survival `hours` for entry.
+    /// Once published, the simulation owns the clock. Append datagrams from `session`
     /// to `out`. Channel membership precedes the welcome message.
     /// No response is produced during pending ticks.
     ///
@@ -182,6 +182,7 @@ impl Entry {
         &mut self,
         context: &Context<'_>,
         position: [f32; 3],
+        hours: Option<f64>,
         session: &mut Session,
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), SessionError> {
@@ -203,20 +204,23 @@ impl Entry {
             context.content.frequency,
             context.content.last_wipe,
         )?;
-        let lighting = initial_climate(time.hour)
-            .encode()
-            .map_err(|_| SessionError::Mismatch)?;
+        let sky = climate(&time, context.content.reset_id);
+        let weather = entry_weather(elapsed, &time, &sky)?;
+        let lighting = sky.encode().map_err(|_| SessionError::Mismatch)?;
         let response = ConnectedPlayer {
             online_id,
             // Reserve negative session-local IDs below -1, outside the
             // nonnegative range assigned to inventory items at creation.
-            bare_hands: BareHandsId(-2 - i32::from(online_id.0)),
+            bare_hands: super::replication::bare_hands(online_id),
             position,
             username: context.username,
             time,
-            hours_survived: 0.0,
+            hours_survived: hours.ok_or(SessionError::Mismatch)?,
         }
-        .encode()
+        .encode_with_safety(protocol::connected::Safety {
+            enabled: membership.safety_enabled,
+            ..Default::default()
+        })
         .map_err(|_| SessionError::Mismatch)?;
         let visit = Visit {
             capacity: context.gate.reserve_visit()?,
@@ -241,6 +245,7 @@ impl Entry {
         for message in [server, active, ready] {
             out.extend(session.send(&message, Some(Channel(0)))?);
         }
+        out.extend(session.send(&weather, None)?);
         out.extend(session.send_with(&response, Mode::Ordered(Channel(0)), Some(CONNECTED))?);
         let role = protocol::services::user_role(online_id).map_err(|_| SessionError::Mismatch)?;
         out.extend(session.send(&role, Some(Channel(0)))?);
@@ -291,6 +296,85 @@ impl Entry {
         }
         Ok(false)
     }
+}
+
+/// Builds the entry weather for `elapsed` real time, local `time` and dry `sky`.
+///
+/// The world begins at 09:00. The same sixteen-fold clock drives every
+/// ten-minute tick and each local midnight, including after a restart.
+///
+/// # Errors
+///
+/// Rejects a counter outside the signed wire range or an invalid climate field.
+fn entry_weather(
+    elapsed: Duration,
+    time: &GameTime,
+    sky: &Snapshot,
+) -> Result<Vec<u8>, SessionError> {
+    use protocol::reference::{
+        self, Direction,
+        Value::{Bool, F32, I32, U8, Utf},
+    };
+    let periods = elapsed.as_millis() * 16 / 600_000;
+    let counter = |n| i32::try_from(n).map(I32).map_err(|_| SessionError::Limit);
+    let minimum = 57.0 - 24.0 * sky.fog_intensity;
+    let maximum = minimum + 12.0 + 21.0 * sky.daylight_strength * (1.0 - sky.fog_intensity);
+    reference::encode(
+        188,
+        Direction::Server,
+        &[
+            U8(12),
+            U8(3),
+            Bool(false),
+            F32(0.),
+            F32(0.24),
+            F32(1.),
+            F32(minimum),
+            F32(maximum),
+            Utf("sunny"),
+            counter(periods / 288)?,
+            counter(periods % 288)?,
+            counter((periods + 54) / 144)?,
+            U8(0),
+            U8(0),
+            F32(time.hour),
+        ],
+    )
+    .map_err(|_| SessionError::Mismatch)
+}
+
+/// Samples the dry weather in world `reset` at validated local `time`.
+///
+/// Calendar keys remain stable across shutdown and are independent of join order.
+pub(super) fn climate(time: &GameTime, reset: i32) -> Snapshot {
+    let mut sky = initial_climate(time.hour);
+    let date = time
+        .year
+        .wrapping_mul(372)
+        .wrapping_add(time.month * 31 + time.day);
+    let mut seed = reset.cast_unsigned() ^ date.cast_unsigned().wrapping_mul(0x9E37_79B9);
+    let mut sample = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f32::from(seed.to_be_bytes()[0]) / 255.0
+    };
+    let cover = sample();
+    let breeze = sample();
+    let moisture = sample();
+    let angle = sample() * 2.0 - 1.0;
+    let afternoon = (time.hour * std::f32::consts::PI / 24.0).sin().powi(2);
+    let fog = ((moisture - 0.7) * 2.0).max(0.0);
+    let morning = (1.0 - (time.hour - 6.0).abs() / 3.0).max(0.0);
+    sky.day_do_fog = fog > 0.0;
+    sky.day_fog_strength = fog;
+    sky.fog_intensity = fog * morning;
+    sky.wind_intensity = 0.1 + breeze * afternoon * 0.55;
+    sky.wind_power = sky.wind_intensity;
+    sky.wind_angle_intensity = angle * afternoon;
+    sky.humidity = 0.45 + moisture * 0.45 * (1.0 - afternoon);
+    sky.cloud_intensity = 0.1 + cover * afternoon * 0.65;
+    sky.temperature += afternoon * (3.0 * breeze - 4.0 * cover);
+    sky.view_distance *= 1.0 - 0.55 * sky.fog_intensity;
+    sky
 }
 
 /// Builds the clear-weather entry snapshot at fractional local `hour` in `0..24`.

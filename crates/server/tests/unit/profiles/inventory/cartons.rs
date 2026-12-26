@@ -91,7 +91,15 @@ fn carton_round_trip_preserves_origin_and_version() -> anyhow::Result<()> {
     let owner = PACKAGE.owner;
     let position = [10608.25, 9964.25, 1.0];
     save_position(&db, owner, 17, position)?;
-    replace_carton(&mut db, owner, 17, &empty, &full, base, held)?;
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &empty,
+        &full,
+        (base, held),
+        &definitions,
+    )?;
     assert!(reserve(&db, 17, ItemId(PACKAGE.item)).is_err());
     restore_inventory(&db, 17, &definitions)?;
     let layout = restore_cartons(&db, 17)?;
@@ -118,14 +126,22 @@ fn carton_round_trip_preserves_origin_and_version() -> anyhow::Result<()> {
             17,
             &empty,
             &second.to_character()?,
-            base,
-            rival
+            (base, rival),
+            &definitions
         )
         .is_err()
     );
     assert_eq!(load_character(&db, PlayerId(2), 17)?.unwrap().bytes, empty);
     reserve(&db, 17, ItemId(513))?;
-    replace_carton(&mut db, owner, 17, &full, &empty, held, placed)?;
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &full,
+        &empty,
+        (held, placed),
+        &definitions,
+    )?;
     reserve(&db, 17, ItemId(PACKAGE.item))?;
     restore_inventory(&db, 17, &definitions)?;
     let mut layout = restore_cartons(&db, 17)?;
@@ -134,9 +150,36 @@ fn carton_round_trip_preserves_origin_and_version() -> anyhow::Result<()> {
     assert!(layout.held(PACKAGE).is_none());
     let carried = layout.pick_up(placed, PACKAGE, &[Some(0)])?;
     let home = layout.place(carried, PACKAGE, HOME)?;
-    replace_carton(&mut db, owner, 17, &empty, &full, placed, carried)?;
-    replace_carton(&mut db, owner, 17, &full, &empty, carried, home)?;
-    assert!(replace_carton(&mut db, owner, 17, &empty, &full, base, held).is_err());
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &empty,
+        &full,
+        (placed, carried),
+        &definitions,
+    )?;
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &full,
+        &empty,
+        (carried, home),
+        &definitions,
+    )?;
+    assert!(
+        replace_carton(
+            &mut db,
+            owner,
+            17,
+            &empty,
+            &full,
+            (base, held),
+            &definitions
+        )
+        .is_err()
+    );
     assert_eq!(restore_cartons(&db, 17)?.at(HOME), Some(home));
     assert_eq!(load_character(&db, owner, 17)?.unwrap().position, position);
     Ok(())
@@ -153,11 +196,16 @@ fn carton_round_trip_preserves_origin_and_version() -> anyhow::Result<()> {
 /// Fails if a rejected transition changes either owner or loses a reservation.
 #[test]
 fn carton_move_conflicts_roll_back_both_owners() -> anyhow::Result<()> {
+    let (_, definitions) = crate::wardrobe::world_dictionary()?;
     let (mut db, empty, full) = setup()?;
     let (base, held, placed) = moves()?;
     let owner = PACKAGE.owner;
-    let pickup = |db: &mut Connection| replace_carton(db, owner, 17, &empty, &full, base, held);
-    let place = |db: &mut Connection| replace_carton(db, owner, 17, &full, &empty, held, placed);
+    let pickup = |db: &mut Connection| {
+        replace_carton(db, owner, 17, &empty, &full, (base, held), &definitions)
+    };
+    let place = |db: &mut Connection| {
+        replace_carton(db, owner, 17, &full, &empty, (held, placed), &definitions)
+    };
     let deposit = "INSERT INTO stationary_items
         (reset_id,x,y,z,object_index,container_index,item_id,record)
         VALUES(17,10608,9964,1,1,0,27,zeroblob(8))";
@@ -167,8 +215,30 @@ fn carton_move_conflicts_roll_back_both_owners() -> anyhow::Result<()> {
     db.execute(deposit, [])?;
     assert!(pickup(&mut db).is_err());
     db.execute("DELETE FROM stationary_items", [])?;
-    assert!(replace_carton(&mut db, PlayerId(2), 17, &empty, &full, base, held).is_err());
-    assert!(replace_carton(&mut db, owner, 17, &empty, &empty, base, held).is_err());
+    assert!(
+        replace_carton(
+            &mut db,
+            PlayerId(2),
+            17,
+            &empty,
+            &full,
+            (base, held),
+            &definitions
+        )
+        .is_err()
+    );
+    assert!(
+        replace_carton(
+            &mut db,
+            owner,
+            17,
+            &empty,
+            &empty,
+            (base, held),
+            &definitions
+        )
+        .is_err()
+    );
     reserve(&db, 17, ItemId(PACKAGE.item))?;
     assert!(pickup(&mut db).is_err());
     assert_eq!(load_character(&db, owner, 17)?.unwrap().bytes, empty);
@@ -218,12 +288,28 @@ fn carton_recovery_checks_identity_and_active_tile() -> anyhow::Result<()> {
     let (_, definitions) = crate::wardrobe::world_dictionary()?;
     let (base, held, placed) = moves()?;
     let owner = PACKAGE.owner;
-    replace_carton(&mut db, owner, 17, &empty, &full, base, held)?;
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &empty,
+        &full,
+        (base, held),
+        &definitions,
+    )?;
     db.execute("UPDATE cartons SET owner_id=2", [])?;
     assert!(restore_inventory(&db, 17, &definitions).is_err());
     db.execute("UPDATE cartons SET owner_id=1", [])?;
     assert!(reserve(&db, 17, ItemId(PACKAGE.item)).is_err());
-    replace_carton(&mut db, owner, 17, &full, &empty, held, placed)?;
+    replace_carton(
+        &mut db,
+        owner,
+        17,
+        &full,
+        &empty,
+        (held, placed),
+        &definitions,
+    )?;
     assert!(
         db.execute(
             "INSERT INTO stationary_containers

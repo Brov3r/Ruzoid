@@ -1,5 +1,7 @@
 //! Ruzoid's append-only item identifiers for Build 42.23.0.
+use anyhow::{Context, ensure};
 use protocol::character::{Benefits, Definitions, HOUSEHOLD_ITEMS};
+use rusqlite::Connection;
 
 /// Container type reserved for inventories and unavailable as an editor garment.
 const SCHOOLBAG: &str = "Bag_Schoolbag";
@@ -151,6 +153,130 @@ pub(crate) fn world_dictionary() -> anyhow::Result<(Vec<String>, Definitions)> {
     );
     names.push("Moveable".to_owned());
     Ok((names, defs))
+}
+
+/// Projects the verified Build 42.23.0 ComboItem subset into `definitions`.
+///
+/// The immutable `catalog` supplies indices, weights and full condition. The
+/// first 55 indices already have dedicated editor, household or carton rules.
+/// The offline generator only marks records without callbacks, variable
+/// models, component state or other unsupported saved fields.
+///
+/// # Errors
+///
+/// Fails startup on a malformed key, an unsupported precision, an ambiguous
+/// index, a missing entry or a database error. Discard partial definitions.
+pub(crate) fn load_plain(
+    catalog: &Connection,
+    definitions: &mut Definitions,
+) -> anyhow::Result<()> {
+    let mut statement = catalog.prepare(
+        "SELECT substr(name,6), id, properties->>'plainWeightMilli',
+                abs((properties->>'Weight')*1000 - (properties->>'plainWeightMilli')) < 0.000001,
+                coalesce(properties->>'ConditionMax', 10)
+         FROM catalog
+         WHERE kind='item' AND id>=55 AND name GLOB 'Base.*'
+           AND properties->>'ItemType'='base:normal'
+           AND properties->>'plainWeightMilli' BETWEEN 1 AND 15000
+         ORDER BY name",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        ensure!(
+            row.get::<_, bool>(3)?,
+            "unsupported weight precision for {key}"
+        );
+        definitions
+            .register_plain_with_condition(&key, row.get(1)?, row.get(2)?, row.get(4)?)
+            .with_context(|| format!("invalid plain item {key}"))?;
+    }
+    let count = definitions.plain.keys().len();
+    ensure!(
+        count == 543,
+        "unexpected Build 42.23.0 plain item count {count}"
+    );
+    // The alarm's version-253 suffix cannot use the plain supply record.
+    let alarm: i16 = catalog.query_row(
+        "SELECT id FROM catalog WHERE kind='item' AND name='Base.AlarmClock2'
+           AND properties->>'ItemType'='base:alarmclock' AND properties->>'Weight'=1
+           AND properties->>'plainWeightMilli' IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        alarm == 77
+            && !definitions.clothing.values().any(|entry| entry.0 == alarm)
+            && definitions
+                .clothing
+                .insert("AlarmClock2".into(), (alarm, String::new(), String::new()))
+                .is_none(),
+        "invalid AlarmClock2 registration"
+    );
+    for (key, expected, weight, delta) in [
+        ("HandTorch", 1927_i16, 0.5, 0.006),
+        ("Torch", 4535_i16, 1.0, 0.007),
+    ] {
+        let id: i16 = catalog.query_row(
+            "SELECT id FROM catalog WHERE kind='item' AND name='Base.' || ?1
+               AND properties->>'ItemType'='base:drainable'
+               AND properties->>'Weight'=?2 AND properties->>'UseDelta'=?3
+               AND properties->>'ActivatedItem'=1 AND properties->>'KeepOnDeplete'=1
+               AND properties->>'DisappearOnUse'=0 AND properties->>'ReplaceOnDeplete' IS NULL
+               AND coalesce(properties->>'UseWhileEquipped',1)=1
+               AND coalesce(properties->>'UseWhileUnequipped',0)=0
+               AND properties->>'plainWeightMilli' IS NULL",
+            rusqlite::params![key, weight, delta],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            id == expected
+                && !definitions.clothing.values().any(|entry| entry.0 == id)
+                && definitions
+                    .clothing
+                    .insert(key.into(), (id, String::new(), String::new()))
+                    .is_none(),
+            "invalid light registration for {key}"
+        );
+    }
+    // BloodClothingType sums each configured group, including inherited parts.
+    // Only the five groups present on pristine starter cotton are reviewed.
+    let mut cotton = catalog.prepare(
+        "SELECT id, substr(name,6),
+             (SELECT sum(CASE value
+                 WHEN 'ShirtNoSleeves' THEN 3 WHEN 'Shirt' THEN 5
+                 WHEN 'ShirtLongSleeves' THEN 7 WHEN 'ShortsShort' THEN 3
+                 WHEN 'Trousers' THEN 5 ELSE -100 END)
+              FROM json_each(properties, '$.BloodLocation'))
+         FROM catalog
+         WHERE kind='item' AND id<43
+           AND properties->>'ItemType'='base:clothing'
+           AND properties->>'FabricType'='Cotton'
+           AND EXISTS (SELECT 1 FROM json_each(properties, '$.Tags')
+                       WHERE value='base:ripclothingcotton')
+           AND NOT EXISTS (SELECT 1 FROM json_each(properties, '$.Tags')
+                           WHERE value='base:buckle')",
+    )?;
+    let mut garments = cotton.query([])?;
+    while let Some(row) = garments.next()? {
+        let id = row.get(0)?;
+        let key: String = row.get(1)?;
+        let parts: u8 = row.get(2)?;
+        ensure!(
+            (2..=10).contains(&parts)
+                && definitions
+                    .clothing
+                    .get(&key)
+                    .is_some_and(|entry| entry.0 == id)
+                && definitions.cotton_parts.insert(id, parts).is_none(),
+            "invalid cotton garment {key}"
+        );
+    }
+    ensure!(
+        definitions.cotton_parts.len() == 25,
+        "unexpected cotton garment count"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

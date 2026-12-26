@@ -1,8 +1,31 @@
 //! Timed equipment actions from client messages through SQLite and ordered delivery.
+#[path = "items/activities.rs"]
+mod activities;
+#[path = "items/alarms.rs"]
+mod alarm_tests;
+
 #[path = "items/bags.rs"]
 mod bags;
+#[path = "items/bandages.rs"]
+mod bandages;
+#[path = "items/cargo.rs"]
+mod cargo_tests;
+#[path = "items/craft.rs"]
+mod craft_tests;
+#[path = "items/fields.rs"]
+mod fields;
+#[path = "items/glass.rs"]
+mod glass_tests;
 #[path = "items/hands.rs"]
 mod hands;
+#[path = "items/lights.rs"]
+mod light_tests;
+#[path = "items/placement.rs"]
+mod placement_tests;
+#[path = "items/solo.rs"]
+mod solo;
+#[path = "items/windows.rs"]
+mod windows;
 
 use super::super::Viewer;
 use super::*;
@@ -586,6 +609,57 @@ fn suppress_pending_correction() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A structurally valid action on an unowned item gets a private refusal.
+///
+/// # Errors
+///
+/// Propagates fixture, database and delivery errors.
+///
+/// # Panics
+///
+/// Fails if dispatch stalls the client, reflects a partial request or disturbs active work.
+#[test]
+fn declined_timed_request() -> anyhow::Result<()> {
+    let mut scene = Scene::new()?;
+    let mut request = scene.unequip();
+    request[57..61].copy_from_slice(&123456789_i32.to_be_bytes());
+    assert!(scene.hub.dispatch(OWNER, &request).is_err());
+    scene.hub.decline_request(OWNER, &request);
+    let mut session = transport()?;
+    assert_eq!(
+        drain(&mut scene.viewer, &mut session)?,
+        [(1, reject_action(ActionId(8), OnlineId(4))?.to_vec())]
+    );
+    assert!(scene.hub.items.pending.is_empty());
+    scene
+        .hub
+        .decline_request(OWNER, &request[..request.len() - 1]);
+    scene.hub.decline_request(SessionId(999), &request);
+    let wait = fixture!("equipment/wait-standing");
+    assert!(matches!(
+        Packet::decode(wait, Source::Client)?,
+        Packet::TimedRequest {
+            kind: "ISWaitWhileGettingUp",
+            ..
+        }
+    ));
+    scene.hub.decline_request(OWNER, wait);
+    assert!(drain(&mut scene.viewer, &mut session)?.is_empty());
+    scene.hub.dispatch(OWNER, &scene.unequip())?;
+    scene.hub.decline_request(OWNER, &request);
+    let replies = drain(&mut scene.viewer, &mut session)?;
+    assert_eq!(replies.len(), 1);
+    assert!(matches!(
+        Packet::decode(&replies[0].1, Source::Server)?,
+        Packet::TimedResult {
+            duration: Some(_),
+            ..
+        }
+    ));
+    assert!(scene.saved()?.worn(scene.item));
+    Ok(())
+}
+
 /// Replaying a vetoed transfer must not buy another policy decision.
 ///
 /// # Errors
@@ -603,7 +677,7 @@ fn vetoed_transfer_replay() -> anyhow::Result<()> {
     events.before(0, |_, _| crate::events::Decision::Cancel);
     scene.hub.dispatch(OWNER, &request)?;
     assert!(scene.hub.dispatch(OWNER, &request).is_err());
-    scene.hub.decline_transfer(OWNER, &request);
+    scene.hub.decline_request(OWNER, &request);
     assert_eq!(
         drain(&mut scene.viewer, &mut transport()?)?,
         [(1, reject_transfer(ActionId(8))?.to_vec())]

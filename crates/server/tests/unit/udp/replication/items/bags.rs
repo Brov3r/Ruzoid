@@ -216,6 +216,7 @@ fn request(reference: u8, item: ItemId, from: Location, to: Location) -> Vec<u8>
     body.extend(entry.to_be_bytes());
     for (source, endpoint) in [(true, from), (false, to)] {
         match endpoint {
+            Location::Vehicle { .. } => panic!("a bag request cannot name a vehicle"),
             Location::Stationary(key) => {
                 body.push(4);
                 body.extend(key.square.x.to_be_bytes());
@@ -343,6 +344,7 @@ fn perform(
         None
     };
     let removal = match from {
+        Location::Vehicle { .. } => anyhow::bail!("unexpected vehicle route in a bag transfer"),
         Location::Stationary(key) => Packet::Remove {
             target: stations::target(key),
             item,
@@ -367,6 +369,7 @@ fn perform(
     };
     scene.commit()?;
     let addition = match to {
+        Location::Vehicle { .. } => anyhow::bail!("unexpected vehicle route in a bag transfer"),
         Location::Stationary(key) => {
             let slots = profiles::stationary_containers(&scene.db, 17, &scene.definitions)?;
             let target = stations::target(key);

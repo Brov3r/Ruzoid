@@ -16,6 +16,7 @@ mod settings;
 #[path = "../tests/unit/test_registry.rs"]
 mod test_registry;
 mod udp;
+mod vehicles;
 mod wardrobe;
 
 use anyhow::Context;

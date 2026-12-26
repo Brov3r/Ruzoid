@@ -3,12 +3,7 @@
 use super::{Clothing, Definitions, Inventory, ItemId, PlayerId, Transfer, replace, reserve};
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, params};
-use std::sync::LazyLock;
 use world::furniture::{Address, Layout, Location, Package, State, allowed, sprite};
-
-/// Shared definitions for checking server-generated saves on the SQLite worker.
-static DEFINITIONS: LazyLock<anyhow::Result<Definitions>> =
-    LazyLock::new(|| crate::wardrobe::world_dictionary().map(|(_, definitions)| definitions));
 
 /// Adds sparse carton locations to `db` after the stationary tables exist.
 ///
@@ -155,6 +150,8 @@ pub(crate) fn restore_cartons(db: &Connection, reset: i32) -> anyhow::Result<Lay
 
 /// Verifies that `previous` becomes `next` by the exact edit from `before` to `after`.
 ///
+/// Resolve every saved item with the same `definitions` used for admission.
+///
 /// # Errors
 ///
 /// Rejects mismatched revisions, unsupported sprites, substitutions, held
@@ -164,15 +161,13 @@ pub(super) fn validate(
     next: &[u8],
     before: State,
     after: State,
+    definitions: &Definitions,
 ) -> anyhow::Result<()> {
     ensure!(
         before.origin == after.origin && before.version.checked_add(1) == Some(after.version),
         "invalid carton revision"
     );
     let sprite = sprite(before.origin).context("unsupported carton origin")?;
-    let definitions = DEFINITIONS
-        .as_ref()
-        .map_err(|error| anyhow::anyhow!("carton dictionary: {error}"))?;
     let mut inventory = Inventory::from_character(previous, definitions)?;
     match (before.location, after.location) {
         (Location::Placed(_), Location::Carried(package)) => {
@@ -299,7 +294,8 @@ pub(super) fn apply(
 /// Commits a single empty carton move for `player` in world `reset` on `db`.
 ///
 /// The server-generated saves `previous` and `next` correspond to the world
-/// snapshots `before` and `after`. The current movement checkpoint survives.
+/// two world snapshots in `states`. Validate the move against the active
+/// `definitions`. The current movement checkpoint survives.
 ///
 /// # Errors
 ///
@@ -311,8 +307,8 @@ pub(crate) fn replace_carton(
     reset: i32,
     previous: &[u8],
     next: &[u8],
-    before: State,
-    after: State,
+    states: (State, State),
+    definitions: &Definitions,
 ) -> anyhow::Result<()> {
     replace(
         db,
@@ -320,7 +316,11 @@ pub(crate) fn replace_carton(
         reset,
         previous,
         next,
-        Some(Transfer::Carton { before, after }),
+        Some(Transfer::Carton {
+            before: states.0,
+            after: states.1,
+            definitions,
+        }),
     )
 }
 

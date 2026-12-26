@@ -5,15 +5,19 @@ use protocol::{character, equipment::ItemId, login::PlayerSlot, profile::Reply};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 
+pub(crate) mod authors;
 mod inventory;
+pub(crate) mod trade;
+pub(crate) mod wound;
 /// Direct floor inspection for transaction tests without startup admission.
 #[cfg(test)]
 pub(crate) use inventory::floor_drops;
 /// Atomic inventory snapshots and bounded world item storage on the SQLite worker.
 pub(crate) use inventory::{
-    FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, Stationary, discover, pickup_inventory,
-    register_station, replace_carton, replace_floor_bag, replace_stationary, restore_cartons,
-    restore_inventory, save_inventory, stationary_containers,
+    Cargo, FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS, Recipe, Stationary, cargo_items, discover,
+    pickup_inventory, register_station, replace_cargo, replace_carton, replace_craft,
+    replace_floor_bag, replace_stationary, reserve, restore_cartons, restore_inventory,
+    save_inventory, stationary_containers,
 };
 
 /// Creates the character store on the migrated `db` before network startup.
@@ -41,6 +45,8 @@ pub(crate) fn initialize(db: &Connection) -> anyhow::Result<()> {
         FROM characters LIMIT 0",
     )?;
     inventory::initialize(db)?;
+    authors::initialize(db)?;
+    trade::initialize(db)?;
     Ok(())
 }
 
@@ -177,6 +183,51 @@ pub(crate) fn save_position(
     validate_position(position)?;
     let stored = load_character(db, player, reset_id)?.context("missing primary character")?;
     update_position(db, player, reset_id, &stored, position)
+}
+
+/// Departing generation's final survival time, independent of staged inventory.
+pub(crate) struct Survival {
+    /// Absolute in-game hours lived through this membership.
+    pub(crate) hours: f64,
+    /// Session dictionary for verifying the latest committed profile.
+    pub(crate) definitions: std::sync::Arc<character::Definitions>,
+}
+
+/// Applies the clock only after earlier inventory jobs have finished.
+impl Survival {
+    /// Updates the most recent primary slot for `player` in world `reset` on `db`.
+    ///
+    /// The listener fences the next read until this checkpoint is queued.
+    /// Reconstruct the save on the worker so the departing tick cannot roll
+    /// back an item, wound or position still in the worker queue.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent, stale, unsupported or absent profiles, decreasing
+    /// clocks and database failures without replacing the slot.
+    pub(crate) fn save(self, db: &Connection, player: PlayerId, reset: i32) -> anyhow::Result<()> {
+        let stored = load_character(db, player, reset)?.context("missing departing character")?;
+        let mut inventory = character::Inventory::from_character(&stored.bytes, &self.definitions)?;
+        ensure!(
+            inventory.to_character()? == stored.bytes,
+            "inconsistent departing character"
+        );
+        inventory.set_hours_survived(self.hours)?;
+        let changed = db
+            .prepare_cached(
+                "UPDATE characters SET character=?1 WHERE player_id=?2 AND reset_id=?3
+             AND slot=0 AND version=253 AND character=?4 AND created_at=?5",
+            )?
+            .execute(params![
+                inventory.to_character()?,
+                player.0,
+                reset,
+                stored.bytes,
+                stored.created_at
+            ])?;
+        ensure!(changed == 1, "stale departing character");
+        Ok(())
+    }
 }
 
 /// Replaces the coordinates with validated `position` only if `stored` is current.

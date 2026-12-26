@@ -18,6 +18,8 @@ pub(crate) struct Settings {
     pub(crate) name: String,
     /// Public welcome text consumed by the client's chat on entry.
     pub(crate) motd: String,
+    /// Enable map sharing only between committed members of the same faction.
+    pub(crate) faction_map: bool,
     /// Concrete IPv4 endpoint, also advertised during connection setup.
     pub(crate) bind: Ipv4Addr,
     /// UDP listener port.
@@ -127,6 +129,7 @@ impl Default for Settings {
         Self {
             name: "Ruzoid".into(),
             motd: String::new(),
+            faction_map: false,
             bind: Ipv4Addr::LOCALHOST,
             port: 16261,
             legacy_connections: None,

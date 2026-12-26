@@ -1,9 +1,12 @@
 //! Single-owner IPv4 socket loop. Each endpoint has independent transport state.
 mod auth;
+mod calendar;
 mod entry;
 mod game;
 mod join;
+mod packets;
 mod replication;
+mod shutdown;
 mod tickets;
 mod transfer;
 use crate::bootstrap::{Bootstrap, Prepared};
@@ -58,6 +61,7 @@ impl Peer {
         match &self.admission {
             Admission::Waiting if self.confirmation_rtt.is_none() => "handshake",
             Admission::Waiting => "login",
+            Admission::Probed => "status_probe",
             Admission::Checking { .. } => "account_check",
             Admission::Refusing(_) => "login_refused",
             Admission::Authorized { transfer, .. } => transfer.progress(),
@@ -239,11 +243,27 @@ impl Listener {
                 return Ok(out.replies);
             }
             if let Some(message) = messages.next()
-                && !matches!(peer.admission, Admission::Refusing(_))
+                && !matches!(peer.admission, Admission::Refusing(_) | Admission::Probed)
             {
                 let admission =
                     if !matches!(peer.admission, Admission::Waiting) || messages.next().is_some() {
                         Err(AccessDenied::Denied)
+                    } else if message.starts_with(&[0x86, 0, 116]) {
+                        let confirmed = self
+                            .peers
+                            .values()
+                            .filter(|p| p.session.phase() == Phase::Connected)
+                            .count();
+                        let probe = self
+                            .peers
+                            .get_mut(&address)
+                            .ok_or(SessionError::Unexpected)?;
+                        out.replies.extend(probe.answer_probe(
+                            message,
+                            confirmed,
+                            self.settings.auth.max_players,
+                        )?);
+                        return Ok(out.replies);
                     } else {
                         let current = self.peers.get(&address).ok_or(SessionError::Unexpected)?;
                         self.gate
@@ -606,24 +626,74 @@ pub(super) async fn run(
     let policy = settings.auth;
     let (gate, jobs) = Gate::new(policy);
     let (game, mut simulation) = game::Game::channel(policy.max_players);
-    simulation.restore(drops, slots, layout, world.content.definitions.clone())?;
+    simulation.restore(
+        drops,
+        slots,
+        layout,
+        world.content.definitions.clone(),
+        world.actions.clone(),
+    )?;
     let reset = world.content.reset_id;
-    let (db, directory) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let directory = replication::factions::Directory::load(&db, reset)?;
-        Ok((db, directory))
-    })
-    .await
-    .context("faction directory loader failed")??;
+    let models = world.vehicles.clone();
+    let parts = world.car_parts.clone();
+    let cargo_definitions = world.content.definitions.clone();
+    let parking = world
+        .content
+        .spawns
+        .first()
+        .and_then(|(_, jobs)| jobs.iter().find(|(job, _)| job == "unemployed"))
+        .and_then(|(_, points)| points.first())
+        .copied()
+        .and_then(world::vehicles::geometry::parking_near);
+    let (db, directory, windows, calendar, vehicles, sedan, radios, symbols, coverage) =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let directory = replication::factions::Directory::load(&db, reset)?;
+            let windows =
+                replication::windows::Changes::load(&db, reset)?.with_indoor_plants(reset)?;
+            let calendar = calendar::Calendar::load(&db, reset)?;
+            let radios = replication::Receivers::load(&db, reset, calendar.queued)?;
+            let symbols = replication::symbols::Directory::load(&db, reset)?;
+            let vehicles = crate::vehicles::load(&db, reset, models)?;
+            let sedan = crate::vehicles::sedan::load(&db, reset, &vehicles, &parts, parking)?;
+            let sedan = sedan
+                .map(|car| {
+                    crate::profiles::cargo_items(&db, reset, car.id, &cargo_definitions)
+                        .map(|cargo| (car, cargo))
+                })
+                .transpose()?;
+            let coverage = world::geometry::Coverage::open();
+            if coverage.is_none() {
+                tracing::warn!("incomplete base coverage, server map reports disabled");
+            }
+            Ok((
+                db, directory, windows, calendar, vehicles, sedan, radios, symbols, coverage,
+            ))
+        })
+        .await
+        .context("world change, vehicle, calendar and faction loader failed")??;
+    simulation.calendar = calendar;
+    simulation.set_faction_map(settings.faction_map);
+    simulation.set_station(world.content.frequency)?;
+    simulation.restore_radios(radios);
+    simulation.restore_symbols(symbols);
     simulation.restore_factions(directory);
+    simulation.restore_windows(windows.with_lamps(&world.lamps));
+    simulation.restore_vehicles(vehicles);
+    if let Some((car, cargo)) = sedan {
+        simulation.install_sedan(car, world.car_parts.clone(), &game, cargo)?;
+    }
+    simulation.restore_coverage(coverage);
     let definitions = world.content.definitions.clone();
     let worker = tokio::task::spawn_blocking(move || auth::work(db, policy, jobs, &definitions));
     let clock = tokio::spawn(simulation.run(gate.writer(), world.content.reset_id));
     let result = serve(Listener::new(settings, secret, gate, game), world).await;
     clock.await.context("simulation stopped unexpectedly")??;
-    worker
+    let saved = worker
         .await
         .context("account worker stopped unexpectedly")?;
-    result
+    result?.finish(saved).await?;
+    ensure!(saved, "one or more world checkpoints failed");
+    Ok(())
 }
 
 /// Reports the running build, policy and effective capacity of `listener` and the prepared `world`.
@@ -665,10 +735,12 @@ fn startup(listener: &Listener, world: &Bootstrap) {
 
 /// Runs `listener` with shared `world` messages until Ctrl+C, servicing all UDP and account timers.
 ///
+/// Returns only the transports waiting for the result of the final checkpoint.
+///
 /// # Errors
 ///
 /// Propagates bind, socket and shutdown signal failures.
-async fn serve(mut listener: Listener, world: Prepared) -> anyhow::Result<()> {
+async fn serve(mut listener: Listener, world: Prepared) -> anyhow::Result<shutdown::Closing> {
     let socket = UdpSocket::bind(listener.local)
         .await
         .context("bind UDP listener")?;
@@ -683,10 +755,9 @@ async fn serve(mut listener: Listener, world: Prepared) -> anyhow::Result<()> {
         tokio::select! {
             result=&mut stop=>{
                 result?;
-                let sessions = listener.peers.len();
-                listener.tick(&socket,&mut addresses,&world,true).await?;
-                tracing::info!(sessions,"UDP server stopped");
-                return Ok(())
+                let closing=shutdown::Closing::detach(&mut listener,socket);
+                listener.tick(closing.socket(),&mut addresses,&world,true).await?;
+                return Ok(closing);
             }
             _=timer.tick()=>listener.tick(&socket,&mut addresses,&world,false).await?,
             received=socket.recv_from(&mut buffer)=>{

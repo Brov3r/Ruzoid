@@ -1,5 +1,8 @@
 //! Timed equipment, private corrections and generation-safe hand visibility.
 
+#[path = "held.rs"]
+mod held;
+
 use super::*;
 use crate::events::Decision;
 

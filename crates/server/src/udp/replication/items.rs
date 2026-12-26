@@ -4,8 +4,17 @@
 //! confirms the whole transaction. A disconnect cancels only unsubmitted
 //! actions. A committed drop remains in the world after its owner leaves.
 
+mod alarms;
+mod bandages;
+mod cargo;
 mod cartons;
+mod craft;
+mod fields;
+mod glass;
+mod held;
 mod labels;
+mod lights;
+mod placement;
 mod stationary;
 /// One database worker request for a cold, validated object address.
 pub(in crate::udp) use stationary::Explore;
@@ -22,13 +31,13 @@ use protocol::{
     connected::{Appearance, OnlineId},
     equipment::{
         ActionId, Actor, Container, Equip, Group, Hand, Hands, ItemId, Packet, Phase, Source,
-        Unequip, Wear, reject_action,
+        StationPair, Unequip, Wear, reject_action,
     },
     login::Error,
     objects::{
         BagDeposit, BagRoute, BagTransfer, DepositSource, GroundBagTransfer, Object, Pickup,
-        Response, Square, StationPeer, StationTransfer, floor_item, reindex_floor, reject_transfer,
-        transfer_rejection,
+        Response, Square, StationPeer, StationTransfer, VehicleTransfer, floor_item, reindex_floor,
+        reject_transfer, transfer_rejection,
     },
     raknet::Channel,
 };
@@ -70,6 +79,76 @@ impl Job {
     ///
     /// Propagates invalid character state, conflicts or SQLite failures.
     fn commit(&self, db: &mut rusqlite::Connection) -> anyhow::Result<()> {
+        if let Action::StepOnGlass { square, part } = self.event.action {
+            let tx = db.transaction()?;
+            profiles::wound::step(
+                &tx,
+                self.player,
+                self.reset,
+                &self.previous,
+                &self.next,
+                square,
+                part,
+            )?;
+            return Ok(tx.commit()?);
+        }
+        if let Action::RemoveBandage { item, part, .. } = self.event.action {
+            let tx = db.transaction()?;
+            crate::udp::join::bandage::save_removal(
+                &tx,
+                self.player,
+                self.reset,
+                &self.previous,
+                &self.next,
+                part,
+                item,
+            )?;
+            return Ok(tx.commit()?);
+        }
+        if let Action::Bandage {
+            reference,
+            item,
+            part,
+        } = self.event.action
+        {
+            let tx = db.transaction()?;
+            crate::udp::join::bandage::save(
+                &tx,
+                self.player,
+                self.reset,
+                &self.previous,
+                &self.next,
+                protocol::equipment::ApplyBandage {
+                    action: reference,
+                    item,
+                    part,
+                },
+            )?;
+            return Ok(tx.commit()?);
+        }
+        if let Action::Craft { recipe, item, .. } = self.event.action {
+            return profiles::replace_craft(
+                db,
+                self.player,
+                self.reset,
+                &self.previous,
+                &self.next,
+                recipe,
+                item,
+            );
+        }
+        if let Some(Transfer::Stationary(edit)) = &self.transfer
+            && let Some(second) = &edit.second
+        {
+            return edit.source.replace_pair(
+                db,
+                self.player,
+                self.reset,
+                &self.previous,
+                &self.next,
+                [&edit.moved, &second.moved],
+            );
+        }
         if let Some(Transfer::Stationary(edit)) = &self.transfer
             && let Some(peer) = &edit.peer
         {
@@ -92,14 +171,34 @@ impl Job {
         let player = self.player;
         let reset = self.reset;
         match &self.transfer {
+            Some(Transfer::Alarm(change)) => change.before.save_alarm(db, reset, &change.clock),
+            Some(Transfer::Placement(change)) => {
+                change
+                    .before
+                    .save_placement(db, reset, &change.item, change.offsets)
+            }
             Some(Transfer::Carton(edit)) => profiles::replace_carton(
                 db,
                 player,
                 reset,
                 &previous,
                 &next,
-                edit.before,
-                edit.after,
+                (edit.before, edit.after),
+                &edit.definitions,
+            ),
+            Some(Transfer::Cargo(edit)) => profiles::replace_cargo(
+                db,
+                player,
+                reset,
+                &previous,
+                &next,
+                profiles::Cargo {
+                    vehicle: edit.request.vehicle,
+                    part: edit.request.part,
+                    deposit: edit.request.deposit,
+                    definitions: &edit.definitions,
+                },
+                &edit.moved,
             ),
             Some(Transfer::Stationary(edit)) => profiles::replace_stationary(
                 db,
@@ -164,6 +263,21 @@ impl Job {
 /// The precise record reserved on one square until the worker replies.
 #[derive(Clone)]
 enum Transfer {
+    /// One vehicle compartment and its immutable post-commit contents.
+    Cargo(
+        /// Shared by the tick and the single storage worker.
+        Arc<cargo::Change>,
+    ),
+    /// In-place adjustment of a loose supply.
+    Placement(
+        /// Both validated placements, including the saved rotation.
+        Arc<placement::Change>,
+    ),
+    /// Change one schedule without removing the floor object.
+    Alarm(
+        /// Both validated placements and the updated clock record.
+        Arc<alarms::Change>,
+    ),
     /// Furniture moving between one tile and the player's root.
     Carton(
         /// Candidate states and pre-encoded observer notification.
@@ -216,6 +330,12 @@ impl Transfer {
             || matches!(self,Self::Stationary(edit) if edit.other_square()==Some(square))
     }
 
+    /// Checks both instance claims of a paired move and the primary claim otherwise.
+    fn claims(&self, item: ItemId) -> bool {
+        self.reservation().1 == item
+            || matches!(self, Self::Stationary(edit) if edit.second.as_ref().is_some_and(|v| v.moved.id() == item))
+    }
+
     /// Reports whether this reservation consumes another world placement.
     fn creates_drop(&self) -> bool {
         matches!(self, Self::Drop(_))
@@ -225,8 +345,11 @@ impl Transfer {
     /// Returns the reserved square and instance that cannot change until settlement.
     fn reservation(&self) -> (Square, ItemId) {
         match self {
+            Self::Alarm(change) => (change.before.square, change.before.item),
+            Self::Placement(change) => (change.before.square, change.before.item),
             Self::Carton(edit) => (edit.square, edit.item),
             Self::Stationary(edit) => (edit.key.square, edit.moved.id()),
+            Self::Cargo(edit) => (edit.request.square, edit.request.item),
             Self::Drop(row)
             | Self::Pickup(Lift { source: row, .. })
             | Self::GroundBag { source: row, .. } => (row.square, row.item),
@@ -234,12 +357,54 @@ impl Transfer {
     }
 }
 
+/// Private messages to release once the transaction outcome is known.
+enum Replies {
+    /// A placement is already predicted on the sender.
+    Placement(
+        /// Previous setting for a known failure, absent without explicit angles.
+        Option<Body>,
+    ),
+    /// Held power update delivered on reliable ordered channel one.
+    Light {
+        /// Previous activation and charge on a known failure.
+        correction: Body,
+        /// Committed power state and exact integer uses.
+        report: Body,
+        /// Updated public hand cache for future introductions.
+        hands: Body,
+    },
+    /// Reliable schedule sent to the actor, with a fallback on known failure.
+    Alarm {
+        /// Authoritative full setting before the attempted update.
+        correction: Body,
+        /// Committed full schedule or short stop report.
+        report: Body,
+    },
+    /// Inventory changes and completion on the shared action channel.
+    Items(
+        /// Already encoded bodies in delivery order.
+        Vec<Body>,
+    ),
+    /// A single treatment with private snapshots on separate channels.
+    Treatment(
+        /// Each pair identifies the ordered channel and the encoded body.
+        Vec<(u8, Body)>,
+    ),
+    /// One reliable owner update accompanying the ordered action result.
+    Supplement {
+        /// Owner-only reliable unordered packet.
+        delta: Body,
+        /// Ordered actions and channel numbers including completion.
+        ordered: Vec<(u8, Body)>,
+    },
+}
+
 /// Simulation-side change, waiting for its deadline or commit.
 struct Pending {
     /// Original action whose final outcome must be published once.
     event: Event,
-    /// Session-local request to match a cancellation.
-    reference: ActionId,
+    /// Session-local cancellation reference, absent for direct untimed actions.
+    reference: Option<ActionId>,
     /// Earliest permitted execution.
     deadline: Instant,
     /// Candidate inventory with the original immutable records shared.
@@ -254,8 +419,8 @@ struct Pending {
     hands: Option<(Body, Body)>,
     /// True for ID 120, including transfers entirely inside the character.
     transaction: bool,
-    /// Ordered notifications following a successful commit.
-    replies: Vec<Body>,
+    /// Notifications selected after the worker finishes.
+    replies: Replies,
     /// Optional ground change reserved until completion.
     transfer: Option<Transfer>,
     /// Replacement entries prepared for a drop or a shifted square suffix.
@@ -338,11 +503,17 @@ impl BagChange {
 /// One active proposal per player and a chunk index for persisted floor items.
 #[derive(Default)]
 pub(super) struct Store {
+    /// Single CarNormal's committed containers, indexed by part ordinal minus one.
+    pub(super) cargo: [Vec<Clothing>; 6],
+    /// Inventory owners reserved until the dual write completes.
+    pub(super) settlements: HashSet<SessionId>,
+    /// Validated item dictionary shared with admission and the SQLite worker.
+    definitions: Option<Arc<protocol::character::Definitions>>,
     /// Object origins and revisions, independent of client-visible indices.
     furniture: world::furniture::Layout,
     /// Runtime-only labels bounded by the finite set of original cardboard boxes.
     carton_labels: HashMap<world::furniture::Address, Box<str>>,
-    /// Snapshot deltas against the base map and active item dictionary.
+    /// Snapshot deltas against the base map.
     cartons: cartons::Changes,
     /// Declared object slots, current snapshots and authorized spectators.
     stations: HashMap<StationKey, stationary::Station>,
@@ -358,6 +529,10 @@ pub(super) struct Store {
     missed: HashMap<SessionId, HashMap<StationKey, Vec<BagChange>>>,
     /// Hours since the simulation calendar origin.
     hours: f64,
+    /// Last ten-minute interval sampled for active lights.
+    light_interval: u128,
+    /// At most one entry per distinct held light awaiting a free owner.
+    due_lights: VecDeque<(SessionId, ItemId)>,
     /// One cancellable or submitted proposal per authenticated generation.
     pending: HashMap<SessionId, Pending>,
     /// Earliest next report of sustained SQLite queue pressure across all sessions.
@@ -373,7 +548,7 @@ pub(super) struct Store {
 }
 
 /// Checks `reference` against the half-ring for `actor` in the selected `transaction` namespace.
-fn fresh(actor: &Presence, reference: ActionId, transaction: bool) -> bool {
+pub(super) fn fresh(actor: &Presence, reference: ActionId, transaction: bool) -> bool {
     reference.0 != 0
         && actor.completed[usize::from(transaction)].is_none_or(|last| {
             let delta = (255 + u16::from(reference.0) - u16::from(last.0)) % 255;
@@ -381,33 +556,42 @@ fn fresh(actor: &Presence, reference: ActionId, transaction: bool) -> bool {
         })
 }
 
+/// Creates a positive candidate identity for a server-issued item.
+///
+/// The worker reserves it in the same transaction as the character. A collision
+/// fails the operation before the new item can be announced.
+///
+/// # Errors
+///
+/// Rejects a candidate outside the positive signed integer range.
+fn instance() -> Result<ItemId, Error> {
+    use std::hash::{BuildHasher, RandomState};
+    let number = RandomState::new().hash_one(()) % 2_147_483_647 + 1;
+    Ok(ItemId(i32::try_from(number).map_err(|_| Error::Field)?))
+}
+
 /// Returns the chunk key for `square` in the current Build 42 grid.
-fn chunk(square: Square) -> [i32; 2] {
+pub(super) fn chunk(square: Square) -> [i32; 2] {
     [square.x / 8, square.y / 8]
 }
 
 /// Returns the center of the automatic floor window for an approved `position`.
-fn floor_center([x, y, _]: [f32; 3]) -> [i32; 2] {
+pub(super) fn floor_center([x, y, _]: [f32; 3]) -> [i32; 2] {
     // Approved tile coordinates are finite and in 0..65536.
     [x, y].map(|tile| (tile / 8.0).floor() as i32)
 }
 
 /// Tests whether `square` belongs to the chunks loaded automatically by `member`.
-fn in_floor_window(member: &Presence, square: Square) -> bool {
+pub(super) fn in_floor_window(member: &Presence, square: Square) -> bool {
     let [x, y] = chunk(square);
     let [cx, cy] = floor_center(member.position);
     let radius = i32::from((member.width / 2).min(6));
     (x - cx).abs() <= radius && (y - cy).abs() <= radius
 }
 
-/// Tests horizontal proximity and floor against the last accepted `position`.
+/// Tests distance, floor and static walls from the last accepted `position` to `square`.
 fn reachable(position: [f32; 3], square: Square) -> bool {
-    let (Ok(x), Ok(y)) = (u16::try_from(square.x), u16::try_from(square.y)) else {
-        return false;
-    };
-    (position[0].floor() - f32::from(x)).abs() <= 1.0
-        && (position[1].floor() - f32::from(y)).abs() <= 1.0
-        && position[2].floor() == f32::from(square.z)
+    world::geometry::reachable(position, [square.x, square.y, i32::from(square.z)])
 }
 
 /// Converts a validated equipment `packet` to an immutable ordered envelope.
@@ -422,6 +606,11 @@ fn encode(packet: Packet<'_>) -> Result<Body, Error> {
 /// Describes the requested operation independently of the untrusted envelope.
 #[derive(Clone, Copy)]
 enum Operation {
+    /// A direct inventory transfer to or from the installed vehicle.
+    Cargo(
+        /// Parsed endpoints checked against the current car before staging.
+        VehicleTransfer,
+    ),
     /// Move directly from one object into another object or onto a floor.
     Relocate {
         /// Disclosed source slot.
@@ -458,7 +647,7 @@ enum Operation {
         /// Present only on a direct transfer between carried bags.
         deposit: Option<BagDeposit>,
     },
-    /// Put an owned garment into its free canonical location.
+    /// Wear one owned garment, replacing the occupant of its canonical location.
     Wear,
     /// Transfer one loose instance from the floor.
     Pickup {
@@ -482,6 +671,8 @@ impl Operation {
     fn square(self) -> Option<Square> {
         match self {
             Self::Stationary(route) => Some(route.key.square),
+            // Cargo reserves the car instead of a stationary floor tile.
+            Self::Cargo(_) => None,
             Self::Relocate { source, .. } => Some(source.square),
             Self::GroundBag(request) => Some(request.square),
             Self::Drop { square, .. }
@@ -500,13 +691,14 @@ impl Operation {
             Self::Bag { .. }
                 | Self::GroundBag(_)
                 | Self::Stationary(_)
+                | Self::Cargo(_)
                 | Self::Relocate { .. }
                 | Self::Pickup { .. }
                 | Self::Drop { .. }
         )
     }
 
-    /// Returns the server's default processing time before policy adjustment.
+    /// Returns the single-item processing time before policy adjustment.
     fn duration(self) -> Duration {
         Duration::from_millis(match self {
             Self::Equip(_) | Self::Unequip { quick: true, .. } => 20,
@@ -534,7 +726,7 @@ struct Proposal {
     event: Event,
     /// Validated operation.
     kind: Operation,
-    /// Unique inventory or floor instance affected by the action.
+    /// Primary inventory or floor instance affected by the action.
     item: ItemId,
     /// Identifier echoed to the requesting client.
     reference: ActionId,
@@ -551,7 +743,7 @@ impl Proposal {
         let id = actor.id;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Field)?;
         let (kind, reference, item, action) = if let Ok(request) = Wear::decode(body, id) {
-            if inventory.held(request.item) || !inventory.can_wear(request.item) {
+            if inventory.held(request.item) || inventory.worn(request.item) {
                 return Err(Error::Field);
             }
             (
@@ -674,6 +866,29 @@ impl Proposal {
                     to: Location::Bag(bag),
                 },
             )
+        } else if let Ok(request) = VehicleTransfer::decode(body) {
+            let cargo = Location::Vehicle {
+                vehicle: request.vehicle,
+                part: request.part,
+            };
+            let (source, target) = if request.deposit {
+                (Location::Inventory, cargo)
+            } else {
+                (cargo, Location::Inventory)
+            };
+            (
+                Operation::Cargo(request),
+                request.action,
+                request.item,
+                Action::Move {
+                    reference: request.action,
+                    item: request.item,
+                    from: source,
+                    to: target,
+                    unequip: request.deposit
+                        && (inventory.worn(request.item) || inventory.held(request.item)),
+                },
+            )
         } else if let Ok(direct) = StationTransfer::decode(body) {
             let key = stationary::key(direct.slot())?;
             let (reference, item, peer, deposit) = match direct.peer() {
@@ -704,6 +919,7 @@ impl Proposal {
                     key,
                     deposit,
                     direct: Some(direct),
+                    second: None,
                 }),
                 reference,
                 item,
@@ -713,6 +929,25 @@ impl Proposal {
                     from,
                     to,
                     unequip: false,
+                },
+            )
+        } else if let Ok(pair) = StationPair::decode(body, Source::Client) {
+            let key = stationary::key(pair.target)?;
+            let [first, second] = pair.items;
+            (
+                Operation::Stationary(stationary::Route {
+                    key,
+                    deposit: pair.deposit,
+                    direct: None,
+                    second: Some(second),
+                }),
+                pair.action,
+                first,
+                Action::MovePair {
+                    items: pair.items,
+                    reference: pair.action,
+                    key,
+                    deposit: pair.deposit,
                 },
             )
         } else if let Ok(request) = GroundBagTransfer::decode(body) {
@@ -836,6 +1071,7 @@ impl Proposal {
                         key,
                         deposit,
                         direct: None,
+                        second: None,
                     }),
                     action,
                     item,
@@ -880,7 +1116,7 @@ impl Proposal {
         })
     }
 
-    /// Checks `square` against `store` and builds one placement of `garment`.
+    /// Checks `square` against `store` for `session` and stages the owned `garment`.
     ///
     /// Accounts for `reserved` in-flight insertions and timestamps the
     /// authoritative item using the server clock in `hours`.
@@ -890,14 +1126,14 @@ impl Proposal {
     /// Rejects occupied or full tiles, unseen earlier slots, duplicate
     /// instances, exhausted global capacity and encoding failures.
     fn stage_drop(
-        &self,
+        session: SessionId,
         store: &Store,
         square: Square,
         garment: Clothing,
         reserved: usize,
         hours: f64,
     ) -> Result<Placed, Error> {
-        let item = self.item;
+        let item = garment.id();
         if store.occupied.contains(&square)
             || store
                 .furniture
@@ -913,7 +1149,7 @@ impl Proposal {
             if !store
                 .viewers
                 .get(&entry.row.item)
-                .is_some_and(|set| set.contains(&self.event.session))
+                .is_some_and(|set| set.contains(&session))
             {
                 return Err(Error::Field);
             }
@@ -967,9 +1203,6 @@ impl Proposal {
         let mut placements = Vec::new();
         let mut reserved = 0;
         if let Some(square) = self.kind.square() {
-            if store.loading.contains_key(&self.event.session) {
-                return Err(Error::Field);
-            }
             let other_square = match self.kind {
                 Operation::Relocate { destination, .. } => Some(destination.square()),
                 Operation::Stationary(route) => {
@@ -980,15 +1213,12 @@ impl Proposal {
                 }
                 _ => None,
             };
-            for other in store.pending.values().filter_map(|p| p.transfer.as_ref()) {
-                if other.reservation().1 == item
-                    || other.reserves(square)
-                    || other_square.is_some_and(|s| other.reserves(s))
-                {
-                    return Err(Error::Field);
-                }
-                reserved += usize::from(other.creates_drop());
-            }
+            let second = match self.kind {
+                Operation::Stationary(route) => route.second,
+                _ => None,
+            };
+            reserved =
+                store.check_reservations(self.event.session, item, square, second, other_square)?;
         }
         let root = Container::Inventory(Actor::Online(id));
         let root_addition = |garment: &Clothing| {
@@ -1001,6 +1231,17 @@ impl Proposal {
             })
         };
         let (accept, transfer) = match self.kind {
+            Operation::Cargo(request) => {
+                let (accepted, edit) = store.stage_cargo(
+                    self.event.session,
+                    self.id,
+                    request,
+                    &mut next,
+                    millis,
+                    &mut replies,
+                )?;
+                (accepted, Some(Transfer::Cargo(Arc::new(edit))))
+            }
             Operation::Stationary(route) => {
                 let (accepted, edit) = self.stationary(
                     store,
@@ -1101,7 +1342,19 @@ impl Proposal {
                 let changed = match self.kind {
                     Operation::Equip(hand) => next.equip(item, hand)?,
                     Operation::Unequip { held: true, .. } => next.clear_hands(item)?,
-                    _ => next.set_worn(item, matches!(self.kind, Operation::Wear))?,
+                    Operation::Wear => {
+                        // Only the timed action owns the displacement. The base inventory
+                        // setter still rejects accidental double occupation during loading.
+                        let slot = inventory.get(item).ok_or(Error::Index)?.garment().location;
+                        if let Some(previous) = inventory
+                            .worn_items()
+                            .find(|other| other.garment().location == slot)
+                        {
+                            next.set_worn(previous.id(), false)?;
+                        }
+                        next.set_worn(item, true)?
+                    }
+                    _ => next.set_worn(item, false)?,
                 };
                 if !changed {
                     return Err(Error::Field);
@@ -1163,8 +1416,14 @@ impl Proposal {
                         )
                     }
                     Destination::Floor(square) => {
-                        let placed =
-                            self.stage_drop(store, square, edit.moved.clone(), reserved, hours)?;
+                        let placed = Self::stage_drop(
+                            self.event.session,
+                            store,
+                            square,
+                            edit.moved.clone(),
+                            reserved,
+                            hours,
+                        )?;
                         let peer = WorldChange::Drop(placed.row.clone());
                         let addition = placed.body.clone();
                         placements.push(placed);
@@ -1202,7 +1461,8 @@ impl Proposal {
                 } else {
                     next.take(item)?
                 };
-                let placed = self.stage_drop(store, square, garment, reserved, hours)?;
+                let placed =
+                    Self::stage_drop(self.event.session, store, square, garment, reserved, hours)?;
                 let row = placed.row.clone();
                 let actor = Actor::Online(id);
                 let from = Container::Inventory(actor);
@@ -1255,7 +1515,7 @@ impl Proposal {
             accept,
             Pending {
                 event: self.event,
-                reference: action,
+                reference: Some(action),
                 deadline: Instant::now() + duration,
                 next,
                 appearance,
@@ -1263,7 +1523,7 @@ impl Proposal {
                 visuals,
                 hands,
                 transaction: self.kind.transaction(),
-                replies,
+                replies: Replies::Items(replies),
                 transfer,
                 placements,
                 result: None,
@@ -1273,6 +1533,49 @@ impl Proposal {
 }
 /// Maintains dense insertion indices per square and ordered updates per recipient.
 impl Store {
+    /// Checks both endpoints of a proposed transfer by `session`.
+    ///
+    /// Returns the number of already reserved floor insertions. The mandatory
+    /// `item` and `square` can be accompanied by `second` and `other_square`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects incomplete disclosure or another operation claiming any endpoint.
+    fn check_reservations(
+        &self,
+        session: SessionId,
+        item: ItemId,
+        square: Square,
+        second: Option<ItemId>,
+        other_square: Option<Square>,
+    ) -> Result<usize, Error> {
+        if self.loading.contains_key(&session) {
+            return Err(Error::Field);
+        }
+        let mut reserved = 0;
+        for other in self.pending.values().filter_map(|p| p.transfer.as_ref()) {
+            if other.claims(item)
+                || second.is_some_and(|id| other.claims(id))
+                || other.reserves(square)
+                || other_square.is_some_and(|s| other.reserves(s))
+            {
+                return Err(Error::Field);
+            }
+            reserved += usize::from(other.creates_drop());
+        }
+        Ok(reserved)
+    }
+
+    /// Returns whether an inventory action or transfer reserves `session`.
+    pub(super) fn has_pending(&self, session: SessionId) -> bool {
+        self.pending.contains_key(&session) || self.settlements.contains(&session)
+    }
+
+    /// Reports whether this world has an authoritative item catalog.
+    pub(super) fn trading_ready(&self) -> bool {
+        self.definitions.is_some()
+    }
+
     /// Resolves `request` and stages the shifted square suffix in `placements`.
     ///
     /// Returns the authoritative item and the exact database and wire removal.
@@ -1375,7 +1678,7 @@ impl Hub {
         }
     }
 
-    /// Schedules nearby persisted items at publication and on chunk changes.
+    /// Schedules persisted items and window changes at publication and on chunk crossings.
     ///
     /// The previous position of `session` is `old`, absent at publication.
     /// No client request is needed for the initial window. On movement only
@@ -1385,7 +1688,7 @@ impl Hub {
         if self.items.approaching.contains_key(&session) {
             self.approach(session, Instant::now());
         }
-        if self.items.chunks.is_empty() {
+        if self.items.chunks.is_empty() && self.windows.is_empty() && !self.vehicles.has_wrecks() {
             return;
         }
         let Some(member) = self.members.get_mut(&session) else {
@@ -1404,6 +1707,12 @@ impl Hub {
                     .is_some_and(|[px, py]| (px - x).abs() <= radius && (py - y).abs() <= radius)
                 {
                     continue;
+                }
+                self.windows.schedule(session, [x, y]);
+                for (id, _, _) in self.vehicles.wrecks_at([x, y]) {
+                    if !member.schedule_wreck(id) {
+                        return;
+                    }
                 }
                 if let Some(entries) = self.items.chunks.get(&[x, y]) {
                     for entry in entries {
@@ -1428,9 +1737,9 @@ impl Hub {
         }
     }
 
-    /// Schedules visible items from requested `chunks` for `session` once.
+    /// Schedules visible items once and replays window changes from requested `chunks` for `session`.
     pub(super) fn floor_for(&mut self, session: SessionId, chunks: &[[i16; 2]]) {
-        if self.items.chunks.is_empty() {
+        if self.items.chunks.is_empty() && !self.windows.has_snapshots() {
             return;
         }
         let Some(member) = self.members.get_mut(&session) else {
@@ -1442,15 +1751,16 @@ impl Hub {
             if !visited.insert(key) {
                 continue;
             }
-            let Some(entries) = self.items.chunks.get(&key) else {
-                continue;
-            };
             let radius = f32::from(member.width / 2 + 1);
             if (f32::from(*x) - (member.position[0] / 8.0).floor()).abs() > radius
                 || (f32::from(*y) - (member.position[1] / 8.0).floor()).abs() > radius
             {
                 continue;
             }
+            self.windows.schedule_request(session, key);
+            let Some(entries) = self.items.chunks.get(&key) else {
+                continue;
+            };
             for entry in entries {
                 Store::announce(
                     &mut self.items.viewers,
@@ -1479,7 +1789,8 @@ impl Hub {
             }
         }
         if self.items.pending.get(&from).is_some_and(|p| {
-            p.result.is_none() && reference.is_none_or(|id| !p.transaction && p.reference == id)
+            p.result.is_none()
+                && reference.is_none_or(|id| !p.transaction && p.reference == Some(id))
         }) && let Some(pending) = self.items.pending.remove(&from)
         {
             tracing::debug!(
@@ -1491,7 +1802,7 @@ impl Hub {
             if matches!(pending.transfer, Some(Transfer::Carton(_)))
                 && let Some(actor) = self.members.get_mut(&from)
             {
-                actor.completed[0] = Some(pending.reference);
+                actor.completed[0] = pending.reference;
             }
             self.events.emit(Notice::Cancelled(pending.event));
         }
@@ -1550,7 +1861,7 @@ impl Hub {
     pub(super) fn layer_report(&self, from: SessionId, body: &[u8]) -> Result<(), Error> {
         let actor = self.members.get(&from).ok_or(Error::Index)?;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
-        if !inventory.matches_worn_report(body)? && !self.items.pending.contains_key(&from) {
+        if !inventory.matches_worn_report(body)? && !self.items.has_pending(from) {
             actor.mailbox.restore_layers(inventory, actor.id)?;
             tracing::debug!(client_id = from.0, "queued private clothing correction");
         }
@@ -1574,9 +1885,7 @@ impl Hub {
         else {
             return Err(Error::Message);
         };
-        if assigned
-            && [primary, secondary] != inventory.hand_ids()
-            && !self.items.pending.contains_key(&from)
+        if assigned && [primary, secondary] != inventory.hand_ids() && !self.items.has_pending(from)
         {
             tracing::debug!(client_id = from.0, "correcting divergent hand report");
             if !actor
@@ -1589,12 +1898,134 @@ impl Hub {
         Ok(())
     }
 
+    /// Ends a failed inventory request from the current generation `from`.
+    ///
+    /// Only a complete, structurally valid timed request in `body` can get
+    /// a private timed refusal. Never disturb an active reference or the
+    /// client-side wait that can complete and cancel in the same datagram.
+    pub(in crate::udp) fn decline_request(&mut self, from: SessionId, body: &[u8]) {
+        if !body.starts_with(&[0x86, 0, 122]) {
+            self.decline_transfer(from, body);
+            return;
+        }
+        let Some(actor) = self.members.get_mut(&from) else {
+            return;
+        };
+        let (action, kind, world_action) = match Packet::decode(body, Source::Client) {
+            Ok(packet @ Packet::TimedRequest { action, kind, .. }) => {
+                let (Ok(object), Ok(plow)) =
+                    (packet.object_action(actor.id), packet.plow_action(actor.id))
+                else {
+                    return;
+                };
+                let engine = matches!(kind, "ISStartVehicleEngine" | "ISShutOffVehicleEngine");
+                if engine
+                    && !protocol::vehicles::ignition::Request::decode(body)
+                        .is_ok_and(|r| r.actor == actor.id)
+                {
+                    return;
+                }
+                (action, kind, object.is_some() || plow.is_some() || engine)
+            }
+            Err(_) if let Ok(lock) = protocol::vehicles::doors::LockRequest::decode(body) => {
+                if lock.actor != actor.id {
+                    return;
+                }
+                (
+                    lock.action,
+                    if lock.locked {
+                        "ISLockVehicleDoor"
+                    } else {
+                        "ISUnlockVehicleDoor"
+                    },
+                    true,
+                )
+            }
+            Err(_) if let Ok(panel) = protocol::vehicles::doors::PanelRequest::decode(body) => {
+                if panel.actor != actor.id {
+                    return;
+                }
+                (
+                    panel.action,
+                    if panel.open {
+                        "ISOpenVehicleDoor"
+                    } else {
+                        "ISCloseVehicleDoor"
+                    },
+                    true,
+                )
+            }
+            Err(_) if let Ok(door) = protocol::vehicles::doors::PassengerRequest::decode(body) => {
+                if door.actor != actor.id {
+                    return;
+                }
+                (
+                    door.action,
+                    if door.open {
+                        "ISOpenVehicleDoor"
+                    } else {
+                        "ISCloseVehicleDoor"
+                    },
+                    true,
+                )
+            }
+            Err(_) => {
+                use protocol::vehicles::doors::{Operation, Request};
+                let Ok(door) = Request::decode(body) else {
+                    return;
+                };
+                if door.actor != actor.id {
+                    return;
+                }
+                let kind = match door.operation {
+                    Operation::UnlockTrunk => "ISUnlockVehicleDoor",
+                    Operation::Open(_) => "ISOpenVehicleDoor",
+                    Operation::Close(_) => "ISCloseVehicleDoor",
+                };
+                (door.action, kind, true)
+            }
+            _ => return,
+        };
+        if kind == "ISWaitWhileGettingUp"
+            || actor.inventory.is_none()
+            || !fresh(actor, action, false)
+            || (world_action && self.windows.timed(from))
+            || self
+                .items
+                .pending
+                .get(&from)
+                .is_some_and(|p| !p.transaction && (p.reference == Some(action) || world_action))
+            || !actor.mailbox.admit_refusal()
+        {
+            return;
+        }
+        // Only a verified table and actor may advance the timed reference.
+        // A pending action keeps its claim until completion or cancellation.
+        if world_action {
+            actor.completed[0] = Some(action);
+        }
+        tracing::debug!(
+            client_id = from.0,
+            reference = action.0,
+            action = self.action_names.label(kind),
+            "declined timed request"
+        );
+        if Self::refuse(actor, action, false).is_err() {
+            tracing::debug!(
+                client_id = from.0,
+                reference = action.0,
+                "closing session after failed timed refusal"
+            );
+            actor.changes = None;
+        }
+    }
+
     /// Ends a failed primary-slot ID 120 request for `from` after dispatch.
     ///
     /// The request header of `body` suffices to correlate a refusal. Never
     /// reflect a cancel, a malformed header or an active or completed ID.
     /// No client-provided endpoint is interpreted or used to change state.
-    pub(in crate::udp) fn decline_transfer(&mut self, from: SessionId, body: &[u8]) {
+    fn decline_transfer(&mut self, from: SessionId, body: &[u8]) {
         let [
             0x86,
             0,
@@ -1629,7 +2060,7 @@ impl Hub {
                 .items
                 .pending
                 .get(&from)
-                .is_some_and(|p| p.transaction && p.reference == id)
+                .is_some_and(|p| p.transaction && p.reference == Some(id))
             || !actor.mailbox.admit_refusal()
         {
             return;
@@ -1652,12 +2083,9 @@ impl Hub {
     /// and exhausted response queues before the change can be applied.
     pub(super) fn item_action(&mut self, from: SessionId, body: &[u8]) -> Result<(), Error> {
         if let Ok(reference) = transfer_rejection(body) {
-            if self
-                .items
-                .pending
-                .get(&from)
-                .is_some_and(|p| p.transaction && p.reference == reference && p.result.is_none())
-                && let Some(pending) = self.items.pending.remove(&from)
+            if self.items.pending.get(&from).is_some_and(|p| {
+                p.transaction && p.reference == Some(reference) && p.result.is_none()
+            }) && let Some(pending) = self.items.pending.remove(&from)
             {
                 tracing::debug!(client_id = from.0, action = ?pending.event.action, "client cancelled transfer");
                 self.events.emit(Notice::Cancelled(pending.event));
@@ -1670,19 +2098,59 @@ impl Hub {
             else {
                 return Err(Error::Message);
             };
+            self.cancel_window(from, reference);
             self.cancel_item(from, Some(reference));
             return Ok(());
         }
         let actor = self.members.get_mut(&from).ok_or(Error::Index)?;
-        if self.items.pending.contains_key(&from) {
+        if self.items.has_pending(from) || self.windows.timed(from) {
             return Err(Error::Field);
+        }
+        if let Ok(ignition) = protocol::vehicles::ignition::Request::decode(body) {
+            return self.ignition(from, Some(ignition));
+        }
+        if body.get(7..26) == Some(b"\x00\x11ISOpenVehicleDoor")
+            || body.get(7..27) == Some(b"\x00\x12ISCloseVehicleDoor")
+            || body.get(7..26) == Some(b"\x00\x11ISLockVehicleDoor")
+            || body.get(7..28) == Some(b"\x00\x13ISUnlockVehicleDoor")
+        {
+            return self.sedan_door(from, body);
+        }
+        if body.get(7..26) == Some(b"\x00\x11ISOpenCloseWindow")
+            || body.get(7..27) == Some(b"\x00\x12ISOpenCloseCurtain")
+        {
+            return self.open_control(from, body);
+        }
+        if body.get(7..22) == Some(b"\x00\x0dISSmashWindow") {
+            return self.timed_window(from, body);
+        }
+        if body.get(7..23) == Some(b"\x00\x0eISApplyBandage") {
+            return self.bandage(from, body);
         }
         if body.get(7..26) == Some(b"\x00\x11ISMoveablesAction") {
             return self.furniture_action(from, body);
         }
+        if body.get(7..26) == Some(b"\x00\x11ISHandcraftAction") {
+            return self.handcraft(from, body);
+        }
         let request = Proposal::read(from, actor, body)?;
+        let cargo = if let Operation::Cargo(route) = request.kind {
+            if !self
+                .sedan
+                .as_ref()
+                .is_some_and(|car| car.cargo_access(from, actor, route))
+                || !self
+                    .index
+                    .contains_point(from, self.sedan.as_ref().ok_or(Error::Index)?.position())
+            {
+                return Err(Error::Field);
+            }
+            true
+        } else {
+            false
+        };
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Index)?;
-        let mut duration = request.kind.duration();
+        let mut duration = request.initial_duration(inventory, &self.items)?;
         // Validate resources and prepare the proposed change before any policy sees it.
         let original = duration;
         let staged = request.stage(inventory, &self.items, duration, self.items.hours)?;
@@ -1699,12 +2167,25 @@ impl Hub {
             );
             return Self::refuse(actor, request.reference, request.kind.transaction());
         }
+        // A two-entry selection owns one reference even if a policy proposes
+        // an invalid duration or the acceptance cannot be queued.
+        let consumed = cargo || matches!(request.event.action, Action::MovePair { .. });
+        if consumed {
+            actor.completed[1] = Some(request.reference);
+        }
         let (accept, pending) = if duration == original {
             staged
         } else {
-            request
-                .stage(inventory, &self.items, duration, self.items.hours)
-                .inspect_err(|_| self.events.emit(Notice::Rejected(request.event)))?
+            match request.stage(inventory, &self.items, duration, self.items.hours) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    self.events.emit(Notice::Rejected(request.event));
+                    if consumed {
+                        return Self::refuse(actor, request.reference, true);
+                    }
+                    return Err(error);
+                }
+            }
         };
         if !actor.mailbox.inventory(accept, 1) {
             self.events.emit(Notice::Rejected(request.event));
@@ -1717,6 +2198,68 @@ impl Hub {
         }
         self.items.pending.insert(from, pending);
         self.events.emit(Notice::Started(request.event, duration));
+        Ok(())
+    }
+
+    /// Applies a duration-only policy to a fully staged timed item operation.
+    ///
+    /// The authenticated `session` and fresh `reference` identify `prepared`.
+    /// The `original` duration determines its initial deadline and acceptance.
+    /// Consume the reference even on cancellation or a known failure.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale sessions, encoding failures or an exhausted reply queue.
+    fn approve_timed(
+        &mut self,
+        session: SessionId,
+        reference: ActionId,
+        original: Duration,
+        prepared: Result<(Body, Pending), Error>,
+    ) -> Result<(), Error> {
+        let actor = self.members.get_mut(&session).ok_or(Error::Index)?;
+        let (accept, mut pending) = match prepared {
+            Ok(change) => change,
+            Err(error) => {
+                actor.completed[0] = Some(reference);
+                tracing::debug!(
+                    client_id = session.0,
+                    action = reference.0,
+                    ?error,
+                    "declined timed item operation"
+                );
+                return Self::refuse(actor, reference, false);
+            }
+        };
+        let event = pending.event;
+        let mut duration = original;
+        let permitted = self.events.permits(event, Edit::Duration(&mut duration));
+        actor.completed[0] = Some(reference);
+        if !permitted {
+            return Self::refuse(actor, reference, false);
+        }
+        let accept = if duration == original {
+            accept
+        } else {
+            if !(Duration::from_millis(10)..=Duration::from_secs(30)).contains(&duration)
+                || !duration.subsec_nanos().is_multiple_of(1_000_000)
+            {
+                self.events.emit(Notice::Rejected(event));
+                return Self::refuse(actor, reference, false);
+            }
+            pending.deadline = Instant::now() + duration;
+            encode(Packet::TimedResult {
+                action: reference,
+                player: actor.id,
+                duration: Some(i64::try_from(duration.as_millis()).map_err(|_| Error::Length)?),
+            })?
+        };
+        if !actor.mailbox.inventory(accept, 1) {
+            self.events.emit(Notice::Rejected(event));
+            return Err(Error::Length);
+        }
+        self.items.pending.insert(session, pending);
+        self.events.emit(Notice::Started(event, duration));
         Ok(())
     }
 
@@ -1738,6 +2281,25 @@ impl Hub {
         }
     }
 
+    /// Captures the departing `player` clock for this published `session`.
+    ///
+    /// Admission without a published inventory has no survival time to save.
+    pub(in crate::udp) fn final_clock(
+        &self,
+        player: PlayerId,
+        session: SessionId,
+    ) -> Option<profiles::Survival> {
+        let actor = self.members.get(&session)?;
+        let (owner, _) = actor.inventory.as_ref()?;
+        if *owner != player {
+            return None;
+        }
+        Some(profiles::Survival {
+            hours: actor.lived(self.elapsed),
+            definitions: self.items.definitions.clone()?,
+        })
+    }
+
     /// Advances staged operations using `jobs` for `reset` at active `elapsed` time.
     /// No time is spent scanning players without pending work.
     pub(in crate::udp) fn settle(
@@ -1747,6 +2309,7 @@ impl Hub {
         elapsed: Duration,
     ) {
         self.items.hours = 9.0 + elapsed.as_secs_f64() * 16.0 / 3600.0;
+        self.charge_lights(elapsed);
         self.load_stations(jobs, reset);
         let now = Instant::now();
         let mut finished = Vec::new();
@@ -1772,13 +2335,34 @@ impl Hub {
                 finished.push((session, Some(false)));
                 continue;
             };
+            if let Action::Craft { recipe, item, .. } = pending.event.action
+                && !recipe.accepts(current, item)
+            {
+                finished.push((session, Some(false)));
+                continue;
+            }
+            if let Action::DropHeld { item, hand, square } = pending.event.action
+                && !held::current(actor, square, hand, item)
+            {
+                finished.push((session, Some(false)));
+                continue;
+            }
+            if let Action::StepOnGlass { square, .. } = pending.event.action
+                && glass::contact(actor, &self.windows) != Some(square)
+            {
+                finished.push((session, Some(false)));
+                continue;
+            }
             if pending
                 .transfer
                 .as_ref()
-                .is_some_and(|d| !reachable(actor.position, d.reservation().0)
+                .is_some_and(|d| if let Transfer::Cargo(edit) = d {
+                    !self.sedan.as_ref().is_some_and(|car| car.cargo_access(session, actor, edit.request)
+                        && self.index.contains_point(session, car.position()))
+                } else { !reachable(actor.position, d.reservation().0)
                 || matches!(d,Transfer::Stationary(edit) if !edit.current(&self.items.stations,session,actor))
                 || matches!(d,Transfer::Carton(edit) if matches!(edit.after.location,world::furniture::Location::Placed(_))
-                    && cartons::blocked(&self.index,&self.members,edit.square)))
+                    && cartons::blocked(&self.index,&self.members,edit.square)) })
             {
                 finished.push((session, Some(false)));
                 continue;
@@ -1795,6 +2379,13 @@ impl Hub {
                     continue;
                 }
             };
+            if let Action::Craft { recipe, .. } = pending.event.action
+                && let Err(error) = pending.stamp_craft(actor, recipe, elapsed)
+            {
+                tracing::debug!(client_id = session.0, %error, "craft history validation failed");
+                finished.push((session, Some(false)));
+                continue;
+            }
             let (reply, result) = oneshot::channel();
             permit.send(Work::Inventory(Job {
                 player: *player,
@@ -1987,7 +2578,11 @@ impl Hub {
     /// # Errors
     ///
     /// Rejects invalid identifiers or an exhausted delivery queue.
-    fn refuse(actor: &Presence, reference: ActionId, transaction: bool) -> Result<(), Error> {
+    pub(super) fn refuse(
+        actor: &Presence,
+        reference: ActionId,
+        transaction: bool,
+    ) -> Result<(), Error> {
         let body = if transaction {
             Body::from(reject_transfer(reference)?.as_slice())
         } else {
@@ -2007,10 +2602,25 @@ impl Hub {
             self.events.emit(Notice::Rejected(pending.event));
             if let Some(actor) = self.members.get_mut(&session) {
                 if result.is_some()
-                    && Self::refuse(actor, pending.reference, pending.transaction).is_ok()
+                    && match (pending.reference, &pending.replies) {
+                        (Some(id), _) => Self::refuse(actor, id, pending.transaction).is_ok(),
+                        (None, Replies::Placement(correction)) => correction
+                            .as_ref()
+                            .is_none_or(|body| actor.mailbox.private_reply(body.clone()).is_ok()),
+                        (None, Replies::Light { correction, .. }) => {
+                            actor.mailbox.inventory(correction.clone(), 1)
+                        }
+                        (None, Replies::Alarm { correction, .. }) => {
+                            actor.mailbox.private_reply(correction.clone()).is_ok()
+                        }
+                        (None, _) if matches!(pending.event.action, Action::StepOnGlass { .. }) => {
+                            true
+                        }
+                        (None, _) => held::correct(actor).is_ok(),
+                    }
                 {
                     if matches!(pending.transfer, Some(Transfer::Carton(_))) {
-                        actor.completed[0] = Some(pending.reference);
+                        actor.completed[0] = pending.reference;
                     }
                     return;
                 }
@@ -2025,7 +2635,24 @@ impl Hub {
         }
         let counter = usize::from(pending.transaction);
         match pending.transfer {
+            Some(Transfer::Alarm(change)) => {
+                if let Replies::Alarm { report, .. } = &pending.replies {
+                    self.publish_floor_update(
+                        session,
+                        &change.before,
+                        Placed::new(change.after.clone(), change.clock.clone()),
+                        report,
+                    );
+                }
+            }
+            Some(Transfer::Placement(change)) => self.publish_floor_update(
+                session,
+                &change.before,
+                Placed::new(change.after.clone(), change.item.clone()),
+                &change.report,
+            ),
             Some(Transfer::Carton(edit)) => self.publish_carton(session, &edit),
+            Some(Transfer::Cargo(edit)) => self.publish_cargo(session, &edit),
             Some(Transfer::Stationary(edit)) => match &edit.peer {
                 Some(WorldChange::Lift(lift)) => {
                     self.publish_pickup(
@@ -2076,12 +2703,29 @@ impl Hub {
                     change,
                 );
             }
-            None => {}
+            None => {
+                if let Some(actor) = self.members.get(&session) {
+                    match &pending.replies {
+                        Replies::Alarm { report, .. } => {
+                            self.nearby(session, actor.id, report.to_vec(), Mode::Reliable)
+                        }
+                        Replies::Light { report, .. } => self.nearby(
+                            session,
+                            actor.id,
+                            report.to_vec(),
+                            Mode::Ordered(Channel(1)),
+                        ),
+                        _ => {}
+                    }
+                }
+            }
         }
         if let Some(actor) = self.members.get_mut(&session)
             && let Some((_, inventory)) = &mut actor.inventory
         {
-            actor.completed[counter] = Some(pending.reference);
+            if let Some(reference) = pending.reference {
+                actor.completed[counter] = Some(reference);
+            }
             *inventory = pending.next;
             if let Some(appearance) = pending.appearance {
                 actor.appearance = appearance;
@@ -2099,8 +2743,43 @@ impl Hub {
                 delivered &= actor.mailbox.inventory(private, 0);
                 actor.hands.send_replace(Some(public));
             }
-            for body in pending.replies {
-                delivered &= actor.mailbox.inventory(body, 1);
+            match pending.replies {
+                Replies::Placement(_) => {}
+                Replies::Light { report, hands, .. } => {
+                    delivered &= actor.mailbox.inventory(report, 1);
+                    // Existing observers receive 143. Future feeds must start
+                    // from the revised save, without a duplicate hand event.
+                    actor.hands.send_if_modified(|cache| {
+                        *cache = Some(hands);
+                        false
+                    });
+                }
+                Replies::Alarm { report, .. } => {
+                    delivered &= actor.mailbox.private_reply(report).is_ok();
+                }
+                Replies::Items(bodies) => {
+                    for body in bodies {
+                        delivered &= actor.mailbox.inventory(body, 1);
+                    }
+                }
+                Replies::Treatment(messages) => {
+                    delivered &= actor.mailbox.committed_result(
+                        inventory,
+                        id,
+                        &pending.event.action,
+                        None,
+                        messages,
+                    );
+                }
+                Replies::Supplement { delta, ordered } => {
+                    delivered &= actor.mailbox.committed_result(
+                        inventory,
+                        id,
+                        &pending.event.action,
+                        Some(delta),
+                        ordered,
+                    );
+                }
             }
             if !delivered {
                 tracing::debug!(
@@ -2113,6 +2792,7 @@ impl Hub {
                 self.nearby(session, id, body.to_vec(), Mode::Ordered(Channel(0)));
             }
         }
+        self.recheck_trade(session);
         self.events.emit(Notice::Applied(pending.event));
     }
 }

@@ -3,6 +3,45 @@
 #[path = "services/commands.rs"]
 mod commands;
 
+#[path = "services/authors.rs"]
+mod authors_tests;
+
+#[path = "services/symbols.rs"]
+mod symbol_tests;
+
+#[path = "services/grid.rs"]
+mod grid_tests;
+
+#[path = "services/hotbar.rs"]
+mod hotbar_tests;
+
+#[path = "services/trading.rs"]
+mod trading;
+
+#[path = "services/survivors.rs"]
+mod survivors;
+
+#[path = "services/status.rs"]
+mod status_tests;
+
+#[path = "services/shove.rs"]
+mod shove;
+
+#[path = "services/fitness_rest.rs"]
+mod fitness_rest;
+
+#[path = "services/safety.rs"]
+mod safety_tests;
+
+#[path = "services/sedan.rs"]
+mod sedan_tests;
+
+#[path = "services/vehicles.rs"]
+mod vehicles;
+
+#[path = "services/membership.rs"]
+mod membership;
+
 use super::*;
 
 /// Borrows the indicated sanitized test `sample` from the stock client.
@@ -85,6 +124,42 @@ fn carton_cues_and_wave() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Relays the solo shove cue only for its owner and visible generation.
+///
+/// # Errors
+///
+/// Propagates fixture admission, dispatch or delivery errors.
+///
+/// # Panics
+///
+/// Fails on spoofing, self-echo, wrong generation, a remote leak or a policy bypass.
+#[test]
+fn solo_shove_sound() -> anyhow::Result<()> {
+    use crate::events::Decision;
+    let mut hub = Hub::default();
+    let (a, alice) = member(&mut hub, "A", 4, 100.0)?;
+    let (b, mut bob) = member(&mut hub, "B", 8, 101.0)?;
+    let (_, far) = member(&mut hub, "C", 12, 1000.0)?;
+    let body = stock!("177-solo-shove");
+    assert!(hub.dispatch(b, body).is_err());
+    assert!(alice.delivery.effects_rx.is_empty());
+    hub.dispatch(a, body)?;
+    let heard = bob.delivery.effects_rx.try_recv()?;
+    assert_eq!(heard.subject, Some((OnlineId(4), a)));
+    assert_eq!(&*heard.body, body);
+    assert!(matches!(heard.mode, Mode::Reliable));
+    assert!(alice.delivery.effects_rx.is_empty() && far.delivery.effects_rx.is_empty());
+    let events = Arc::get_mut(&mut hub.events).unwrap();
+    events.before(0, |event, edit| {
+        assert_eq!(event.action, Action::Sound);
+        assert!(matches!(edit, Edit::None));
+        Decision::Cancel
+    });
+    hub.dispatch(a, body)?;
+    assert!(bob.delivery.effects_rx.is_empty());
+    Ok(())
+}
+
 /// A stock shout authorizes only the paired noise and never a remote source.
 ///
 /// # Errors
@@ -136,7 +211,7 @@ fn periodic_puddles() -> anyhow::Result<()> {
     assert_eq!(&viewer.delivery.rx.try_recv()?.body[..3], &[0x86, 0, 106]);
     assert_eq!(&viewer.delivery.rx.try_recv()?.body[..3], &[0x86, 0, 192]);
     assert!(viewer.delivery.rx.is_empty());
-    hub.climate(Duration::from_millis(37_500));
+    hub.climate(Duration::from_millis(37_500), 7);
     assert_eq!(&viewer.delivery.rx.try_recv()?.body[..3], &[0x86, 0, 191]);
     assert!(viewer.delivery.rx.is_empty());
     Ok(())
@@ -620,6 +695,175 @@ fn private_membership() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Missing global tables return false to the requester without allowing uploads.
+///
+/// # Errors
+///
+/// Propagates setup, lookup and private delivery failures.
+///
+/// # Panics
+///
+/// Fails on unwanted disclosure, table creation or an incorrect presence flag.
+#[test]
+fn missing_global_table() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (sender, mut viewer) = member(&mut hub, "Reader", 4, 101.0)?;
+    let (_, observer) = member(&mut hub, "Other", 8, 102.0)?;
+    assert!(
+        hub.dispatch(sender, b"\x86\0\x93\0\x03Key\x01\0\0\0\0")
+            .is_err()
+    );
+    assert!(hub.dispatch(sender, b"\x86\0\x94\0\x03Ke").is_err());
+    assert!(hub.dispatch(sender, b"\x86\0\x94\0\x03Key\0").is_err());
+    assert!(hub.dispatch(sender, b"\x86\0\x94\0\0").is_err());
+    let request = b"\x86\0\x94\0\x03Key";
+    hub.dispatch(sender, request)?;
+    let reply = viewer.delivery.rx.try_recv()?;
+    assert_eq!(&*reply.body, b"\x86\0\x93\0\x03Key\0");
+    assert_eq!(reply.mode, Mode::Reliable);
+    assert!(hub.dispatch(sender, request).is_err());
+    assert!(viewer.delivery.rx.is_empty() && observer.delivery.rx.is_empty());
+    hub.leave(sender);
+    assert!(hub.dispatch(sender, request).is_err());
+    Ok(())
+}
+
+/// Verifies speech color policy order, normalized components and cache invalidation.
+///
+/// # Errors
+///
+/// Propagates setup, routing, introduction and delivery failures.
+///
+/// # Panics
+///
+/// Fails on an invalid edit, duplicate or unapproved delivery, or stale public color.
+#[test]
+fn session_speech_color() -> anyhow::Result<()> {
+    use crate::events::Decision;
+    for scenario in ["normal", "edit", "cancel", "invalid"] {
+        let mut hub = Hub::default();
+        let events = Arc::get_mut(&mut hub.events).unwrap();
+        if scenario == "edit" {
+            events.before(2, |_, edit| {
+                if let Edit::SpeechColor(rgb) = edit {
+                    rgb[0] *= 0.5;
+                }
+                Decision::Allow
+            });
+            events.before(1, |_, edit| {
+                if let Edit::SpeechColor(rgb) = edit {
+                    rgb[0] = 0.5;
+                }
+                Decision::Allow
+            });
+        } else if scenario == "invalid" {
+            events.before(1, |_, edit| {
+                if let Edit::SpeechColor(rgb) = edit {
+                    rgb[1] = f32::NAN;
+                }
+                Decision::Allow
+            });
+        } else if scenario == "cancel" {
+            events.before(1, |_, _| Decision::Cancel);
+        }
+        let (sender, owner) = member(&mut hub, "Reader", 4, 101.0)?;
+        let (_, mut receiver) = member(&mut hub, "Third", 8, 102.0)?;
+        let original = hub
+            .members
+            .get_mut(&sender)
+            .unwrap()
+            .show(sender)?
+            .intro
+            .unwrap();
+        let request = b"\x86\0\xd5\0\0\x3f\x80\0\0\x3f\0\0\0\0\0\0\0";
+        let mut forged = *request;
+        forged[4] = 1;
+        assert!(hub.dispatch(sender, &forged).is_err());
+        let mut outside = *request;
+        outside[5] = 0x40;
+        assert!(hub.dispatch(sender, &outside).is_err());
+        assert_eq!(
+            hub.dispatch(sender, request).is_err(),
+            scenario == "invalid"
+        );
+        let changed = hub
+            .members
+            .get_mut(&sender)
+            .unwrap()
+            .show(sender)?
+            .intro
+            .unwrap();
+        if matches!(scenario, "edit" | "normal") {
+            let mut expected = *request;
+            expected[4] = 4;
+            if scenario == "edit" {
+                expected[5] = 0x3e;
+            }
+            let notice = receiver.delivery.rx.try_recv()?;
+            assert_eq!(notice.subject, Some((OnlineId(4), sender)));
+            assert_eq!(&*notice.body, expected);
+            assert_eq!(
+                &changed[changed.len() - 31..changed.len() - 19],
+                &expected[5..]
+            );
+            if scenario == "normal" {
+                hub.dispatch(sender, request)?;
+            }
+        } else {
+            assert!(Arc::ptr_eq(&original, &changed));
+        }
+        assert!(owner.delivery.rx.is_empty() && receiver.delivery.rx.is_empty());
+        hub.leave(sender);
+        assert!(hub.dispatch(sender, request).is_err());
+    }
+    Ok(())
+}
+
+/// A failed whisper lookup is private and a disconnect retires the surviving grant once.
+///
+/// # Errors
+///
+/// Propagates setup, routing and reply delivery errors.
+///
+/// # Panics
+///
+/// Fails on spoofed authorship, leaked names, leaked membership or duplicate departures.
+#[test]
+fn whisper_absence_and_departure() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (a, mut alice) = member(&mut hub, "A", 0, 100.0)?;
+    let (b, mut bob) = member(&mut hub, "B", 4, 101.0)?;
+    let (_, observer) = member(&mut hub, "C", 8, 102.0)?;
+    assert!(hub.dispatch(a, b"\x86\x01\x12\0\x01B\0\x01X").is_err());
+    hub.dispatch(a, b"\x86\x01\x12\0\x01A\0\x01X")?;
+    let missing = alice.delivery.rx.try_recv()?;
+    assert_eq!(&*missing.body, b"\x86\x01\x16\0\x01X");
+    assert!(matches!(missing.mode, Mode::Reliable));
+    assert!(alice.delivery.rx.is_empty() && bob.delivery.rx.is_empty());
+    assert!(hub.members[&a].mailbox.private.is_empty());
+    hub.dispatch(a, b"\x86\x01\x12\0\x01A\0\x01B")?;
+    for who in [&mut alice, &mut bob] {
+        assert_eq!(
+            &*who.delivery.rx.try_recv()?.body,
+            social::join(ChatId(6), Kind::Whisper, Some(("A", "B")))?
+        );
+        assert_eq!(&*who.delivery.rx.try_recv()?.body, &**MAIN_TAB);
+    }
+    hub.leave(b);
+    hub.leave(b);
+    assert_eq!(
+        &*alice.delivery.rx.try_recv()?.body,
+        b"\x86\x01\x0f\0\0\0\x06\0\0\0\x01"
+    );
+    assert!(hub.members[&a].mailbox.private.is_empty());
+    assert!(
+        alice.delivery.rx.is_empty()
+            && bob.delivery.rx.is_empty()
+            && observer.delivery.rx.is_empty()
+    );
+    Ok(())
+}
+
 /// Matches one consent to the same nearby request and no other.
 ///
 /// # Errors
@@ -871,5 +1115,32 @@ fn faction_rejection_and_departure() -> anyhow::Result<()> {
         };
         RESULTS.with_borrow(|v| assert_eq!(v.as_slice(), [expected]));
     }
+    Ok(())
+}
+
+/// A live primary slot cannot be replaced by a cooperative spawn request.
+///
+/// # Errors
+///
+/// Propagates setup, routing or private reply failures.
+///
+/// # Panics
+///
+/// Fails on an unauthorized spawn, a replay to a third party or acceptance after departure.
+#[test]
+fn occupied_cooperative_request() -> anyhow::Result<()> {
+    let mut hub = Hub::default();
+    let (a, mut alice) = member(&mut hub, "Alice", 4, 100.)?;
+    let (_, bob) = member(&mut hub, "Bob", 8, 101.)?;
+    let body = include_bytes!("../../../../../protocol/tests/fixtures/cooperative/connect.bin");
+    hub.dispatch(a, body)?;
+    let notice = alice.delivery.rx.try_recv()?;
+    assert_eq!(&notice.body[..5], &[0x86, 0, 9, 0, 0]);
+    assert!(matches!(notice.mode, Mode::Reliable) && notice.subject.is_none());
+    assert_eq!(hub.members[&a].position, [100., 100., 0.]);
+    assert_eq!(hub.members[&a].username.as_ref(), "Alice");
+    assert!(bob.delivery.rx.is_empty());
+    hub.leave(a);
+    assert!(hub.dispatch(a, body).is_err());
     Ok(())
 }

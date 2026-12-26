@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// Diagnostics can identify recorded actions without reflecting submitted text.
+///
+/// # Errors
+///
+/// Propagates failure to create a malformed catalog in memory.
+///
+/// # Panics
+///
+/// Fails on an unknown label leak, an invalid identifier or a missing client action.
+#[test]
+fn action_diagnostics() -> anyhow::Result<()> {
+    let actions = &crate::test_registry::registry().actions;
+    assert_eq!(actions.keys.len(), 207);
+    for name in ["ISSmashWindow", "ISFitnessAction", "ISOpenCloseCurtain"] {
+        assert_eq!(actions.label(name), name);
+    }
+    for untrusted in ["isfitnessaction", "ISSmashWindow\n", "noncatalog_value", ""] {
+        assert_eq!(actions.label(untrusted), "Other");
+    }
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE catalog(kind TEXT, name TEXT)")?;
+    db.execute("INSERT INTO catalog VALUES('action', ?1)", ["bad\nname"])?;
+    assert!(ActionNames::load(&db).is_err());
+    Ok(())
+}
+
 /// Confirms stable world IDs without extending the playable allowlist.
 ///
 /// # Errors

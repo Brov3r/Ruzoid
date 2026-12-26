@@ -91,6 +91,96 @@ fn sample() -> Vec<u8> {
     body
 }
 
+/// A game status probe consumes no account slot and cannot transition to an account lookup.
+///
+/// # Errors
+///
+/// Propagates valid transport encoding and decoding failures.
+///
+/// # Panics
+///
+/// Fails on an incorrect connection count, admission, repeated echo or reliable reply.
+#[test]
+fn game_status_probe() -> anyhow::Result<()> {
+    use crate::{
+        settings::Settings,
+        udp::{Listener, game::Game},
+    };
+    let mut settings = Settings::default();
+    settings.auth.max_players = 12;
+    let (gate, jobs) = Gate::new(settings.auth);
+    let mut server = Listener::new(settings, Vec::new(), gate, Game::channel(12).0);
+    let source = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 30000);
+    let mut confirmed = peer();
+    // The handshake fixture has already advanced its transport by 40 ms.
+    // The socket listener uses a separate origin to derive elapsed time.
+    confirmed.started -= Duration::from_millis(40);
+    server.peers.insert(source, confirmed);
+    server
+        .peers
+        .insert(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 30001), peer());
+    let packet = |sequence, body: &[u8]| {
+        Datagram::Data {
+            flag: DataFlag::Flag84,
+            sequence: DatagramId(sequence),
+            records: vec![Record {
+                delivery: Delivery::Unreliable,
+                fragment: None,
+                body,
+            }],
+        }
+        .encode()
+    };
+    let ping = b"\x86\0\x74\0\x05local";
+    let mut count = 0;
+    for reply in server.receive(source, &packet(2, ping)?) {
+        if let Datagram::Data { records, .. } = Datagram::decode(&reply)? {
+            for record in records {
+                if record.body.starts_with(&[0x86]) {
+                    assert_eq!(record.delivery, Delivery::Unreliable);
+                    assert_eq!(record.body, b"\x86\0\x74\0\x05local\0\0\0\x02\0\0\0\x0c");
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 1);
+    for request in [packet(3, ping)?, packet(4, &sample())?] {
+        for reply in server.receive(source, &request) {
+            if let Datagram::Data { records, .. } = Datagram::decode(&reply)? {
+                assert!(records.iter().all(|r| r.body.first() != Some(&0x86)));
+            }
+        }
+    }
+    assert!(matches!(server.peers[&source].admission, Admission::Probed));
+    assert!(jobs.is_empty());
+    let probe = server.peers.get_mut(&source).unwrap();
+    probe.login_deadline = Instant::now();
+    probe.poll_login()?;
+    assert_eq!(probe.session.phase(), Phase::Closing);
+    Ok(())
+}
+
+/// Invalid probe input must not consume the peer's admission transition.
+///
+/// # Panics
+///
+/// Fails on acceptance of malformed, trailing or oversized labels.
+#[test]
+fn game_status_probe_bounds() {
+    let mut probe = peer();
+    for body in [
+        b"\x86\0\x74\0\0".as_slice(),
+        b"\x86\0\x74\0\x02a",
+        b"\x86\0\x74\0\x01ab",
+        b"\x86\0\x74\0\x01\n",
+        &[0x86; 261],
+    ] {
+        assert!(probe.answer_probe(body, 1, 16).is_err());
+        assert!(matches!(probe.admission, Admission::Waiting));
+    }
+}
+
 /// Wire policy precedes queue admission, including strict rejection of unsupported methods.
 ///
 /// # Panics
@@ -337,7 +427,13 @@ async fn pending_visit(
     )?;
     tokio::time::timeout(Duration::from_secs(2), async {
         while out.len() == clock_replies {
-            entry.poll(&context, position, &mut current.session, &mut out)?;
+            entry.poll(
+                &context,
+                position,
+                Some(0.0),
+                &mut current.session,
+                &mut out,
+            )?;
             if out.len() == clock_replies {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
@@ -355,6 +451,7 @@ async fn pending_visit(
     listener.peers.insert(address, current);
     let mut withheld = None;
     let mut lighting = 0;
+    let mut weather = 0;
     for wire in out {
         let Datagram::Data {
             sequence, records, ..
@@ -368,6 +465,12 @@ async fn pending_visit(
         })
         .encode()?;
         for record in &records {
+            if record.body.starts_with(&[0x86, 0, 188]) {
+                assert!(withheld.is_none());
+                assert!(matches!(record.delivery, Delivery::Reliable(_)));
+                assert_eq!(record.body.len(), 51);
+                weather += 1;
+            }
             if record.body.starts_with(&[0x86, 0, 191, 0]) {
                 assert!(withheld.is_some(), "lighting must follow the local player");
                 assert!(matches!(record.delivery, Delivery::Reliable(_)));
@@ -383,6 +486,7 @@ async fn pending_visit(
             listener.receive(address, &ack);
         }
     }
+    assert_eq!(weather, 1, "expected one initial weather snapshot");
     assert_eq!(lighting, 1, "expected one initial climate snapshot");
     Ok(withheld.expect("no ConnectedPlayer reply"))
 }
@@ -993,5 +1097,124 @@ fn standalone_character_lifecycle() -> anyhow::Result<()> {
     }
     let count: i64 = db.query_row("SELECT COUNT(*) FROM characters", [], |row| row.get(0))?;
     assert_eq!(count, 1);
+    Ok(())
+}
+
+/// Checks the detached listener sends a reliable save notice only after a healthy worker result.
+///
+/// # Errors
+///
+/// Propagates setup, loopback UDP, checkpoint, transport and timer failures.
+///
+/// # Panics
+///
+/// Fails if the tick cannot drain, a failed save reports success or the notice bypasses its ACK.
+#[tokio::test]
+async fn graceful_shutdown_notice() -> anyhow::Result<()> {
+    use crate::{
+        settings::Settings,
+        udp::{Listener, game::Game, shutdown::Closing},
+    };
+    use protocol::raknet::{Ack, Control};
+    use tokio::{net::UdpSocket, time::timeout};
+    for saved in [true, false] {
+        let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let client = UdpSocket::bind(local).await?;
+        let socket = UdpSocket::bind(local).await?;
+        let std::net::SocketAddr::V4(address) = client.local_addr()? else {
+            anyhow::bail!("expected IPv4")
+        };
+        let settings = Settings::default();
+        let (gate, mut jobs) = Gate::new(settings.auth);
+        let (game, owner) = Game::channel(1);
+        let tick = tokio::spawn(owner.run(gate.writer(), 1));
+        let mut listener = Listener::new(settings, Vec::new(), gate, game);
+        let ack = pending_visit(&mut listener, address).await?;
+        listener.receive(address, &ack);
+        assert!(matches!(jobs.try_recv()?, Work::Visit { .. }));
+        let closing = Closing::detach(&mut listener, socket);
+        assert!(listener.peers.is_empty() && listener.online == 0);
+        drop(listener);
+        timeout(Duration::from_secs(2), tick).await???;
+        let mut input = [0u8; 2048];
+        assert_eq!(
+            client.try_recv(&mut input).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let finish = tokio::spawn(closing.finish(saved));
+        if saved {
+            let (n, sender) =
+                timeout(Duration::from_secs(1), client.recv_from(&mut input)).await??;
+            let Datagram::Data {
+                sequence, records, ..
+            } = Datagram::decode(&input[..n])?
+            else {
+                anyhow::bail!("expected shutdown notice")
+            };
+            assert_eq!(records.len(), 1);
+            assert!(matches!(records[0].delivery, Delivery::Reliable(_)));
+            assert_eq!(records[0].body, &[0x86, 0, 108]);
+            let receipt = Datagram::Ack(Ack {
+                first: sequence,
+                last: sequence,
+            })
+            .encode()?;
+            client.send_to(&receipt, sender).await?;
+        }
+        let (n, _) = timeout(Duration::from_secs(1), client.recv_from(&mut input)).await??;
+        let Datagram::Data { records, .. } = Datagram::decode(&input[..n])? else {
+            anyhow::bail!("expected closing transport")
+        };
+        assert_eq!(records[0].body, Control::Disconnect.encode());
+        timeout(Duration::from_secs(1), finish).await???;
+    }
+    Ok(())
+}
+
+/// Verifies one missed character write remains visible after a later successful checkpoint.
+///
+/// # Errors
+///
+/// Propagates database or bounded worker queue setup failures.
+///
+/// # Panics
+///
+/// Fails when a partial checkpoint is reported as a successful shutdown.
+#[test]
+fn shutdown_checkpoint_failure() -> anyhow::Result<()> {
+    for missing in [true, false] {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE world_state(id INTEGER PRIMARY KEY);INSERT INTO world_state VALUES(1);
+            CREATE TABLE players(id INTEGER PRIMARY KEY,username TEXT NOT NULL);",
+        )?;
+        crate::profiles::initialize(&db)?;
+        crate::udp::calendar::Calendar::load(&db, 17)?;
+        let (tx, rx) = mpsc::channel(2);
+        for seconds in 1..=2 {
+            let mut positions = HashMap::new();
+            if missing && seconds == 1 {
+                positions.insert(PlayerId(5), [15., 25., 0.]);
+            }
+            tx.try_send(Work::Positions {
+                reset_id: 17,
+                elapsed: Duration::from_secs(seconds),
+                positions,
+                survival: HashMap::new(),
+                sedan: None,
+            })
+            .map_err(|_| anyhow::anyhow!("could not queue checkpoint"))?;
+        }
+        drop(tx);
+        assert_eq!(
+            work(
+                db,
+                Auth::default(),
+                rx,
+                &protocol::character::Definitions::default()
+            ),
+            !missing
+        );
+    }
     Ok(())
 }

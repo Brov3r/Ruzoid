@@ -2,6 +2,180 @@
 use super::*;
 use world::simulation::SessionId;
 
+/// Reconnecting the same account receives its last protection before ID 7.
+///
+/// # Errors
+///
+/// Propagates fixture, admission and publication errors.
+///
+/// # Panics
+///
+/// Fails if a new generation grants protection after disabling it.
+#[test]
+fn safety_restore_on_reconnect() -> anyhow::Result<()> {
+    use protocol::{
+        character::{self, Benefits, Definitions},
+        create::CreatePlayer,
+    };
+    let (game, mut owner) = Game::channel(2);
+    let id = PlayerId(81);
+    let mut first = game.enter(id, player(1))?;
+    assert!(owner.step(STEP));
+    assert!(first.poll()?.is_some());
+    assert!(first.safety_enabled);
+    let mut request = CreatePlayer::decode(include_bytes!(
+        "../../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    request.worn.clear();
+    let mut definitions = Definitions::default();
+    definitions
+        .professions
+        .insert(request.profession.to_owned(), Benefits::default());
+    let bytes = character::initial(&request, player(1).position, &definitions)?;
+    let inventory = character::Inventory::from_character(&bytes, &definitions)?;
+    let _viewer = first
+        .publish(
+            &game,
+            OnlineId(0),
+            "Alice",
+            &mut Some(inventory.appearance()?),
+            &mut Some(inventory),
+        )?
+        .unwrap();
+    assert!(owner.step(STEP));
+    owner.hub.dispatch(
+        SessionId(1),
+        include_bytes!("../../../../protocol/tests/fixtures/cooperative/safety.bin"),
+    )?;
+    drop(first);
+    assert!(owner.step(STEP));
+    let mut second = game.enter(id, player(2))?;
+    assert!(owner.step(STEP));
+    assert!(second.poll()?.is_some());
+    assert!(!second.safety_enabled);
+    Ok(())
+}
+
+/// Counts only published membership and fences a stationary departure under pressure.
+///
+/// # Errors
+///
+/// Propagates profile creation, publication, storage or queue failures.
+///
+/// # Panics
+///
+/// Fails if the tick loses a clock or includes time before publication.
+#[test]
+fn survival_hours_checkpoint() -> anyhow::Result<()> {
+    use protocol::{character, create::CreatePlayer};
+    let (game, mut owner) = Game::channel(2);
+    let definitions = crate::test_registry::registry().definitions.clone();
+    owner
+        .hub
+        .restore_cartons(world::furniture::Layout::default(), definitions.clone())?;
+    let request = CreatePlayer::decode(include_bytes!(
+        "../../../../protocol/tests/fixtures/create-player.bin"
+    ))?;
+    let bytes = character::initial(&request, player(1).position, &definitions)?;
+    let mut inventory = character::Inventory::from_character(&bytes, &definitions)?;
+    inventory.set_hours_survived(0.125)?;
+    let id = PlayerId(81);
+    let mut member = game.enter(id, player(1))?;
+    assert!(owner.step(STEP));
+    assert!(member.poll()?.is_some());
+    let _viewer = member
+        .publish(
+            &game,
+            OnlineId(0),
+            "Alice",
+            &mut Some(inventory.appearance()?),
+            &mut Some(inventory),
+        )?
+        .unwrap();
+    assert!(owner.step(Duration::from_secs(120)));
+    assert!(owner.step(Duration::from_secs(225)));
+    assert_eq!(
+        owner.hub.final_clock(id, SessionId(1)).unwrap().hours,
+        1.125
+    );
+    let (tx, mut rx) = mpsc::channel(1);
+    let permit = tx.try_reserve()?;
+    let mut fence = member.finish();
+    assert!(owner.step(Duration::from_secs(225)));
+    owner.flush(&tx, 7)?;
+    assert!(fence.try_recv().is_err());
+    drop(permit);
+    owner.flush(&tx, 7)?;
+    fence.try_recv()?;
+    let Work::Positions {
+        survival,
+        positions,
+        ..
+    } = rx.try_recv()?
+    else {
+        panic!("missing departure")
+    };
+    assert!(positions.is_empty());
+    assert_eq!(survival[&id].hours, 2.125);
+    assert_eq!(survival.len(), 1);
+    Ok(())
+}
+
+/// Resumes an idle saved calendar, preserving the last partial interval on departure.
+///
+/// # Errors
+///
+/// Propagates storage, channel or membership failures.
+///
+/// # Panics
+///
+/// Fails on offline drift, a missing stationary checkpoint or a lost saturated write.
+#[test]
+fn calendar_checkpoint_without_motion() -> anyhow::Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let reset = crate::bootstrap::restore(&db)?.reset_id;
+    let epoch = Duration::from_secs(5_400);
+    crate::udp::calendar::Calendar::load(&db, reset)?;
+    let tx = db.transaction()?;
+    crate::udp::calendar::save(&tx, reset, epoch)?;
+    tx.commit()?;
+    let (game, mut owner) = Game::channel(1);
+    owner.calendar = crate::udp::calendar::Calendar::load(&db, reset)?;
+    let (jobs, mut pending) = mpsc::channel(1);
+    assert!(owner.step(Duration::from_secs(120)));
+    owner.flush(&jobs, reset)?;
+    assert!(pending.is_empty());
+    let mut member = game.enter(PlayerId(7), player(1))?;
+    assert!(owner.step(STEP));
+    assert_eq!(member.poll()?, Some(epoch));
+    let active = Duration::from_secs(30);
+    assert!(owner.step(active));
+    let block = jobs.try_reserve()?;
+    owner.flush(&jobs, reset)?;
+    assert_eq!(owner.calendar.queued, epoch);
+    drop(block);
+    owner.flush(&jobs, reset)?;
+    let Work::Positions {
+        elapsed, positions, ..
+    } = pending.try_recv()?
+    else {
+        panic!()
+    };
+    assert_eq!(elapsed, epoch + active);
+    assert!(positions.is_empty());
+    drop(member);
+    assert!(owner.step(STEP));
+    owner.flush(&jobs, reset)?;
+    let Work::Positions { elapsed, .. } = pending.try_recv()? else {
+        panic!()
+    };
+    assert_eq!(elapsed, epoch + active + STEP);
+    assert!(owner.step(active));
+    owner.flush(&jobs, reset)?;
+    assert!(pending.is_empty());
+    Ok(())
+}
+
 /// Checks ten game minutes at speed sixteen, including a late tick and an empty world.
 ///
 /// # Panics
@@ -75,11 +249,16 @@ fn move_and_disconnect_before_tick() -> anyhow::Result<()> {
     let Work::Positions {
         reset_id,
         positions,
+        elapsed,
+        survival,
+        sedan: None,
     } = rx.try_recv()?
     else {
         panic!()
     };
     assert_eq!(reset_id, 7);
+    assert!(survival.is_empty());
+    assert_eq!(elapsed, STEP);
     assert_eq!(positions[&id], [11.5, 11.5, 0.0]);
     assert!(rx.is_empty());
     Ok(())

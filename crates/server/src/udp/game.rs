@@ -15,6 +15,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 use world::simulation::{AdmissionError, Player, PlayerId, SessionId, Simulation};
 
+mod ticks;
+
 /// Real time between world updates, independent of the UDP polling interval.
 const STEP: Duration = Duration::from_millis(50);
 /// Ten in-game minutes at the current sixteen-fold clock speed.
@@ -53,8 +55,8 @@ enum Command {
         id: PlayerId,
         /// Server-selected position, generation and negotiated view.
         player: Player,
-        /// Returns elapsed world time or the reason admission failed.
-        result: oneshot::Sender<Result<Duration, AdmissionError>>,
+        /// Returns elapsed world time and saved protection or the reason admission failed.
+        result: oneshot::Sender<Result<(Duration, bool), AdmissionError>>,
     },
     /// Expose a character only after the client acknowledges local entry.
     Publish {
@@ -102,6 +104,8 @@ pub(super) struct Game {
 
 /// Exclusive owner of mutable world state and the receive side of the FIFO.
 pub(super) struct Loop {
+    /// Persistent time origin and clock checkpoint bookkeeping.
+    pub(super) calendar: super::calendar::Calendar,
     /// Bounded independent input for confirmed player services.
     actions: mpsc::Receiver<(SessionId, Vec<u8>)>,
     /// Deterministic state without networking, storage or runtime dependencies.
@@ -112,6 +116,8 @@ pub(super) struct Loop {
     commands: mpsc::Receiver<Command>,
     /// Latest validated change per account since the last queued checkpoint.
     dirty: HashMap<PlayerId, [f32; 3]>,
+    /// Only departing players receive a final clock write outside inventory jobs.
+    survival: HashMap<PlayerId, crate::profiles::Survival>,
     /// Departures waiting for a position write to enter the worker FIFO.
     departures: Vec<oneshot::Sender<()>>,
     /// Time left until the next regular checkpoint.
@@ -129,7 +135,9 @@ pub(super) struct Membership {
     /// Capacity held from admission through peer teardown.
     leave: Option<mpsc::OwnedPermit<Command>>,
     /// Consumed exactly once when the owner completes the join.
-    result: oneshot::Receiver<Result<Duration, AdmissionError>>,
+    result: oneshot::Receiver<Result<(Duration, bool), AdmissionError>>,
+    /// Protection for the local reply and first observer introduction.
+    pub(super) safety_enabled: bool,
     /// Coalesced input, retained through congestion or disconnect.
     latest: Option<[f32; 3]>,
     /// Rendering data coalesced together with the location.
@@ -158,11 +166,13 @@ impl Game {
                 origin: Instant::now(),
             },
             Loop {
+                calendar: super::calendar::Calendar::default(),
                 actions: inbox,
                 simulation: Simulation::new(capacity),
                 hub,
                 commands: receiver,
                 dirty: HashMap::new(),
+                survival: HashMap::new(),
                 departures: Vec::new(),
                 until_save: SAVE_INTERVAL,
             },
@@ -260,6 +270,7 @@ impl Game {
             session: player.session,
             leave: Some(leave),
             result: receiver,
+            safety_enabled: true,
             latest: None,
             sample: None,
             width: player.width,
@@ -313,6 +324,7 @@ impl Membership {
             game.commands.max_capacity(),
         );
         presence.inventory = Some((self.id, inventory.take().ok_or(SessionError::Mismatch)?));
+        presence.restore_safety(self.safety_enabled);
         permit.send(Command::Publish {
             id: self.id,
             session: self.session,
@@ -366,7 +378,10 @@ impl Membership {
     /// Fails if the tick owner rejected the player, stopped, or was polled twice after admission.
     pub(super) fn poll(&mut self) -> Result<Option<Duration>, SessionError> {
         match self.result.try_recv() {
-            Ok(Ok(elapsed)) => Ok(Some(elapsed)),
+            Ok(Ok((elapsed, enabled))) => {
+                self.safety_enabled = enabled;
+                Ok(Some(elapsed))
+            }
             Err(oneshot::error::TryRecvError::Empty) => Ok(None),
             Ok(Err(_)) | Err(oneshot::error::TryRecvError::Closed) => Err(SessionError::Unexpected),
         }
@@ -388,13 +403,90 @@ impl Drop for Membership {
 
 /// The loop has one owner even if the Tokio scheduler changes worker threads.
 impl Loop {
+    /// Moves the validated `fleet` into the sole tick owner before admission.
+    pub(super) fn restore_vehicles(&mut self, fleet: world::vehicles::Fleet) {
+        self.hub.vehicles = fleet;
+    }
+
+    /// Installs `saved`, its `cargo`, current catalog `bindings` and the clock of `game`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent or excessive saved contents before installing the car.
+    pub(super) fn install_sedan(
+        &mut self,
+        saved: crate::vehicles::sedan::Saved,
+        bindings: crate::vehicles::sedan::Bindings,
+        game: &Game,
+        cargo: [Vec<protocol::character::Clothing>; 6],
+    ) -> Result<(), protocol::login::Error> {
+        self.hub.restore_cargo(cargo)?;
+        self.hub.sedan = Some(super::replication::Sedan::new(saved, bindings, game.origin));
+        Ok(())
+    }
+
+    /// Checkpoints only seat positions owned by the current generation.
+    fn sync_riders(&mut self) {
+        for (id, session, position) in self.hub.rider_moves.drain(..) {
+            if self.simulation.place_passenger(id, session, position) {
+                self.dirty.insert(id, position);
+            } else {
+                tracing::debug!(
+                    player_id = id.0,
+                    client_id = session.0,
+                    "discarded stale passenger position"
+                );
+            }
+        }
+    }
+
+    /// Returns active real time since world creation, including earlier runs.
+    fn elapsed(&self) -> Duration {
+        self.calendar.elapsed(self.simulation.elapsed())
+    }
+
+    /// Enables readiness reports from `coverage` after restoring the full active reset.
+    pub(super) fn restore_coverage(&mut self, coverage: Option<world::geometry::Coverage>) {
+        self.hub.coverage = coverage;
+    }
+
+    /// Installs the current reset's authenticated public map `symbols` before admission.
+    pub(super) fn restore_symbols(&mut self, symbols: super::replication::symbols::Directory) {
+        self.hub.symbols = symbols;
+    }
+
+    /// Installs validated window `changes` before the first admission.
+    pub(super) fn restore_windows(&mut self, changes: super::replication::windows::Changes) {
+        self.hub.windows = changes;
+    }
+
+    /// Enables faction-only map projections when `enabled` before the first admission.
+    pub(super) fn set_faction_map(&mut self, enabled: bool) {
+        self.hub.marker_revisions = enabled.then(Default::default);
+    }
+
+    /// Installs the advertised emergency `frequency` in kHz before admission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a frequency that cannot be sent as a positive signed channel.
+    pub(super) fn set_station(&mut self, frequency: u32) -> anyhow::Result<()> {
+        self.hub.set_station(frequency)?;
+        Ok(())
+    }
+
+    /// Installs the current world's validated battery `radios` before the loop starts.
+    pub(super) fn restore_radios(&mut self, radios: super::replication::Receivers) {
+        self.hub.radios = radios;
+    }
+
     /// Installs the validated `directory` before the first admission.
     pub(super) fn restore_factions(&mut self, directory: super::replication::factions::Directory) {
         self.hub.factions = directory;
     }
     /// Restores floor `drops`, object `slots` and the sparse carton `layout`.
     ///
-    /// Shares the active `definitions` with the tick before the first admission.
+    /// Shares the active `definitions` and diagnostic `names` before the first admission.
     ///
     /// # Errors
     ///
@@ -405,14 +497,20 @@ impl Loop {
         slots: Vec<crate::profiles::Stationary>,
         layout: world::furniture::Layout,
         definitions: Arc<protocol::character::Definitions>,
+        names: Arc<crate::registry::ActionNames>,
     ) -> anyhow::Result<()> {
+        self.hub.action_names = names;
         self.hub.restore(drops);
         self.hub.restore_stations(slots)?;
         self.hub.restore_cartons(layout, definitions)?;
+        self.hub.authors = Some(Default::default());
         Ok(())
     }
     /// Validates `motion` and remembers only changes approved by the simulation.
     fn update(&mut self, motion: Motion) {
+        if self.hub.riding(motion.session) {
+            return;
+        }
         let Motion {
             id,
             session,
@@ -443,7 +541,12 @@ impl Loop {
         if !self.until_save.is_zero() && self.departures.is_empty() {
             return Ok(());
         }
-        if !self.dirty.is_empty() {
+        let elapsed = self.elapsed();
+        if self.hub.sedan_dirty()
+            || !self.dirty.is_empty()
+            || !self.survival.is_empty()
+            || self.calendar.due(elapsed)
+        {
             let permit = match jobs.try_reserve() {
                 Ok(permit) => permit,
                 Err(mpsc::error::TrySendError::Full(())) => return Ok(()),
@@ -452,10 +555,15 @@ impl Loop {
                 }
             };
             permit.send(Work::Positions {
+                sedan: self.hub.take_sedan_save(),
                 reset_id,
+                elapsed,
                 positions: std::mem::take(&mut self.dirty),
+                survival: std::mem::take(&mut self.survival),
             });
+            self.calendar.queued = elapsed;
         }
+        self.calendar.departing = false;
         self.until_save = SAVE_INTERVAL;
         for queued in self.departures.drain(..) {
             // Listener shutdown drops receivers after releasing the session.
@@ -469,8 +577,10 @@ impl Loop {
     /// Advances by `delta` and applies a bounded batch. Returns false once
     /// every sender has gone away and the command queue has drained.
     fn step(&mut self, delta: Duration) -> bool {
-        let previous = self.simulation.elapsed();
+        let previous = self.elapsed();
         self.simulation.advance(delta);
+        self.hub.elapsed = self.elapsed();
+        self.hub.advance_radios();
         self.until_save = self.until_save.saturating_sub(delta);
         for _ in 0..COMMAND_BUDGET {
             match self.commands.try_recv() {
@@ -481,7 +591,7 @@ impl Loop {
                     let decision = self
                         .simulation
                         .enter(id, player)
-                        .map(|()| self.simulation.elapsed());
+                        .map(|()| (self.elapsed(), self.hub.safety_enabled(id)));
                     if let Err(Ok(_)) = result.send(decision) {
                         self.simulation.leave(id, player.session);
                     }
@@ -493,6 +603,8 @@ impl Loop {
                 }) => {
                     if let Some(position) = self.simulation.position(id, session) {
                         self.hub.enter(session, position, *presence);
+                        self.hub.initial_registries(session);
+                        self.hub.initial_radios(session);
                     }
                 }
                 Ok(Command::Refresh { observer, subject }) => self.hub.refresh(observer, subject),
@@ -500,7 +612,13 @@ impl Loop {
                 Ok(Command::Leave { motion, queued }) => {
                     let (id, session) = (motion.id, motion.session);
                     self.update(motion);
+                    self.hub.depart_sedan(session);
+                    self.sync_riders();
                     if self.simulation.leave(id, session) {
+                        self.calendar.departing = true;
+                        if let Some(clock) = self.hub.final_clock(id, session) {
+                            self.survival.insert(id, clock);
+                        }
                         self.hub.leave(session);
                     }
                     self.until_save = Duration::ZERO;
@@ -512,19 +630,24 @@ impl Loop {
                 Err(mpsc::error::TryRecvError::Disconnected) => return false,
             }
         }
-        let elapsed = self.simulation.elapsed();
+        let elapsed = self.elapsed();
+        if elapsed.as_secs() != previous.as_secs() {
+            self.hub.publish_markers();
+        }
         if elapsed.as_secs() / 10 != previous.as_secs() / 10 {
             self.hub.clock(elapsed);
         }
         if climate_due(previous, elapsed) {
-            self.hub.climate(elapsed);
+            self.hub.climate(elapsed, self.calendar.reset);
+            self.hub
+                .weather_radio(previous, elapsed, self.calendar.reset);
         }
         for _ in 0..COMMAND_BUDGET {
             let Ok((session, body)) = self.actions.try_recv() else {
                 break;
             };
             if let Err(error) = self.hub.dispatch(session, &body) {
-                self.hub.decline_transfer(session, &body);
+                self.hub.decline_request(session, &body);
                 tracing::trace!(
                     client_id = session.0,
                     packet_id = body
@@ -536,13 +659,16 @@ impl Loop {
                     "player request rejected"
                 );
             }
+            self.sync_riders();
         }
+        self.hub.owner_status(previous, elapsed);
         true
     }
 
     /// Runs at 20 Hz, sending changed positions for `reset_id` through `jobs`.
     ///
     /// A delayed wake advances measured time once, avoiding unbounded catch-up work.
+    /// Debug measurements summarize completed work in fixed 600-tick windows.
     /// Once the listener and all membership guards are gone, only the final
     /// drain can wait for storage queue space.
     ///
@@ -557,25 +683,45 @@ impl Loop {
         let mut timer = tokio::time::interval(STEP);
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last = Instant::now();
+        let mut window = ticks::Window::new();
         loop {
-            timer.tick().await;
+            let scheduled = timer.tick().await;
             let now = Instant::now();
-            if !self.step(now.saturating_duration_since(last)) {
+            let before = ticks::Queues::read(&self, &jobs);
+            if !self.tick(now.saturating_duration_since(last), &jobs, reset_id)? {
                 self.hub.drain_factions().await;
+                self.hub.drain_trades().await;
+                self.hub.drain_authors().await;
+                self.hub.drain_symbols().await;
+                self.hub.drain_windows().await;
                 self.hub.drain_items().await;
-                if !self.dirty.is_empty() {
+                let elapsed = self.elapsed();
+                if self.hub.sedan_dirty()
+                    || !self.dirty.is_empty()
+                    || !self.survival.is_empty()
+                    || elapsed > self.calendar.queued
+                {
                     jobs.send(Work::Positions {
+                        sedan: self.hub.take_sedan_save(),
                         reset_id,
+                        elapsed,
                         positions: self.dirty,
+                        survival: self.survival,
                     })
                     .await
                     .map_err(|_| anyhow::anyhow!("could not queue final positions"))?;
                 }
                 return Ok(());
             }
-            self.hub.settle(&jobs, reset_id, self.simulation.elapsed());
-            self.hub.settle_factions(&jobs, reset_id);
-            self.flush(&jobs, reset_id)?;
+            let after = ticks::Queues::read(&self, &jobs);
+            if let Some(summary) = window.record(
+                now.elapsed(),
+                now.saturating_duration_since(scheduled),
+                before,
+                after,
+            ) {
+                summary.report();
+            }
             last = now;
         }
     }

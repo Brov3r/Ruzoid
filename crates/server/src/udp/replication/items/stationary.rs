@@ -64,6 +64,8 @@ pub(super) struct Route {
     pub(super) deposit: bool,
     /// Present when the opposite endpoint bypasses the actor's root inventory.
     pub(super) direct: Option<StationTransfer>,
+    /// Additional direct child for a two-item root transfer.
+    pub(super) second: Option<ItemId>,
 }
 
 /// Destination of a transfer that starts in stationary storage.
@@ -129,12 +131,22 @@ pub(super) struct Change {
     pub(super) source: Arc<Stationary>,
     /// Complete instance transferred with any descendants.
     pub(super) moved: Clothing,
+    /// Second validated child and delta for a single two-entry operation.
+    pub(super) second: Option<Box<Child>>,
     /// Candidate slot installed only after commit.
     next: Arc<Stationary>,
     /// Encoded replacement for future disclosures.
     snapshot: Body,
     /// One public addition or removal with no private inventory data.
     pub(super) update: BagChange,
+}
+
+/// One child and the corresponding public delta in transaction order.
+pub(super) struct Child {
+    /// Complete authoritative instance.
+    pub(super) moved: Clothing,
+    /// Removal or addition visible to every authorized viewer.
+    update: BagChange,
 }
 
 /// Invariants of a staged map transfer.
@@ -163,6 +175,26 @@ impl Change {
         session: SessionId,
         actor: &Presence,
     ) -> bool {
+        if let Some(second) = &self.second {
+            let Some((_, inventory)) = &actor.inventory else {
+                return false;
+            };
+            for item in [&self.moved, &second.moved] {
+                let id = item.id();
+                if self.update.deposit {
+                    if inventory.held(id)
+                        || inventory.worn(id)
+                        || inventory
+                            .get(id)
+                            .is_none_or(|v| v.record() != item.record())
+                    {
+                        return false;
+                    }
+                } else if inventory.ids().any(|current| current == id) {
+                    return false;
+                }
+            }
+        }
         self.other_square()
             .is_none_or(|s| reachable(actor.position, s))
             && (!matches!(self.peer, Some(WorldChange::Lift(_)))
@@ -219,6 +251,35 @@ impl Store {
             return Err(Error::Index);
         }
         let mut candidate = (*station.state).clone();
+        let Child { moved, update } = Child::stage(&mut candidate, key, item, incoming)?;
+        let snapshot = additions(target(key), &candidate.contents)?;
+        Ok(Change {
+            peer: None,
+            key,
+            source: station.state.clone(),
+            moved,
+            second: None,
+            next: Arc::new(candidate),
+            snapshot,
+            update,
+        })
+    }
+}
+
+/// Shared child validation for single moves and both entries of a pair.
+impl Child {
+    /// Inserts `incoming` or removes `item` from the private `candidate` at `key`.
+    ///
+    /// # Errors
+    ///
+    /// Discard the candidate on a missing or repeated identity, a capacity
+    /// violation or an encoding failure.
+    fn stage(
+        candidate: &mut Stationary,
+        key: StationKey,
+        item: ItemId,
+        incoming: Option<Clothing>,
+    ) -> Result<Self, Error> {
         let deposit = incoming.is_some();
         let moved = if let Some(moved) = incoming {
             if item != moved.id() {
@@ -246,19 +307,13 @@ impl Store {
             candidate.contents.remove(index)
         };
         let wire = target(key);
-        let snapshot = additions(wire, &candidate.contents)?;
         let body = if deposit {
             additions(wire, std::slice::from_ref(&moved))?
         } else {
             encode(Packet::Remove { target: wire, item })?
         };
-        Ok(Change {
-            peer: None,
-            key,
-            source: station.state.clone(),
+        Ok(Self {
             moved,
-            next: Arc::new(candidate),
-            snapshot,
             update: BagChange {
                 item,
                 deposit,
@@ -270,6 +325,50 @@ impl Store {
 
 /// Staging of one storage transfer without changing committed state.
 impl Proposal {
+    /// Resolves the initial duration from authoritative `inventory` or `store` records.
+    ///
+    /// A pair uses the maximum effective weight of the two identical items,
+    /// limited to three units. Single actions keep their existing timing rules.
+    ///
+    /// # Errors
+    ///
+    /// Rejects undisclosed slots, absent children and mismatched or unsupported types.
+    pub(super) fn initial_duration(
+        &self,
+        inventory: &Inventory,
+        store: &Store,
+    ) -> Result<Duration, Error> {
+        if let Operation::Cargo(request) = self.kind {
+            return store.cargo_duration(inventory, request);
+        }
+        let Action::MovePair {
+            items: [first, second],
+            key,
+            deposit,
+            ..
+        } = self.event.action
+        else {
+            return Ok(self.kind.duration());
+        };
+        let slot = store
+            .stations
+            .get(&key)
+            .filter(|slot| slot.viewers.contains(&self.event.session))
+            .ok_or(Error::Index)?;
+        let item = |id| {
+            if deposit {
+                inventory.get(id)
+            } else {
+                slot.state.contents.iter().find(|v| v.id() == id)
+            }
+            .ok_or(Error::Index)
+        };
+        let weight = item(first)?
+            .plain_pair_weight_milli(item(second)?)
+            .ok_or(Error::Field)?;
+        Ok(Duration::from_millis(u64::from(weight.clamp(10, 3000))))
+    }
+
     /// Builds the acceptance and candidate change for `route`.
     ///
     /// Only carried routes modify `next`. World sources stage any shifted
@@ -293,7 +392,11 @@ impl Proposal {
             key,
             deposit,
             direct,
+            second,
         } = route;
+        if let Some(second) = second {
+            return self.station_pair(store, route, next, second, millis, replies);
+        }
         let session = self.event.session;
         let item = self.item;
         let peer = direct.map(StationTransfer::peer);
@@ -368,6 +471,73 @@ impl Proposal {
         } else {
             [delta, other]
         });
+        replies.push(status(Phase::Done(millis))?);
+        Ok((status(Phase::Accepted(millis))?, edit))
+    }
+
+    /// Stages both simple items under one reservation and one pair of status messages.
+    ///
+    /// Validates the shared `route` in `store`, then applies the first and
+    /// `second` child to the same candidate slot and private inventory `next`.
+    /// The acceptance and final status in `replies` share `millis`.
+    ///
+    /// # Errors
+    ///
+    /// Discard staging on unsupported custody, insufficient room, a missing
+    /// child, a mixed selection or an unencodable result.
+    fn station_pair(
+        &self,
+        store: &Store,
+        route: Route,
+        next: &mut Inventory,
+        second: ItemId,
+        millis: i64,
+        replies: &mut Vec<Body>,
+    ) -> Result<(Body, Change), Error> {
+        let Route { key, deposit, .. } = route;
+        let items = [self.item, second];
+        if route.direct.is_some() || items.iter().any(|&id| next.held(id) || next.worn(id)) {
+            return Err(Error::Field);
+        }
+        let first = deposit.then(|| next.take(self.item)).transpose()?;
+        let mut edit = store.station_change(self.event.session, key, self.item, first)?;
+        let incoming = deposit.then(|| next.take(second)).transpose()?;
+        let candidate = Arc::make_mut(&mut edit.next);
+        let child = Child::stage(candidate, key, second, incoming)?;
+        let slot = target(key);
+        edit.snapshot = additions(slot, &candidate.contents)?;
+        let actor = Actor::Online(self.id);
+        let root = Container::Inventory(actor);
+        if edit.moved.plain_pair_weight_milli(&child.moved).is_none() {
+            return Err(Error::Field);
+        }
+        for (moved, update) in [(&edit.moved, &edit.update), (&child.moved, &child.update)] {
+            if deposit {
+                replies.push(encode(Packet::Remove {
+                    target: root,
+                    item: moved.id(),
+                })?);
+                replies.push(update.body.clone());
+            } else {
+                next.insert(moved.clone())?;
+                replies.push(update.body.clone());
+                replies.push(additions(root, std::slice::from_ref(moved))?);
+            }
+        }
+        edit.second = Some(Box::new(child));
+        let status = |phase| {
+            StationPair {
+                action: self.reference,
+                actor,
+                items,
+                target: slot,
+                deposit,
+                phase,
+            }
+            .encode()
+            .map(Body::from)
+            .map_err(|_| Error::Field)
+        };
         replies.push(status(Phase::Done(millis))?);
         Ok((status(Phase::Accepted(millis))?, edit))
     }
@@ -566,6 +736,9 @@ impl Hub {
                 return Err(Error::Length);
             }
             station.viewers.insert(session);
+            if let Some(body) = station.overlay(key, None) {
+                send_overlay(actor, body);
+            }
             tracing::trace!(
                 client_id = session.0,
                 ?key,
@@ -727,6 +900,14 @@ impl Hub {
             for update in updates.drain(..) {
                 Store::enqueue(&mut self.items.loading, session, member, update.body);
             }
+            if let Some(body) = self
+                .items
+                .stations
+                .get(key)
+                .and_then(|slot| slot.overlay(*key, None))
+            {
+                send_overlay(member, body);
+            }
             false
         });
         if changes.is_empty() {
@@ -771,26 +952,42 @@ impl Hub {
             tracing::error!(client_id=session.0, key=?edit.key, "reserved stationary container missing after commit");
             return;
         };
+        let previous = station.state.contents.len();
         station.state = edit.next.clone();
         station.snapshot = edit.snapshot.clone();
+        let overlay = station.overlay(edit.key, Some(previous));
         for &observer in &station.viewers {
-            if observer == session {
-                continue;
-            }
             let Some(member) = self.members.get_mut(&observer) else {
                 continue;
             };
+            if observer == session {
+                if let Some(body) = &overlay
+                    && reachable(member.position, edit.key.square)
+                {
+                    send_overlay(member, body.clone());
+                }
+                continue;
+            }
+            let deltas =
+                std::iter::once(&edit.update).chain(edit.second.as_ref().map(|v| &v.update));
             if reachable(member.position, edit.key.square) {
-                Store::enqueue(
-                    &mut self.items.loading,
-                    observer,
-                    member,
-                    edit.update.body.clone(),
-                );
+                for delta in deltas {
+                    Store::enqueue(
+                        &mut self.items.loading,
+                        observer,
+                        member,
+                        delta.body.clone(),
+                    );
+                }
+                if let Some(body) = &overlay {
+                    send_overlay(member, body.clone());
+                }
             } else {
                 let missed = self.items.missed.entry(observer).or_default();
                 let updates = missed.entry(edit.key).or_default();
-                edit.update.defer(updates);
+                for delta in deltas {
+                    delta.defer(updates);
+                }
                 if updates.is_empty() {
                     missed.remove(&edit.key);
                 }
@@ -799,6 +996,47 @@ impl Hub {
                 }
             }
         }
+    }
+}
+
+/// Derives an appearance exclusively from committed primary-slot contents.
+impl Station {
+    /// Returns the indexed fridge appearance at `key`, skipping unchanged
+    /// styles when `previous` supplies the count immediately before a commit.
+    fn overlay(&self, key: StationKey, previous: Option<usize>) -> Option<Body> {
+        let square = coordinates(key);
+        if key.index != 0
+            || self.binding?.origin
+                != (Address {
+                    square,
+                    object: key.object,
+                })
+        {
+            return None;
+        }
+        let style = |count| world::geometry::fridge_overlay(square, key.object, count);
+        let name = style(self.state.contents.len())?;
+        if previous.and_then(style) == Some(name) {
+            return None;
+        }
+        let object = Object {
+            square: key.square,
+            index: key.object,
+        };
+        match (Response::Overlay { object, name }).encode() {
+            Ok(body) => Some(body.into()),
+            Err(error) => {
+                tracing::error!(?error, ?key, "invalid industrial fridge appearance");
+                None
+            }
+        }
+    }
+}
+
+/// Sends an optional display change after reserving the contents for `viewer`.
+fn send_overlay(viewer: &Presence, body: Body) {
+    if let Err(error) = viewer.mailbox.private_reply(body) {
+        tracing::trace!(?error, "skipped fridge appearance for unavailable viewer");
     }
 }
 

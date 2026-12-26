@@ -12,6 +12,12 @@ to two live sessions, with up to 16 partners per player. A departure
 revokes both memberships. **UNVERIFIED** — whether a remaining client's
 old tab is reusable after the other party reconnects.
 
+An accepted [medical request](protocol/packets/game-035-RequestMedicalCheck.md)
+allows one [inspection](protocol/packets/game-024-BodyDamageUpdate.md) of
+that survivor within 30 seconds. The requester must still be on the same
+floor within two tiles on each horizontal axis. A valid inspection does
+not authorize treatment or inventory access.
+
 After entry, [command requests](protocol/packets/game-113-ReceiveCommand.md)
 share the four-per-second social budget. `/help` and `/version` return
 private server messages. Other commands, arguments and administrative
@@ -22,16 +28,45 @@ The [standalone sound](protocol/packets/game-183-PlayWorldSound.md) relay
 accepts only `SmashWindow` at most one tile away per horizontal axis on
 the same floor. It allows two attempts per second within the shared effect
 budget. Only current observers within 70 tiles per axis can receive it.
-This cosmetic cue cannot break a window or create AI noise. The server
-currently has no window index to prove a window exists at that tile.
+This cosmetic cue cannot break a window or create AI noise. The cue
+alone does not establish that a [supported pane](../tools/map-discovery.md#window-candidates)
+exists on that square.
 
-An examination requires two visible players within two tiles on each
-horizontal axis, with vertical separation below one level. A single
-invitation can remain pending for 30 seconds. An acceptance consumes
-it once. There is no remote treatment or health disclosure yet.
+The medical invitation itself also expires after 30 seconds. Accepting
+it once consumes the invitation and opens the inspection window. Leaving
+the server invalidates any grant tied to that connection.
+
+The [timed window action](protocol/packets/game-122-NetTimedAction.md#choosing-the-side-of-a-building-window)
+accepts either adjacent tile of a registered pane. The actor must stay
+on the same side until submission. The opposite tile receives glass
+only if its static surface is clear and no glass already exists.
+`smashed_windows` and `smashed_windows_over_beds` retain the original
+host-side records. `window_impacts` records the other strikes with their
+side, index and destination. Startup checks all three against the same
+map index and refuses duplicate panes for one reset.
+
+An accepted [bare-handed window strike](protocol/packets/game-167-PlayerDamage.md#bare-handed-window-strike)
+injures one healthy hand or forearm. A held plain supply such as a rag
+stays in hand and provides no protection. The server persists that injury
+with the pane and sends the body snapshot to the owner after commit.
+Existing injuries remain in place. Once all four limbs are affected,
+the server rejects further bare-handed strikes. Bleeding progression
+and healing are outside the current simulation.
+
+The injured player can [apply a clean rag](protocol/packets/game-122-NetTimedAction.md#applying-a-rag-to-oneself)
+from their main inventory. The rag must be unequipped. A successful
+action covers the bleeding, consumes one item and grants First Aid XP
+once for that wound. Health and any embedded glass stay unchanged.
+Hemophobia adds 50 panic up to 100. The dressing, XP and panic are
+saved together. Removing a clean rag with positive life returns one
+rag to the main inventory and exposes the original wound. Its bleeding
+resumes. Reapplying a dressing to that wound earns no further XP.
+Hemophobia also adds panic on removal while the bleeding timer is
+positive. Treating another survivor, worn-out dressings, infection
+progression and panic decay remain unsupported.
 
 Before copying to the action queue, the UDP owner allows 32 combined reports
-per second per connection for IDs 16–19, 113, 134 and 183. Excess traffic produces
+per second per connection for IDs 16–19, 23, 24, 113, 134, 183 and 209. Excess traffic produces
 at most one warning per connection every 30 seconds. Only ID 18 may exceed
 the normal 2,400-byte action limit, up to 7,375 bytes for 32 garments and
 a weapon. The tick enforces the narrower per-action limits independently.
@@ -42,8 +77,25 @@ queue protects entry and departure reservations. The network side checks
 observer generations before forwarding visual events. Each observer has
 32 service and 32 effect slots. Overload can drop optional events before
 transport. Server time and dry puddles refresh every ten active seconds.
-Clear-weather lighting refreshes every ten game minutes, currently 37.5
-active seconds. The world clock pauses when empty.
+Dry weather and lighting refresh every ten game minutes, currently 37.5
+active seconds. Cloud cover, wind, morning fog and temperature depend
+on the local calendar and world reset. Precipitation remains disabled.
+The clock pauses when empty or offline. Older worlds without a clock row
+start at the original 09:00 on July 9, 1993 exactly once.
+`world_clock` stores cumulative active milliseconds. The worker saves it
+with changed positions, on departure, at shutdown and after 30 active
+seconds without movement. A crash can lose time since the last successful
+checkpoint. Queue saturation postpones a checkpoint until capacity returns.
+
+At confirmed entry the tick publishes empty towing and metadata lists
+only when their respective registries are empty. Up to eight vehicle
+queries per second can check two IDs each against the loaded [fleet](VEHICLES.md).
+A known out-of-range car is removed only from the requesting view.
+The [operating CarNormal](VEHICLES.md#operating-sedan) uses its own
+reset-scoped record. Its pose and charge share the periodic checkpoint
+transaction with passenger coordinates. Session seats, open doors,
+running state and authority are cleared on restart. Driving and
+sound on a stock client remain **UNVERIFIED**.
 
 The server and its account commands resolve files relative to the executable
 in every build. The working directory does not affect which world is opened.
@@ -124,8 +176,27 @@ The INFO startup summary identifies the Ruzoid and game versions, mode,
 name, endpoint, player limit, world transfer sizes, password protection,
 registration, deadlines and log thresholds. It never includes secrets.
 
-The process listens until Ctrl+C. On shutdown it sends one ordered disconnect
-to established peers and drains the logging workers.
+The process listens until Ctrl+C. On shutdown it releases the admitted
+characters, drains submitted writes and waits for the last checkpoint. A
+[save notification](protocol/packets/game-108-ServerQuit.md#save-barrier)
+goes only to entered players after a clean checkpoint history. The listener
+waits up to two seconds for transport acknowledgments before disconnecting.
+A checkpoint error suppresses the notification and makes shutdown report
+a failure. File logging drains at exit.
+
+### Stationary receivers
+
+Optional `world_radios` records identify running battery devices by world
+reset, XYZ tile and object index. Only verified existing radio objects
+belong in this table. It starts empty. A network message cannot install a
+device. The loader accepts at most four records per active reset to bound
+the initial delivery queue. Each records `installed_ms` on the saved
+active-world clock, `initial_charge` in (0, 1] and `minute_drain` in
+[0.0001, 1] per in-game minute. A future timestamp prevents startup.
+The [battery simulation](../crates/world/src/radio.rs) replays consumption
+from the calibration through the current checkpoint. Stopped worlds
+consume no charge. Exhaustion turns the device off. Manual on/off actions
+and replacing batteries still require independent authorization.
 
 ## Configuration
 
@@ -139,6 +210,7 @@ size limit is 64 KiB.
 | `bind` | 127.0.0.1 | Concrete IPv4 address, also used in the direct handshake. |
 | `port` | 16261 | UDP port, 1–65535. |
 | `motd` | empty | Public welcome text, up to 4096 UTF-8 bytes. LF becomes ` <LINE> `. The encoded string must fit 32767 bytes. |
+| `faction_map` | false | Enable one-second map position updates and identity lookups for other connected members of the same committed faction. |
 | `banned_ips` | [] | IPv4 addresses refused during offline admission. |
 | `password` | empty | Server transport password. Up to 71 UTF-8 bytes. Empty permits a passwordless transport. |
 | `rcon.password` | empty | Separate administration secret reserved for RCON. There is no RCON listener yet. |
@@ -167,6 +239,32 @@ Lifecycle events use info, recoverable packet warnings are rate limited,
 and session diagnostics use debug. The file writer keeps the existing
 10 MiB rotation, ten active files per ZIP and 50-archive retention policy.
 
+### Trade history
+
+The default info log records `trade completed` after SQLite commits. Each entry
+includes the timestamp, `trade_id`, world reset, both persistent player IDs and
+two lists of (instance ID, catalog name) in the indicated directions.
+`trade cancelled` identifies a closed active exchange and its reason.
+`trade failed` records the affected owners and the database error. Offer edits
+and invitation traffic do not produce completed trade records. No chat, item
+notes, credentials, network addresses or item payloads are added to these entries.
+
+The same transaction updates both character inventories and writes the durable
+journal. Log rotation or disabled file logging cannot remove this history.
+Use a read-only database connection to inspect the most recent transfers.
+
+```sql
+SELECT h.id, datetime(h.completed_at, 'unixepoch') AS utc, h.reset_id,
+       i.source_id, i.destination_id, i.item_id, i.registry_id, i.type_name
+FROM trade_history AS h JOIN trade_items AS i ON i.trade_id = h.id
+ORDER BY h.id DESC, i.source_id, i.item_id LIMIT 100;
+```
+
+Only committed transfers appear here. Failed and cancelled exchanges have no
+transfer rows. History is kept across world resets without an automatic purge.
+
+### Session diagnostics
+
 Follow one connection by `client_id` within a server run. At info level,
 authentication records the account ID, escaped username, slot, registration
 result, elapsed time and available RTT. The first acknowledgment of world
@@ -178,6 +276,12 @@ not count as online.
 
 Use debug for handshake timing, MTU, login refusals, early transport exits,
 inventory commits and cancellations. Refusals omit free-form ban reasons.
+For an unsupported [timed request](protocol/packets/game-122-NetTimedAction.md#server-rejection)
+look for `declined timed request`. The entry correlates the session and
+reference with a catalog action name or `Other`. A window refusal can
+also identify a missing map binding, invalid stance or conflicting work.
+See the [offline replay](protocol/SOLO.md#fast-local-replay) for a quick
+check without starting a client.
 Packet diagnostics at trace include the ID and length without the payload.
 Startup reports counts and time spent verifying inventories. A full database
 queue delaying submissions by at least one second emits at most one warning
@@ -242,7 +346,11 @@ storage. The schema version is recorded in `PRAGMA user_version`.
 | `characters` | Primary key `(player_id, reset_id, slot)`, world version, X/Y/Z, creation time and a binary character record. The current schema accepts slot zero and version 253. |
 | `floor_drops` | Insertion order, reset ID, item instance ID, tile X/Y/Z, unframed item record and the matching [AddItemToMap](protocol/packets/game-129-AddItemToMap.md) message. Each instance ID is unique within one world. |
 | `stationary_containers` | Operator-verified object slots, capacity, optional initial item and durable initialization flag per reset. |
-| `factions` | Founder account and unique faction name per world reset. |
+| `door_states` | Explicit open, lock, key-lock and key ID values for a verified ordinary door at ground level. |
+| `window_locks` | Validated saved lock flags for supported window addresses. |
+| `factions` | Current owner account and unique faction name per world reset. |
+| `faction_members` | Additional members in joining order. A member can join one faction per reset. |
+| `faction_tags` | One optional display tag per founder, a unique lowercase tag per reset and packed ABGR color. |
 | `stationary_items` | One version-253 root record per stored tree, keyed to a registered container and ordered by insertion. |
 
 Timestamps are Unix seconds. A new character is inserted before the client
@@ -275,7 +383,8 @@ those limits. [Policies](EVENTS.md) may change the duration before acceptance.
 | Drop (120) | 10 ms | Private removal (126), placement (129), Done |
 | Pick up (120) | 1000 ms | Square removal (132), private addition (125), Done |
 
-Wear requires an unheld root item and a free canonical location. Each hand
+Wear requires an unheld root item with a supported canonical location.
+Replacing a worn garment leaves the old one in the same inventory. Each hand
 references an existing root item. Releasing a shared item clears both hands.
 Observers receive the current public hands after their introduction, including
 when returning to range. Private bag contents stay out of these updates.
@@ -338,21 +447,22 @@ reference and action family before worker submission.
 ### Stationary containers
 
 [Moving an empty box, crate or small chest](CARTONS.md) uses the same durable
-storage key at each location. The executable also embeds 102,732 bytes of
+storage key at each location. The executable also embeds 33,512 compressed bytes of
 placement facts for 4,775 single objects and 12,347 candidate clear floors. These locations are
 a subset of the base map. The server checks for occupancy at action time.
 The transfer of filled furniture, stacked boxes and rotation are unsupported.
 
 Normal operation requires no registration. The executable contains a
-1,982,340-byte [catalog](../tools/map-discovery.md) of 220,260 candidate
-addresses for Build 42.23.0. Cargo embeds the supplied file. No extraction
+564,266-byte compressed [catalog](../tools/map-discovery.md) of 266,875 candidate
+slot addresses for Build 42.23.0. Cargo packs and verifies the supplied index. No extraction
 step, game installation, Java, Lua or separate data files are needed to
 build or run Ruzoid. Only regenerating the catalog for a new build needs
 access to local client media. Startup reports the catalog size, distribution
 version and persistent inventory counts.
 
 The server checks an exact address and generates the [initial inventory](INVENTORY.md#stationary-containers-and-initial-loot)
-at the first authorized request. Unopened map slots use no database rows.
+at the first authorized request. The 46,615 slots without a verified loot
+policy start empty. Unopened map slots use no database rows.
 Empty or looted slots stay empty across restarts. The catalog describes
 base-map storage only. The client supplies terrain from its local map.
 
@@ -387,14 +497,48 @@ Direct transfers and client cache behavior on reconnect are **UNVERIFIED**.
 Ruzoid denies a transfer without a current disclosure. The server cannot
 infer that the player closed a panel from a network timeout.
 
-### Founder factions
+### PvP safety
+
+The [safety button](protocol/packets/game-023-ChangeSafety.md) switches
+protection off immediately and back on after two real seconds. Either
+press starts a two-second lock. The server accepts at most four requests
+per second and checks the previous flags and both timers before acting.
+The owner's result also reaches observers after their introductions.
+Late arrivals see the current protection and remaining timer.
+
+The last 4,096 disconnected accounts with protection off retain that
+flag until reconnect, eviction or server restart. A pending toggle does
+not resume after a disconnect. No PvP damage, combat cooldown generation
+or zone override is enabled. Countdown display and reconnect behavior
+with stock clients remain **UNVERIFIED**.
+
+### Factions
 
 A primary character can create one faction per account in a world reset.
 The server checks the authenticated owner, reserves a unique name, and
 publishes the snapshot and founder chat only after the worker commits.
-The directory holds up to 4,096 factions with at most 128 pending creations.
-Replay is paced on join. Invitations, additional members and shared faction
-chat are not enabled. Client acceptance remains **UNVERIFIED**.
+The directory holds up to 4,096 factions with at most 128 pending writes.
+Each group supports up to 128 additional members within the 32 KiB snapshot
+limit. Its founder can set a unique alphanumeric tag of one through four
+UTF-16 code units and invite another online player. Both accounts must
+stay connected until the [acceptance](protocol/packets/game-246-FactionAccept.md)
+is submitted to the database worker. A disconnect cancels outstanding
+offers. The worker persists accepted membership and tag changes before
+any success is broadcast. On reconnect the server replays committed
+rosters and restores the member's shared faction chat channel. Other
+players see the roster without receiving group messages.
+
+An owner may rename, remove an ordinary member, transfer ownership to
+an online member or dissolve the group. A non-owner can leave. Each
+revision compares the saved owner, title, tag and ordered roster before
+committing. A transfer keeps the same chat and places the former owner
+last among ordinary members. Removal revokes chat access at publication.
+Group preferences apply to the current session and subsequent observer
+introductions. The faction PvP flag does not implement combat.
+
+Membership after reconnect, faction text delivery and the new
+[source-derived operations](protocol/REGISTRY.md#runtime-routing)
+remain **UNVERIFIED** on stock Ruzoid clients.
 
 ### Private support requests
 
@@ -471,8 +615,9 @@ points = [[6658, 5247, 1]]
 
 Regions are `Muldraugh, KY`, `West Point, KY`, `Rosewood, KY` and
 `Riverside, KY`. The available spawn list keys are `unemployed`, `chef`
-and `doctor`. These are configuration targets. Character creation currently
-supports only `base:unemployed`. Unknown and duplicate targets fail startup.
+and `doctor`. These are configuration targets. The other professions use
+the unemployed list for the selected region. Unknown and duplicate targets
+fail startup.
 Ruzoid accepts 1–64 positions per list,
 X and Y from 0 to 65535, Z from -32 to 31, and at most 33024 encoded bytes
 per region across all professions. These are local safety limits. The operator
@@ -502,12 +647,18 @@ It handles the [initial resources](protocol/packets/game-043-RequestData.md#init
 [base terrain](protocol/packets/game-041-RequestZipList.md). Use a clean test profile with the
 unmodified 42.23.0 client and Steam disabled.
 
-For a new player, choose the unemployed profession without traits and
-[supported clothing](../crates/server/src/wardrobe.rs). The server selects
+For a new player, choose [supported clothing](../crates/server/src/wardrobe.rs).
+The server checks all 25 professions and 97 traits against the
+[editor rules](protocol/packets/game-005-CreatePlayer.md#editor-eligibility-and-starting-experience).
+Some traits are granted automatically or unavailable under the default
+multiplayer sleep settings. A profession does not unlock additional starter
+items on the server. The server selects
 the spawn from the configured list. It builds a version-253 save and commits
 it to `characters` in SQLite before replying to `CreatePlayer`. Duplicate
 requests cannot replace this record. On reconnect, the server restores
-the same character, including its initial outfit and last saved position.
+the same character, including its saved outfit, starting skills, recipes,
+health and last saved position. Awards outside self-treatment, healing and combat damage
+remain **UNVERIFIED**.
 
 After [loading completes](protocol/packets/game-003-LoginQueueDone.md),
 Ruzoid handles [PlayerConnect](protocol/packets/game-006-PlayerConnect.md)
@@ -590,8 +741,7 @@ require work proportional to the number of interested neighbors per update.
 The stock game limit remains 128 admitted primary players. Transport tests
 and simulated IDs measure separate parts of the server.
 
-General container transfers, combat and
-vehicles are outside this stage. No special administrator visibility rules apply.
+General combat, arbitrary container transfers and multi-vehicle simulation require additional world state. No special administrator visibility rules apply.
 Unimplemented gameplay messages are ignored after loading and identified
 by their numeric ID at trace level.
 

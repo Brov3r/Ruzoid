@@ -11,9 +11,15 @@ use protocol::{
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 
+mod cargo;
+/// Installed vehicle storage and atomic character exchanges.
+pub(crate) use cargo::{Cargo, cargo_items, replace_cargo};
 mod cartons;
+mod craft;
 /// Conditional movement of mapped empty cartons and restart validation.
 pub(crate) use cartons::{replace_carton, restore_cartons};
+/// Verified in-hand recipes and their atomic inventory replacements.
+pub(crate) use craft::{Recipe, replace_craft};
 mod stationary;
 /// Operator-defined containers and atomic direct transfers.
 pub(crate) use stationary::{
@@ -64,6 +70,7 @@ pub(super) fn initialize(db: &Connection) -> anyhow::Result<()> {
         ) STRICT, WITHOUT ROWID;",
     )?;
     db.prepare("SELECT id,reset_id,item_id,x,y,z,record,body FROM floor_drops LIMIT 0")?;
+    cargo::initialize(db)?;
     stationary::initialize(db)?;
     cartons::initialize(db)
 }
@@ -76,7 +83,7 @@ pub(super) fn initialize(db: &Connection) -> anyhow::Result<()> {
 /// # Errors
 ///
 /// Rejects duplicates, invalid IDs and SQLite failures in the caller's transaction.
-pub(super) fn reserve(db: &Connection, reset_id: i32, item: ItemId) -> anyhow::Result<()> {
+pub(crate) fn reserve(db: &Connection, reset_id: i32, item: ItemId) -> anyhow::Result<()> {
     let inserted = db
         .prepare_cached(
             "INSERT INTO temp.inventory_ids(reset_id,item_id) VALUES(?1,?2)
@@ -203,6 +210,7 @@ pub(crate) fn restore_inventory(
         }
         placed.push((drop, clothing));
     }
+    cargo::restore(&tx, reset_id, definitions)?;
     let (stationary_containers, stationary_items, seeded) =
         stationary::restore(&tx, reset_id, definitions)?;
     tx.commit()?;
@@ -252,13 +260,103 @@ impl FloorDrop {
         if !bag.is_bag() || bag.id() != self.item || self.record.get(..2) != bag.record().get(..2) {
             return Err(Error::Field);
         }
+        self.with_item(bag)
+    }
+
+    /// Builds a replacement for a validated floor `clock` at this same placement.
+    ///
+    /// # Errors
+    ///
+    /// Rejects different instance or dictionary IDs, unsupported state,
+    /// changed item headers and damaged or unrepresentable placements.
+    pub(crate) fn with_alarm(&self, clock: &Clothing) -> Result<Self, Error> {
+        if clock.alarm().is_none()
+            || self.item != clock.id()
+            || self.record.len() != clock.record().len()
+            || self.record.get(..16) != clock.record().get(..16)
+        {
+            return Err(Error::Field);
+        }
+        self.with_item(clock)
+    }
+
+    /// Returns this floor insertion's offsets in tiles.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid placement framing, offsets or instance identity.
+    pub(crate) fn offsets(&self) -> Result<[f32; 3], Error> {
+        self.validate()
+            .map(|(_, offsets, _)| offsets)
+            .map_err(|_| Error::Field)
+    }
+
+    /// Rebuilds the same insertion with `offsets` in tiles and the rotated `item`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown orientation, changed identity or damaged placement data.
+    pub(crate) fn repositioned(&self, item: &Clothing, offsets: [f32; 3]) -> Result<Self, Error> {
+        if item.rotation().is_none()
+            || self.item != item.id()
+            || self.record.get(..7) != item.record().get(..7)
+        {
+            return Err(Error::Field);
+        }
+        let (index, _, age) = self.validate().map_err(|_| Error::Field)?;
+        Ok(Self {
+            square: self.square,
+            item: self.item,
+            body: floor_item(item.item(), self.square, index, offsets, age)?,
+            record: item.record().to_vec(),
+        })
+    }
+
+    /// Commits validated `offsets` and `item` together for `reset_id` on `db`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a conflict for a stale source or propagates a placement or SQLite error.
+    pub(crate) fn save_placement(
+        &self,
+        db: &Connection,
+        reset_id: i32,
+        item: &Clothing,
+        offsets: [f32; 3],
+    ) -> anyhow::Result<()> {
+        self.update_record(db, reset_id, &self.repositioned(item, offsets)?)
+    }
+
+    /// Rebuilds the canonical floor insertion for the same validated `item`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects damaged caches and unrepresentable replacements.
+    fn with_item(&self, item: &Clothing) -> Result<Self, Error> {
         let (index, offset, age) = self.validate().map_err(|_| Error::Field)?;
         Ok(Self {
             square: self.square,
             item: self.item,
-            body: floor_item(bag.item(), self.square, index, offset, age)?,
-            record: bag.record().to_vec(),
+            body: floor_item(item.item(), self.square, index, offset, age)?,
+            record: item.record().to_vec(),
         })
+    }
+
+    /// Commits a previously validated floor `clock` on `db` for `reset_id`.
+    ///
+    /// A single conditional update changes the record and replay atomically.
+    /// No character or placement index participates in the change.
+    ///
+    /// # Errors
+    ///
+    /// Rejects identity changes, conflicting placements and SQLite failures.
+    pub(crate) fn save_alarm(
+        &self,
+        db: &Connection,
+        reset_id: i32,
+        clock: &Clothing,
+    ) -> anyhow::Result<()> {
+        self.update_record(db, reset_id, &self.with_alarm(clock)?)
     }
 
     /// Returns the saved insertion index in the square's object list.
@@ -322,7 +420,12 @@ impl FloorDrop {
     ///
     /// A stale or missing placement or failed write requires the caller to roll
     /// back the transaction, including the character update.
-    fn update_bag(&self, db: &Connection, reset_id: i32, replacement: &Self) -> anyhow::Result<()> {
+    fn update_record(
+        &self,
+        db: &Connection,
+        reset_id: i32,
+        replacement: &Self,
+    ) -> anyhow::Result<()> {
         let Square { x, y, z } = self.square;
         let changed = db
             .prepare_cached(
@@ -341,7 +444,7 @@ impl FloorDrop {
                 self.record,
                 self.body
             ])?;
-        ensure!(changed == 1, "floor bag no longer matches");
+        ensure!(changed == 1, "floor item no longer matches");
         Ok(())
     }
 
@@ -594,8 +697,24 @@ pub(crate) fn replace_floor_bag(
 /// Borrowed placements and transfer evidence for one inventory transaction.
 #[derive(Clone, Copy)]
 enum Transfer<'a> {
+    /// One complete item tree exchanged with a vehicle part.
+    Cargo {
+        /// Installed vehicle, part, direction and verified item dictionary.
+        target: Cargo<'a>,
+        /// Exact version-253 root with all descendants.
+        moved: &'a Clothing,
+    },
+    /// Root replacement already reconstructed and checked by [`replace_craft`].
+    Craft {
+        /// Consumed item whose reservation must exist.
+        input: ItemId,
+        /// Entire ordered yield to reserve in the same transaction.
+        outputs: &'a [Clothing],
+    },
     /// Move one empty carton and its exclusive inventory link.
     Carton {
+        /// Same immutable item and character rules that admitted the owner.
+        definitions: &'a Definitions,
         /// Expected original address, revision and location.
         before: world::furniture::State,
         /// Replacement with the same storage identity.
@@ -607,6 +726,11 @@ enum Transfer<'a> {
         source: &'a Stationary,
         /// Server-owned child, including any descendants.
         moved: &'a Clothing,
+    },
+    /// Two validated child changes against consecutive snapshots of one slot.
+    StationPair {
+        /// Source before each move and the exact transferred item in order.
+        steps: [(&'a Stationary, &'a Clothing); 2],
     },
     /// A new floor placement taken from the player's inventory.
     Drop(
@@ -642,8 +766,15 @@ impl Transfer<'_> {
     /// and size changes incompatible with this transfer.
     fn validate(self, previous: &[u8], next: &[u8]) -> anyhow::Result<()> {
         let (with, without, group, extra) = match self {
-            Self::Carton { before, after } => {
-                return cartons::validate(previous, next, before, after);
+            Self::Cargo { target, moved } => return target.validate(previous, next, moved),
+            // These exchanges were checked against both complete inventories.
+            Self::Craft { .. } | Self::StationPair { .. } => return Ok(()),
+            Self::Carton {
+                before,
+                after,
+                definitions,
+            } => {
+                return cartons::validate(previous, next, before, after, definitions);
             }
             Self::Stationary { source, moved } => {
                 let group = single_group(moved.record())?;
@@ -752,33 +883,22 @@ fn moves_one_group(with: &[u8], without: &[u8], group: &[u8]) -> bool {
         && !without.windows(group.len()).any(|row| row == group)
 }
 
-/// Replaces `previous` with `next` for `player` on `db` in world `reset_id`.
+/// Writes the inventory delta for `player` in `reset_id` on the caller's transaction `tx`.
 ///
-/// The optional `transfer` always commits with the character snapshot.
+/// Compares `previous` with storage excluding coordinates and preserves the latest
+/// movement in `next`. The caller must roll back the transaction on error.
 ///
 /// # Errors
 ///
-/// Rejects incompatible, stale or inconsistent saves and transfers, missing
-/// owners and failed writes without committing any change.
-fn replace(
-    db: &mut Connection,
+/// Rejects a missing owner, a stale snapshot, malformed coordinates or a write conflict.
+pub(super) fn write_inventory(
+    tx: &Connection,
     player: PlayerId,
     reset_id: i32,
     previous: &[u8],
     next: &[u8],
-    transfer: Option<Transfer<'_>>,
 ) -> anyhow::Result<()> {
-    for bytes in [previous, next] {
-        ensure!(
-            (28..=32768).contains(&bytes.len()) && bytes.starts_with(&[1, 1]),
-            "incompatible inventory save"
-        );
-    }
-    if let Some(change) = transfer {
-        change.validate(previous, next)?;
-    }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let stored = load_character(&tx, player, reset_id)?.context("missing inventory owner")?;
+    let stored = load_character(tx, player, reset_id)?.context("missing inventory owner")?;
     ensure!(
         previous.len() == stored.bytes.len()
             && previous.get(..10) == stored.bytes.get(..10)
@@ -807,18 +927,55 @@ fn replace(
         ],
     )?;
     ensure!(changed == 1, "inventory update conflict");
+    Ok(())
+}
+
+/// Replaces `previous` with `next` for `player` on `db` in world `reset_id`.
+///
+/// The optional `transfer` always commits with the character snapshot.
+///
+/// # Errors
+///
+/// Rejects incompatible, stale or inconsistent saves and transfers, missing
+/// owners and failed writes without committing any change.
+fn replace(
+    db: &mut Connection,
+    player: PlayerId,
+    reset_id: i32,
+    previous: &[u8],
+    next: &[u8],
+    transfer: Option<Transfer<'_>>,
+) -> anyhow::Result<()> {
+    for bytes in [previous, next] {
+        ensure!(
+            (28..=32768).contains(&bytes.len()) && bytes.starts_with(&[1, 1]),
+            "incompatible inventory save"
+        );
+    }
+    if let Some(change) = transfer {
+        change.validate(previous, next)?;
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    write_inventory(&tx, player, reset_id, previous, next)?;
     match transfer {
-        Some(Transfer::Carton { before, after }) => {
+        Some(Transfer::Cargo { target, moved }) => target.apply(&tx, reset_id, moved)?,
+        Some(Transfer::Craft { input, outputs }) => craft::exchange(&tx, reset_id, input, outputs)?,
+        Some(Transfer::Carton { before, after, .. }) => {
             cartons::apply(&tx, player, reset_id, before, after)?
         }
         Some(Transfer::Drop(entry)) => entry.insert(&tx, reset_id)?,
         Some(Transfer::Pickup(entry)) => entry.claim(&tx, reset_id)?,
         Some(Transfer::Stationary { source, moved }) => source.apply(&tx, reset_id, moved)?,
+        Some(Transfer::StationPair { steps }) => {
+            for (source, moved) in steps {
+                source.apply(&tx, reset_id, moved)?;
+            }
+        }
         Some(Transfer::Bag {
             source,
             replacement,
             ..
-        }) => source.update_bag(&tx, reset_id, replacement)?,
+        }) => source.update_record(&tx, reset_id, replacement)?,
         None => {}
     }
     tx.commit()?;
