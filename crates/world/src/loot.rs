@@ -22,6 +22,12 @@
 /// their saved items. See the [module example](crate::loot).
 pub const VERSION: u8 = 1;
 
+/// Version of the independent catalog substitution pass in [`roll_with_supplies`].
+///
+/// The first generation of loot remains reproducible with [`roll`]. The
+/// substitution pass preserves the empty chance, draw count and slot capacity.
+pub const SUPPLIES_VERSION: u8 = 1;
+
 /// Persistent profile codes for generated map metadata.
 ///
 /// The server chooses a profile from the room and storage type before any
@@ -191,6 +197,12 @@ impl Rolls {
         let sample = (value ^ (value >> 31)) >> 32;
         (sample * u64::from(limit)) >> 32
     }
+
+    /// Picks one entry from `values`, returning none for an empty or oversized list.
+    fn choose<'a, T>(&mut self, values: &'a [T]) -> Option<&'a T> {
+        let count = u32::try_from(values.len()).ok().filter(|&n| n > 0)?;
+        values.get(usize::try_from(self.below(count)).ok()?)
+    }
 }
 
 /// Chooses initial short item keys for a single server-defined storage slot.
@@ -260,6 +272,233 @@ pub fn roll(
         }
     }
     result
+}
+
+/// Curated items by room, independent of the catalog's persistent ID order.
+///
+/// Empty profiles retain the original distribution. General storage also has
+/// a smaller chance of an item from the entire approved plain-item registry.
+fn supplies(profile: Profile) -> &'static [&'static str] {
+    match profile {
+        Profile::Wardrobe | Profile::Dresser => &["Sheet", "Pillow", "Button", "Needle"],
+        Profile::SchoolLocker => &[
+            "Eraser",
+            "Calculator",
+            "Paperclip",
+            "MarkerBlack",
+            "Crayons",
+            "RubberBand",
+        ],
+        Profile::GymLocker => &[
+            "TennisBall",
+            "Baseball",
+            "Football",
+            "Basketball",
+            "GolfBall",
+            "Bandaid",
+        ],
+        Profile::Storage => &[
+            "Rope",
+            "String",
+            "Nails",
+            "Screws",
+            "NailsBox",
+            "ScrewsBox",
+            "NutsBolts",
+            "Hinge",
+            "Saw",
+            "Pliers",
+            "MeasuringTape",
+            "Paintbrush",
+            "Sheet",
+            "Tarp",
+            "ScrapMetal",
+            "Needle",
+            "LightBulb",
+            "ElectricWire",
+            "RippedSheets",
+        ],
+        Profile::Office => &[
+            "Paperclip",
+            "PaperclipBox",
+            "Clipboard",
+            "Eraser",
+            "Calculator",
+            "MarkerBlack",
+            "MarkerBlue",
+            "MarkerRed",
+            "Stapler",
+            "HolePuncher",
+            "RubberBand",
+            "Scotchtape",
+        ],
+        Profile::Laundry => &[
+            "Sheet",
+            "SheetRope",
+            "Pillow",
+            "RippedSheets",
+            "DenimStrips",
+            "DryerLint",
+            "Button",
+            "Needle",
+            "String",
+            "Thimble",
+        ],
+        Profile::Kitchen => &[
+            "Plate",
+            "BakingPan",
+            "BakingTray",
+            "MuffinTray",
+            "KitchenTongs",
+            "OvenMitt",
+            "Whisk",
+            "CheeseGrater",
+            "Ladle",
+            "Strainer",
+            "WoodenSpoon",
+            "JarLid",
+        ],
+        Profile::Bathroom => &[
+            "Bandage",
+            "Bandaid",
+            "Tweezers",
+            "CottonBalls",
+            "Coldpack",
+            "ToiletBrush",
+        ],
+        Profile::ClothingStore | Profile::Fridge => &[],
+    }
+}
+
+/// Returns an optional disabled clock's hour and minute for a fresh dresser.
+///
+/// The `seed`, tile `square`, `object`, slot `index` and `profile` identify
+/// the same address as [`roll`]. This independent stream leaves the original
+/// clothing and supplies unchanged. The caller still checks available space.
+///
+/// # Examples
+///
+/// ```
+/// use world::loot::{Profile, alarm_clock};
+/// assert_eq!(alarm_clock(1, [12, 35, 0], 1, 0, Profile::Fridge), None);
+/// ```
+pub fn alarm_clock(
+    seed: u64,
+    square: [i32; 3],
+    object: i16,
+    index: i16,
+    profile: Profile,
+) -> Option<(i32, i32)> {
+    if profile != Profile::Dresser {
+        return None;
+    }
+    let address = [b'A', 1, profile as u8]
+        .into_iter()
+        .chain(square.into_iter().flat_map(i32::to_le_bytes))
+        .chain(object.to_le_bytes())
+        .chain(index.to_le_bytes());
+    let mut rolls = Rolls::new(seed, address);
+    if rolls.below(8) != 0 {
+        return None;
+    }
+    Some((
+        i32::try_from(rolls.below(23)).ok()?,
+        i32::try_from(rolls.below(6)).ok()? * 10,
+    ))
+}
+
+/// Returns a flashlight key for some new general storage slots.
+///
+/// The `seed`, tile `square`, `object`, `index` and `profile` identify the
+/// same slot as [`alarm_clock`]. The caller checks capacity before insertion.
+///
+/// # Examples
+///
+/// ```
+/// use world::loot::{Profile, flashlight};
+/// assert_eq!(flashlight(1, [12, 35, 0], 1, 0, Profile::Fridge), None);
+/// ```
+pub fn flashlight(
+    seed: u64,
+    square: [i32; 3],
+    object: i16,
+    index: i16,
+    profile: Profile,
+) -> Option<&'static str> {
+    if profile != Profile::Storage {
+        return None;
+    }
+    let address = [b'L', 1, profile as u8]
+        .into_iter()
+        .chain(square.into_iter().flat_map(i32::to_le_bytes))
+        .chain(object.to_le_bytes())
+        .chain(index.to_le_bytes());
+    match Rolls::new(seed, address).below(16) {
+        0 => Some("HandTorch"),
+        1 => Some("Torch"),
+        _ => None,
+    }
+}
+
+/// Rolls initial loot and substitutes at most one supply without adding slots.
+///
+/// The inputs `seed`, `square`, `object`, `index`, `profile` and `capacity`
+/// have the same meaning as in [`roll`]. The server supplies a complete
+/// `catalog` of approved short keys after the original 55 types, sorted
+/// by short key. Missing or unsupported supplies leave the draw unchanged.
+/// A separate stream decides whether to replace the first draw. Truncating
+/// capacity therefore cannot change an earlier selection.
+///
+/// # Examples
+///
+/// ```
+/// use world::loot::{Profile, roll_with_supplies};
+/// let materials = ["Rope", "Sheet"];
+/// let items = roll_with_supplies(1, [12, 35, 0], 1, 0, Profile::Storage, 2, &materials);
+/// assert!(items.len() <= 2);
+/// ```
+pub fn roll_with_supplies(
+    seed: u64,
+    square: [i32; 3],
+    object: i16,
+    index: i16,
+    profile: Profile,
+    capacity: u8,
+    catalog: &[impl AsRef<str>],
+) -> Vec<&str> {
+    let mut items: Vec<&str> = roll(seed, square, object, index, profile, capacity);
+    let pool = supplies(profile);
+    if items.is_empty() || catalog.is_empty() || pool.is_empty() {
+        return items;
+    }
+    let address = [b'S', SUPPLIES_VERSION, profile as u8]
+        .into_iter()
+        .chain(square.into_iter().flat_map(i32::to_le_bytes))
+        .chain(object.to_le_bytes())
+        .chain(index.to_le_bytes());
+    let mut rolls = Rolls::new(seed, address);
+    let chance = match profile {
+        Profile::Wardrobe | Profile::Dresser => 15,
+        Profile::Office | Profile::Storage | Profile::Laundry => 65,
+        _ => 40,
+    };
+    if rolls.below(100) < chance {
+        let selection = if profile == Profile::Storage && rolls.below(4) == 0 {
+            rolls.choose(catalog).map(AsRef::as_ref)
+        } else {
+            rolls.choose(pool).and_then(|&key| {
+                catalog
+                    .binary_search_by(|entry| entry.as_ref().cmp(key))
+                    .ok()
+                    .and_then(|index| catalog.get(index))
+                    .map(AsRef::as_ref)
+            })
+        };
+        if let (Some(first), Some(key)) = (items.first_mut(), selection) {
+            *first = key;
+        }
+    }
+    items
 }
 
 #[cfg(test)]

@@ -1,7 +1,49 @@
 //! Stable map profile codes, weighted distributions and initialization bounds.
 
-use super::{ITEMS, Profile, VERSION, roll};
+use super::{ITEMS, Profile, VERSION, roll, roll_with_supplies, supplies};
 use std::collections::HashSet;
+
+/// Checks deterministic clock hours and the separate dresser stream.
+///
+/// # Panics
+///
+/// Fails if clocks are unreachable, ubiquitous or outside ten-minute buckets.
+#[test]
+fn alarm_clock_stream() {
+    let mut schedules = HashSet::new();
+    for seed in 0..512 {
+        let draw = |profile| super::alarm_clock(seed, [1600, 3400, 0], 1, 0, profile);
+        assert_eq!(draw(Profile::Kitchen), None);
+        let alarm = draw(Profile::Dresser);
+        assert_eq!(alarm, draw(Profile::Dresser));
+        if let Some((hour, minute)) = alarm {
+            assert!((0..23).contains(&hour));
+            assert!((0..60).contains(&minute) && minute % 10 == 0);
+        }
+        schedules.insert(alarm);
+    }
+    assert!(schedules.contains(&None));
+    assert!(schedules.len() > 2);
+}
+
+/// Verifies that each supported light occurs only in the general storage stream.
+///
+/// # Panics
+///
+/// Fails on an unsupported product or a missing light.
+#[test]
+fn flashlight_stream() {
+    let mut keys = HashSet::new();
+    for seed in 0..512 {
+        let draw = |profile| super::flashlight(seed, [1600, 3400, 0], 1, 0, profile);
+        assert_eq!(draw(Profile::Dresser), None);
+        keys.insert(draw(Profile::Storage));
+    }
+    assert_eq!(
+        keys,
+        HashSet::from([None, Some("HandTorch"), Some("Torch")])
+    );
+}
 
 /// All recognized profile bytes have stable meanings in persistent map metadata.
 ///
@@ -207,5 +249,58 @@ fn household_supplies_match_the_room() {
             .flat_map(|seed| roll(seed, [1200, 3400, 0], 5, 0, profile, 32))
             .collect();
         assert_eq!(found, expected.iter().copied().collect());
+    }
+}
+
+/// Checks room selection, retained version-one quantities and capacity prefixes.
+///
+/// # Panics
+///
+/// Fails on an unauthorized selection, a duplicated draw or an unreachable key.
+#[test]
+fn supplies_require_approved_types_and_respect_slot_limits() {
+    let square = [1000, 2000, -1];
+    let mut catalog: Vec<_> = (1..=11)
+        .flat_map(|code| supplies(Profile::try_from(code).unwrap()).iter().copied())
+        .collect();
+    catalog.push("ExtraApprovedMaterial");
+    catalog.sort_unstable();
+    catalog.dedup();
+    let mut available = HashSet::new();
+    for code in 1..=11 {
+        let profile = Profile::try_from(code).unwrap();
+        let samples = if profile == Profile::Storage {
+            32768
+        } else {
+            4096
+        };
+        for seed in 0..samples {
+            let original = roll(seed, square, 1, 0, profile, 32);
+            let empty: [&str; 0] = [];
+            let draw =
+                |capacity| roll_with_supplies(seed, square, 1, 0, profile, capacity, &catalog);
+            assert_eq!(
+                roll_with_supplies(seed, square, 1, 0, profile, 32, &empty),
+                original
+            );
+            let items = draw(32);
+            assert_eq!(items.len(), original.len());
+            assert_eq!(items.get(1..), original.get(1..));
+            assert_eq!(draw(1), items[..items.len().min(1)]);
+            assert!(draw(0).is_empty());
+            if items != original {
+                let key = items[0];
+                assert!(catalog.contains(&key) && !items[1..].contains(&key));
+                assert!(profile == Profile::Storage || supplies(profile).contains(&key));
+                available.insert(key);
+            }
+        }
+    }
+    assert_eq!(available, catalog.iter().copied().collect());
+    for seed in 0..64 {
+        assert_eq!(
+            roll_with_supplies(seed, square, 1, 0, Profile::Office, 1, &["Rope"]),
+            roll(seed, square, 1, 0, Profile::Office, 1)
+        );
     }
 }
