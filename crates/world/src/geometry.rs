@@ -16,6 +16,7 @@
 use crate::storage::{self, COUNTS, Index};
 
 pub mod collision;
+pub mod edits;
 pub mod structures;
 pub mod terrain;
 
