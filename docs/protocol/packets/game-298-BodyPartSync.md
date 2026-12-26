@@ -35,7 +35,45 @@ Fields follow the three-byte envelope in big-endian order. UTF has a two-byte
 length in bytes. Evidence comes from `PacketTypes.PacketType.BodyPartSync` and
 BodyPartSyncPacket.
 
-**UNVERIFIED** — full wire compatibility of the [reference
-codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
-tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
+## Dressing fields
+
+`ISApplyBandage.complete` calls `syncBodyPart` after applying or removing
+a dressing. The Lua binding sends the packet only to the patient.
+`BodyPartSyncPacket.write` passes the one-based field numbers to
+`BodyPart.syncWrite`. The client runs `BodyPart.sync` for exactly the
+same set bits and assigns the received values directly. Delivery is
+reliable unordered, independent of [the complete damage update](game-167-PlayerDamage.md#rag-dressing).
+
+For both actions the literal mask is `0xc001966b8e`. Offsets include the
+envelope, online ID, part and mask. All flags occupy one byte each.
+
+| Offset | Zero-based bits | Fields in transmission order |
+| --- | --- | --- |
+| 14–19 | 1, 2, 3, 7, 8, 9 | Bandaged, bitten, bleeding, stitched, deep wound, infection |
+| 20–27 | 11, 13 | f32 remaining dressing life, f32 bite time |
+| 28 | 14 | Alcoholic dressing, false for a clean rag |
+| 29–40 | 17, 18, 20 | f32 bleeding, deep wound and stitch times |
+| 41 onward | 23 | UTF dressing full type or zero length after removal |
+| Final six bytes | 24, 38, 39 | Bandage XP eligibility, cut flag, f32 cut time |
+
+`BodyPart.setBandaged(false)` clears the type and sets life to zero.
+`ByteBufferWriter.putUTF` calls `GameWindow.WriteString`, whose
+`StringUTF.save` maps both null and the empty string to two zero bytes.
+The reader maps zero length to the empty string. A clean
+`Base.RippedSheets` adds 17 bytes. The two source-derived body lengths
+are therefore 66 bytes for application and 49 for removal.
+
+Ruzoid projects only the treated window scratch or glass wound after
+the [self-treatment transaction](game-122-NetTimedAction.md#applying-a-rag-to-oneself)
+commits. This includes the retained positive bleeding timer even when
+the dressing suppresses active bleeding. Removal restores bleeding and
+any deep wound, keeping the XP gate closed. Mask bits 6 and 12 are
+absent, so this packet cannot correct the scratch flag or timer. ID 167
+still carries them. Failure, cancellation and replay produce no delta.
+
+**UNVERIFIED** — N14518's length alone cannot identify its mask or
+item. Live delivery of either rag form and arrival order against IDs 27
+and 167 remain unverified. The [reference codec](../../../crates/protocol/src/reference/community.rs)
+checks framing. [Synthetic mask tests](../../../crates/protocol/tests/reference_community.rs)
+and [server delivery checks](../../../crates/server/tests/unit/udp/replication/items/bandages.rs)
 do not count as capture coverage.

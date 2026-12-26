@@ -25,3 +25,8 @@ separate from [recorded media](game-043-RequestData.md) and [player radio tuning
 **UNVERIFIED** — live handling of additional Ruzoid stations.
 
 [Fixture tests](../../../crates/protocol/tests/loading.rs) · [Reference joins](README.md#evidence-and-units)
+
+## Runtime station
+
+The world frequency also selects the [hourly bulletin](game-292-WaveSignal.md#hourly-weather)
+and the [listener report](game-293-PlayerListensChannel.md#dynamic-emergency-channel).

@@ -27,4 +27,14 @@ Only the owner or a privileged session can invite an eligible player.
 Keep an outstanding invitation for [acceptance](game-246-FactionAccept.md).
 A decoded host string alone grants no permission.
 
+The recipient client raises `ReceiveFactionInvite` with these three
+values. `FactionInvitePacket.processServer` checks ownership and rejects
+existing members. Ruzoid requires an online owner and recipient with
+distinct authenticated accounts, a committed group and an exact match
+to the host, title and recipient. One outstanding invitation per
+session pair is allowed. Either departure invalidates it. A duplicate,
+forged or cancelled invitation produces no notification. The recipient
+alone receives 245 reliably. Live client handling of a stale invitation
+after reconnect is **UNVERIFIED**.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)

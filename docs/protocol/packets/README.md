@@ -7,6 +7,10 @@ The [observation index](#two-player-observations) preserves the historical runs.
 The [additional layouts](#additional-source-layouts) cover the rest of the registry.
 A passing variant alone does not establish a playable session.
 
+The [runtime direction checks](../REGISTRY.md#runtime-routing) cover all
+306 ordinals. Direction, structural validation and gameplay ownership
+are separate. The registry tracks captured examples independently.
+
 [Game packets](#game-packets) · [Additional source layouts](#additional-source-layouts) · [RakNet messages](#raknet-messages) · [Framing](#framing) · [Evidence](#evidence-and-units)
 
 ## Yard session V
@@ -33,29 +37,29 @@ refer to the [two reference joins](#evidence-and-units).
 | 1 | [Login](game-001-Login.md) | Client → server | Submit the game version and account credential after transport acceptance. |
 | 2 | [LoginQueueRequest](game-002-LoginQueueRequest.md) | Both directions | Ask for loading queue admission and allow the client to start loading. |
 | 3 | [LoginQueueDone](game-003-LoginQueueDone.md) | Both directions | Report elapsed loading time and confirm that the client may leave loading. |
-| 4 | [LoadPlayerProfile](game-004-LoadPlayerProfile.md) | Both directions | Look up a saved survivor by slot and stop scanning at the first empty slot. |
-| 5 | [CreatePlayer](game-005-CreatePlayer.md) | Both directions | Submit a survivor design and receive the player created by the server. |
+| 4 | [LoadPlayerProfile](game-004-LoadPlayerProfile.md) | Both directions | Recover a validated survivor by slot and stop scanning at the first empty slot. |
+| 5 | [CreatePlayer](game-005-CreatePlayer.md) | Both directions | Validate profession, trait budget and grants. Preserve supported injuries, first aid awards and [craft history](game-005-CreatePlayer.md#survival-and-craft-history) on reload. |
 | 6 | [PlayerConnect](game-006-PlayerConnect.md) | Client → server | Request entry with a saved character and the client’s chunk grid width. |
-| 7 | [ConnectedPlayer](game-007-ConnectedPlayer.md) | Server → client | Initialize the local character or introduce another survivor to an observer. |
-| 13 | [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) | Both directions | Report the primary survivor's position and send validated motion to nearby observers. |
+| 7 | [ConnectedPlayer](game-007-ConnectedPlayer.md) | Server → client | Initialize the local character or introduce a survivor with [survival time](game-007-ConnectedPlayer.md#survival-time), safety, verified XP, speech color and faction flags. |
+| 13 | [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) | Both directions | Report position and running state, interrupt self-treatment and relay validated motion. |
 | 15 | [PlayerDataRequest](game-015-PlayerDataRequest.md) | Client → server | Request a visible survivor's current appearance. |
 | 41 | [RequestZipList](game-041-RequestZipList.md) | Client → server | Request terrain chunks and report checksums for cached copies. |
 | 42 | [NotRequiredInZip](game-042-NotRequiredInZip.md) | Server → client | Resolve pending chunk requests without transferring chunk contents. |
-| 43 | [RequestData](game-043-RequestData.md) | Both directions | Transfer world settings, the [built-in world dictionary](game-043-RequestData.md#independent-server-definitions) and named loading resources, including multipart data. |
+| 43 | [RequestData](game-043-RequestData.md) | Both directions | Transfer world settings, the [built-in world dictionary](game-043-RequestData.md#independent-server-definitions) and named loading resources, including multipart data and [map visibility](game-043-RequestData.md#map-visibility). · [cooperative slots](game-043-RequestData.md#cooperative-slots) |
 | 100 | [TimeSync](game-100-TimeSync.md) | Both directions | Estimate the server clock offset from a timed round trip. |
 | 102 | [AccessDenied](game-102-AccessDenied.md) | Server → client | Explain why the server refused game admission before disconnecting. |
 | 105 | [PlayerTimeout](game-105-PlayerTimeout.md) | Server → client | Remove a departing survivor by online ID. |
 | 117 | [SpawnRegion](game-117-SpawnRegion.md) | Server → client | Supply a named spawn region and its profession-specific starting positions. |
-| 191 | [ClimateManagerPacket](game-191-ClimateManagerPacket.md) | Server → client | Supply light levels, visibility and other climate values. |
+| 191 | [ClimateManagerPacket](game-191-ClimateManagerPacket.md) | Server → client | Supply light, visibility and dry weather from the shared world calendar. |
 | 194 | [IsoRegionClientRequestFullUpdate](game-194-IsoRegionClientRequestFullUpdate.md) | Client → server | Request the full indoor region state during map initialization. |
-| 209 | [SyncPerks](game-209-SyncPerks.md) | Both directions | Report Sneak, Strength and Fitness levels for remote players. |
+| 209 | [SyncPerks](game-209-SyncPerks.md) | Both directions | Refresh observer Sneak, Strength and Fitness levels from a verified save. |
 | 210 | [SyncEquippedRadioFreq](game-210-SyncEquippedRadioFreq.md) | Both directions | Report the frequencies of radios equipped by the local survivor. |
 | 218 | [FishingData](game-218-FishingData.md) | Both directions | Initialize fishing seeds and the lists of disabled and baited points. |
 | 269 | [InitPlayerChat](game-269-InitPlayerChat.md) | Server → client | Reset chat membership and declare the available tabs. |
-| 270 | [PlayerJoinChat](game-270-PlayerJoinChat.md) | Server → client | Join the server channel used for the welcome notice. |
-| 275 | [AddChatTab](game-275-AddChatTab.md) | Server → client | Enable a chat tab after joining its channel. |
+| 270 | [PlayerJoinChat](game-270-PlayerJoinChat.md) | Server → client | Join public, private and committed faction channels. |
+| 275 | [AddChatTab](game-275-AddChatTab.md) | Server → client | Enable the main tab after channel membership, including faction joins. |
 | 277 | [PlayerConnectedToChat](game-277-PlayerConnectedToChat.md) | Server → client | Mark chat initialization complete before the local player arrives. |
-| 294 | [RadioServerData](game-294-RadioServerData.md) | Both directions | Load the radio station directory and the radio silence flag. |
+| 294 | [RadioServerData](game-294-RadioServerData.md) | Both directions | Load the radio station directory and the radio silence flag. · shared station frequency |
 
 ## Two-player observations
 
@@ -121,14 +125,15 @@ world simulates the corresponding mechanic.
 
 | Area | Checked game IDs | Current server behavior |
 | --- | --- | --- |
-| Player services | 87, 106, 177, 184, 187, 208, 304 | Verified membership, constrained visual transitions and cues, clock, online list, empty mod hook and ordinary role |
-| Chat and groups | 113, 245, 246, 249, 252, 253, 255, 257, 272–274 | Private command replies, general, nearby, shouted and private text, persistent private tickets. Faction packets have codecs only |
-| Radio | 292, 293, 295, 297 | Empty and verified proximity routes. Device ownership, broadcasting and audio transport remain separate |
-| Cooperative play and safety | 8, 9, 23, 35, 36, 45, 51, 55, 57 | Consent exchange only. Slot replacement, PvP rules and zombie ownership need simulation |
-| Environment | 39, 118, 180, 183, 192, 216, 223 | Dry ground, validation of object-state requests and a bounded standalone window sound. No disclosure of map markers or acceptance of client teleport commands |
-| Inventory and actions | 16–19, 120–122, 125, 126, 129, 132, 134, 149, 261, 266 | Saved visuals, equipment, drop, pickup, schoolbags, automatically discovered object containers and [empty cartons](../../CARTONS.md). The [object request](game-134-RequestItemsForContainer.md) and direct ground bag access are source-derived. Corpse requests and trading have codecs only |
-| Vitals | 27, 28, 167–172 | Server snapshots. A client cannot grant itself experience, health or traits |
-| Objects, vehicles and events | 21, 24, 68, 75, 76, 89, 94, 109, 110, 132, 137, 195, 201, 205, 211, 214, 287 | Selected wire forms. No arbitrary commands, object creation, combat damage or remote medical data |
+| Player services | 87, 106, 116, 147, 148, 177, 184, 187, 208, 304 | Status probe, verified membership, constrained visual transitions and cues, clock, online list, missing global tables and ordinary role |
+| Chat and groups | 113, 213, 245–255, 257, 271–274, 278 | Private replies and tickets, public and direct text, durable factions, invitations, tags and member channels |
+| Radio | 292, 293, 295, 297 | Proximity checks, listening reports, hourly weather text and stationary battery discharge. General device ownership and audio transport remain separate |
+| Cooperative play and safety | 8, 9, 23, 35, 36, 45, 51, 55, 57 | Occupied or disabled slot refusals, medical consent and timed safety toggles. Slot replacement, PvP damage and zombie ownership need simulation |
+| Environment | 38, 39, 108, 118, 119, 180, 183, 188, 192, 197, 215, 216, 223 | Map cell readiness, public texture symbols, private hidden authors, opt-in faction markers, dry entry weather, saved object changes and a successful-save shutdown notice. Door and window controls require trusted state |
+| Inventory and actions | 16–19, 33, 120–124, 125, 126, 129, 132, 134, 136, 140–143, 149, 261–266 | Saved clock settings, held lights, placement, visuals, equipment, drop, pickup, schoolbags, object containers and [empty cartons](../../CARTONS.md). Corpse access is denied. Trade invitations, offers, seals and atomic item settlement. |
+| Vitals | 27, 28, 167–172, 175, 298 | Treatment and crafting updates, private snapshots, limited injury motion, bandage updates and glass contact. A client cannot grant itself experience, health or traits |
+| Vehicles | 68–72, 75–86, 122, 198 | [Autonomous sedan](../../VEHICLES.md#operating-sedan), driving reports, cabin, sound, collision authority and parked wrecks. Towing links require a trailer. |
+| Objects and events | 21, 24, 89, 94, 109, 110, 132, 137, 195, 201, 205, 211, 214, 287 | Limited blood marks, trade departure feedback, a private hotbar check, table lamps, plants, fridge overlays and a consented medical read. No arbitrary commands, object creation or combat damage |
 
 Existing IDs 210 and 270 have additional radio and channel fixtures.
 See the [fixture provenance](../../../crates/protocol/tests/fixtures/README.md)
@@ -137,22 +142,22 @@ and [server policies](../../SERVER.md#player-services).
 | ID | Packet | Observed directions | Runs |
 | --- | --- | --- | --- |
 | 0 | [Checksum](game-000-Checksum.md) | Both directions | M, N |
-| 8 | [ConnectCoop](game-008-ConnectCoop.md) | Client → server | M |
-| 9 | [ConnectedCoop](game-009-ConnectedCoop.md) | Server → client | M |
+| 8 | [ConnectCoop](game-008-ConnectCoop.md) | Client → server | M · [slot validation](game-008-ConnectCoop.md#occupied-primary-and-disabled-additional-slots) |
+| 9 | [ConnectedCoop](game-009-ConnectedCoop.md) | Server → client | M · [negative reply](game-009-ConnectedCoop.md#negative-reply) |
 | 16 | [HumanVisual](game-016-HumanVisual.md) | Both directions | M, N, U |
-| 17 | [SyncClothing](game-017-SyncClothing.md) | Both directions | M, N, T, U |
-| 18 | [SyncVisuals](game-018-SyncVisuals.md) | Both directions | M, N, T, U |
+| 17 | [SyncClothing](game-017-SyncClothing.md) | Both directions | M, N, T, U, [replacement](game-122-NetTimedAction.md#replacing-a-worn-garment) |
+| 18 | [SyncVisuals](game-018-SyncVisuals.md) | Both directions | M, N, T, U, [replacement](game-122-NetTimedAction.md#replacing-a-worn-garment) |
 | 19 | [Equip](game-019-Equip.md) | Both directions | M, N, T, U |
-| 21 | [HaloText](game-021-HaloText.md) | Server → client | N |
+| 21 | [HaloText](game-021-HaloText.md) | Server → client | N · [trade departure](game-021-HaloText.md#trade-partner-departure) |
 | 22 | [PlayerDeath](game-022-PlayerDeath.md) | Server → client | M |
-| 23 | [ChangeSafety](game-023-ChangeSafety.md) | Both directions | N |
-| 24 | [BodyDamageUpdate](game-024-BodyDamageUpdate.md) | Both directions | N |
-| 27 | [SyncPlayerStats](game-027-SyncPlayerStats.md) | Server → client | N |
-| 28 | [SyncPlayerFields](game-028-SyncPlayerFields.md) | Server → client | N |
-| 35 | [RequestMedicalCheck](game-035-RequestMedicalCheck.md) | Both directions | N |
-| 36 | [AcceptMedicalCheck](game-036-AcceptMedicalCheck.md) | Both directions | N |
-| 39 | [ServerMap](game-039-ServerMap.md) | Server → client | M, N |
-| 40 | [SentChunk](game-040-SentChunk.md) | Server → client | M, N |
+| 23 | [ChangeSafety](game-023-ChangeSafety.md) | Both directions | N, solo frames 76–98 · timed safety toggle |
+| 24 | [BodyDamageUpdate](game-024-BodyDamageUpdate.md) | Both directions | N · one consented snapshot |
+| 27 | [SyncPlayerStats](game-027-SyncPlayerStats.md) | Server → client | N · treatment delta |
+| 28 | [SyncPlayerFields](game-028-SyncPlayerFields.md) | Server → client | N · [completed handcraft](game-028-SyncPlayerFields.md#completed-handcraft) |
+| 35 | [RequestMedicalCheck](game-035-RequestMedicalCheck.md) | Both directions | N · nearby request with expiry and refusal |
+| 36 | [AcceptMedicalCheck](game-036-AcceptMedicalCheck.md) | Both directions | N · one-use consent |
+| 39 | [ServerMap](game-039-ServerMap.md) | Server → client | M, N · [13- and 15-chunk grids](game-039-ServerMap.md#live-grid-updates) |
+| 40 | [SentChunk](game-040-SentChunk.md) | Server → client | M, N, [2,061 reassembled files](game-040-SentChunk.md#local-reference-check) · framing fixture |
 | 45 | [ZombieList](game-045-ZombieList.md) | Server → client | M, N |
 | 46 | [ZombieSimulationUnreliable](game-046-ZombieSimulationUnreliable.md) | Client → server | M, N |
 | 47 | [ZombieSimulationReliable](game-047-ZombieSimulationReliable.md) | Client → server | M, N |
@@ -167,89 +172,89 @@ and [server policies](../../SERVER.md#player-services).
 | 61 | [AnimalUpdateReliable](game-061-AnimalUpdateReliable.md) | Both directions | M, N |
 | 62 | [AnimalUpdateUnreliable](game-062-AnimalUpdateUnreliable.md) | Server → client | M, N |
 | 67 | [ManageAnimalTrackOnWorldMap](game-067-ManageAnimalTrackOnWorldMap.md) | Server → client | N |
-| 68 | [VehicleRequest](game-068-VehicleRequest.md) | Client → server | M, N |
-| 69 | [VehicleFullUpdate](game-069-VehicleFullUpdate.md) | Server → client | M, N |
-| 70 | [VehicleUpdate](game-070-VehicleUpdate.md) | Server → client | M, N |
-| 75 | [VehicleTowingState](game-075-VehicleTowingState.md) | Server → client | M, N |
-| 76 | [VehicleRemove](game-076-VehicleRemove.md) | Server → client | M, N |
+| 68 | [VehicleRequest](game-068-VehicleRequest.md) | Client → server | M, N [request forms](game-068-VehicleRequest.md#observed-request-forms), [multiple vehicles](game-068-VehicleRequest.md#multiple-visible-vehicles) · [Active sedan requests](game-068-VehicleRequest.md#active-sedan-requests) |
+| 69 | [VehicleFullUpdate](game-069-VehicleFullUpdate.md) | Server → client | M, N [component limits](game-069-VehicleFullUpdate.md#local-state), [client binding and passenger slots](game-069-VehicleFullUpdate.md#client-binding), [populated models](game-069-VehicleFullUpdate.md#populated-car), [parked wrecks](game-069-VehicleFullUpdate.md#parked-wrecks), [hood and trunk](game-069-VehicleFullUpdate.md#hood-and-trunk) · [headlights and horn](game-069-VehicleFullUpdate.md#headlights-and-horn), [stationary CarNormal](game-069-VehicleFullUpdate.md#stationary-carnormal), [battery and installed items](game-069-VehicleFullUpdate.md#installed-items), [engine and driver](game-069-VehicleFullUpdate.md#engine-and-driver), [initial brake indication](game-069-VehicleFullUpdate.md#initial-brake-indication), [driving session](../../VEHICLES.md#driving-session) · [trunk lock](game-069-VehicleFullUpdate.md#trunk-lock) · [vehicle cargo](game-069-VehicleFullUpdate.md#cargo) · [heater settings](game-069-VehicleFullUpdate.md#heater-settings) |
+| 70 | [VehicleUpdate](game-070-VehicleUpdate.md) | Server → client | M, N [part identity](game-070-VehicleUpdate.md#local-state), [parked vehicle refresh](game-070-VehicleUpdate.md#periodic-passenger-updates), [combined updates](game-070-VehicleUpdate.md#combined-updates), [ignition and parts](game-070-VehicleUpdate.md#driving-session), [wreck authority](game-070-VehicleUpdate.md#stationary-wreck-authority), [headlights and horn](game-070-VehicleUpdate.md#headlights-and-horn), [driver stoplights](game-070-VehicleUpdate.md#driver-stoplights), [hood and trunk](game-070-VehicleUpdate.md#hood-and-trunk) · [CarNormal updates](game-070-VehicleUpdate.md#carnormal-updates) · [trunk lock](game-070-VehicleUpdate.md#trunk-lock) · [heater control](game-070-VehicleUpdate.md#heater-control) |
+| 75 | [VehicleTowingState](game-075-VehicleTowingState.md) | Server → client | M, N · [empty towing map](game-075-VehicleTowingState.md#initial-registration) |
+| 76 | [VehicleRemove](game-076-VehicleRemove.md) | Server → client | M, N · private relevance reply, IDs 0–32766 · [Sedan relevance](game-076-VehicleRemove.md#sedan-relevance) |
 | 87 | [State](game-087-State.md) | Both directions | L, M, N, R |
-| 89 | [SmashWindow](game-089-SmashWindow.md) | Both directions | M, N |
-| 90 | [EatFood](game-090-EatFood.md) | Server → client | N |
-| 94 | [AddBlood](game-094-AddBlood.md) | Server → client | M, N |
+| 89 | [SmashWindow](game-089-SmashWindow.md) | Both directions | M, N [paired window action](game-089-SmashWindow.md#observed-action), [blocked landing](game-089-SmashWindow.md#pane-over-a-bed), [both sides](game-089-SmashWindow.md#timed-strikes-from-either-side) · [facades](game-089-SmashWindow.md#facade-panes) · [multilevel windows](game-089-SmashWindow.md#multilevel-windows) |
+| 90 | [EatFood](game-090-EatFood.md) | Server → client | N · [portion and ownership](game-090-EatFood.md#consumption-authority) |
+| 94 | [AddBlood](game-094-AddBlood.md) | Server → client | M, N · [bleeding on verified floors](game-094-AddBlood.md#bleeding-on-verified-floors) |
 | 97 | [EatBody](game-097-EatBody.md) | Both directions | M |
-| 106 | [SyncClock](game-106-SyncClock.md) | Server → client | M, N |
+| 106 | [SyncClock](game-106-SyncClock.md) | Server → client | M, N · persistent active time |
 | 107 | [SandboxOptions](game-107-SandboxOptions.md) | Both directions | N |
 | 109 | [MessageForAdmin](game-109-MessageForAdmin.md) | Server → client | N |
-| 110 | [MetaData](game-110-MetaData.md) | Server → client | M, N |
+| 110 | [MetaData](game-110-MetaData.md) | Server → client | M, N · empty registries |
 | 113 | [ReceiveCommand](game-113-ReceiveCommand.md) | Client → server | N |
 | 114 | [ReloadOptions](game-114-ReloadOptions.md) | Server → client | N |
-| 118 | [WorldMapPlayerPosition](game-118-WorldMapPlayerPosition.md) | Both directions | N |
-| 120 | [ItemTransaction](game-120-ItemTransaction.md) | Both directions | M, N, T, U |
-| 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R, S, T, U |
-| 122 | [NetTimedAction](game-122-NetTimedAction.md) | Both directions | L, M, N, R, S, T, U |
-| 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) | Server → client | M, N, T, U |
-| 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) | Server → client | M, N, T, U |
+| 118 | [WorldMapPlayerPosition](game-118-WorldMapPlayerPosition.md) | Both directions | N · [faction markers](game-118-WorldMapPlayerPosition.md#faction-markers) |
+| 120 | [ItemTransaction](game-120-ItemTransaction.md) · [Simple item pairs](game-120-ItemTransaction.md#two-rags-in-one-transaction) | Both directions | M, N, T, U, [V and W transfers](game-120-ItemTransaction.md#direct-transfers-involving-stationary-storage), solo rag deposit and withdrawal · [vehicle cargo](game-120-ItemTransaction.md#carnormal-cargo), [settlement](game-120-ItemTransaction.md#vehicle-access-and-settlement) |
+| 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R, S, T, U · timed window cancellation |
+| 122 | [NetTimedAction](game-122-NetTimedAction.md) · [One-input crafting](game-122-NetTimedAction.md#one-input-handcraft-requests) | Both directions | L, M, N, R, S, T, U, [V furniture](game-122-NetTimedAction.md#moving-stationary-furniture), [solo cotton](game-122-NetTimedAction.md#ripping-clean-cotton), [solo window](game-122-NetTimedAction.md#building-window-request), [pane over a bed](game-122-NetTimedAction.md#window-above-a-bed), [solo dressing](game-122-NetTimedAction.md#applying-a-rag-to-oneself), [curtain, pane and radio](game-122-NetTimedAction.md#curtain-pane-and-radio-requests), [exercise and rest](game-122-NetTimedAction.md#exercise-and-rest-requests), [drinking, appliances and plowing](game-122-NetTimedAction.md#drinking-appliances-and-plowing), [vehicle doors](game-122-NetTimedAction.md#vehicle-door-actions) · [window and curtain completion](game-122-NetTimedAction.md#window-and-curtain-completion) · [passenger door names](game-122-NetTimedAction.md#passenger-door-names) · [hood and trunk](game-122-NetTimedAction.md#hood-and-trunk-requests) · [Active sedan doors](game-122-NetTimedAction.md#active-sedan-doors) · [hood and trunk](game-122-NetTimedAction.md#body-panel-handling) · [engine requests](game-122-NetTimedAction.md#driver-engine-requests) · [first indoor opening](game-122-NetTimedAction.md#first-indoor-opening) · [trunk lock](game-122-NetTimedAction.md#trunk-lock-requests) · [commercial glass](game-122-NetTimedAction.md#commercial-glass-and-wall-mounted-objects), [door presentation](game-122-NetTimedAction.md#carnormal-door-presentation) · [multilevel windows](game-122-NetTimedAction.md#multilevel-windows) |
+| 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) · [Catalog supplies](game-125-AddInventoryItemToContainer.md#catalog-materials-and-supplies) · [Pairs](game-125-AddInventoryItemToContainer.md#paired-transfers) | Server → client | M, N, T, U, [returning a dressing](game-122-NetTimedAction.md#removing-a-rag) · trade settlement · [vehicle cargo](game-125-AddInventoryItemToContainer.md#vehicle-cargo) |
+| 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) · [Craft input](game-126-RemoveInventoryItemFromContainer.md#craft-input) · [Pairs](game-126-RemoveInventoryItemFromContainer.md#paired-transfers) | Server → client | M, N, T, U · [consumed rag](game-126-RemoveInventoryItemFromContainer.md#self-treatment) · trade settlement · [vehicle cargo](game-126-RemoveInventoryItemFromContainer.md#vehicle-cargo) |
 | 129 | [AddItemToMap](game-129-AddItemToMap.md) | Server → client | M, N, T, U |
 | 132 | [RemoveItemFromSquare](game-132-RemoveItemFromSquare.md) | Server → client | N, T |
-| 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) | Client → server | N |
-| 136 | [ItemStats](game-136-ItemStats.md) | Server → client | M, N |
-| 137 | [AddBrokenGlass](game-137-AddBrokenGlass.md) | Both directions | M, N |
+| 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) · [Additional storage](game-134-RequestItemsForContainer.md#additional-stationary-storage) · [Appliances](game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices) · [Catalog loot](game-134-RequestItemsForContainer.md#catalog-loot) | Client → server | N, [V and W stationary access](game-134-RequestItemsForContainer.md#stationary-object-contents) |
+| 136 | [ItemStats](game-136-ItemStats.md) | Server → client observed, client → server source | M, N · [held light reports](game-136-ItemStats.md#held-light-reports) |
+| 137 | [AddBrokenGlass](game-137-AddBrokenGlass.md) | Both directions | M, N [paired glass placement](game-137-AddBrokenGlass.md#placement), [direction and occupancy](game-137-AddBrokenGlass.md#direction-and-occupancy) · [facades](game-137-AddBrokenGlass.md#facade-panes) · [multilevel windows](game-137-AddBrokenGlass.md#multilevel-windows) |
 | 144 | [GlobalObjects](game-144-GlobalObjects.md) | Both directions | M, N |
-| 149 | [SyncItemFields](game-149-SyncItemFields.md) | Both directions | N |
-| 152 | [PlayerHit](game-152-PlayerHit.md) | Both directions | M, N |
+| 149 | [SyncItemFields](game-149-SyncItemFields.md) | Both directions | N · private check for simple root instances |
+| 152 | [PlayerHit](game-152-PlayerHit.md) | Both directions | M, N, [solo shove miss](game-152-PlayerHit.md#solo-shove-miss) |
 | 159 | [ZombieHitPlayer](game-159-ZombieHitPlayer.md) | Client → server | M |
 | 163 | [ZombieHitThumpable](game-163-ZombieHitThumpable.md) | Both directions | M, N |
-| 167 | [PlayerDamage](game-167-PlayerDamage.md) | Server → client | M, N |
-| 168 | [PlayerStats](game-168-PlayerStats.md) | Server → client | M, N |
-| 169 | [PlayerHealth](game-169-PlayerHealth.md) | Server → client | M, N |
-| 170 | [PlayerInjuries](game-170-PlayerInjuries.md) | Server → client | M, N |
-| 171 | [PlayerEffects](game-171-PlayerEffects.md) | Server → client | M, N |
-| 172 | [PlayerXp](game-172-PlayerXp.md) | Server → client | M, N |
-| 173 | [AttackCollisionCheckPacket](game-173-AttackCollisionCheckPacket.md) | Client → server | M, N |
-| 177 | [PlaySound](game-177-PlaySound.md) | Both directions | M, N, R |
+| 167 | [PlayerDamage](game-167-PlayerDamage.md) | Server → client | M, N · owner carry limit and injuries on entry, [window strike with a held supply](game-167-PlayerDamage.md#bare-handed-window-strike) and [rag dressing](game-167-PlayerDamage.md#rag-dressing) · periodic owner state · full dressing correction |
+| 168 | [PlayerStats](game-168-PlayerStats.md) | Server → client | M, N · panic after self-treatment · periodic saved stats |
+| 169 | [PlayerHealth](game-169-PlayerHealth.md) | Server → client | M, N · owner health on entry · periodic owner health |
+| 170 | [PlayerInjuries](game-170-PlayerInjuries.md) | Server → client | M, N · injury state, [indoor floor index](game-170-PlayerInjuries.md#map-derived-indoor-floor-selection) |
+| 171 | [PlayerEffects](game-171-PlayerEffects.md) | Server → client | M, N · private status · periodic effects |
+| 172 | [PlayerXp](game-172-PlayerXp.md) | Server → client | M, N · owner XP on entry and first aid awards · periodic owner XP |
+| 173 | [AttackCollisionCheckPacket](game-173-AttackCollisionCheckPacket.md) | Client → server | M, N, [solo shove check](game-173-AttackCollisionCheckPacket.md#solo-shove-check) |
+| 177 | [PlaySound](game-177-PlaySound.md) | Both directions | M, N, R, S, V, [solo shove cue](game-177-PlaySound.md#solo-shove-cue), [curtain removal](game-177-PlaySound.md#curtain-removal-cue) |
 | 180 | [WorldSoundPacket](game-180-WorldSoundPacket.md) | Both directions | M, N |
 | 183 | [PlayWorldSound](game-183-PlayWorldSound.md) | Both directions | M, N |
 | 184 | [StopSound](game-184-StopSound.md) | Both directions | M, N, R |
 | 186 | [Statistics](game-186-Statistics.md) | Both directions | N |
 | 187 | [ScoreboardUpdate](game-187-ScoreboardUpdate.md) | Both directions | L, M, N, R |
-| 188 | [Weather](game-188-Weather.md) | Server → client | M, N |
+| 188 | [Weather](game-188-Weather.md) | Server → client | M, N · [entry weather](game-188-Weather.md#entry-weather-and-erosion) |
 | 192 | [SyncPuddles](game-192-SyncPuddles.md) | Server → client | M, N |
 | 193 | [IsoRegionServerPacket](game-193-IsoRegionServerPacket.md) | Server → client | M, N |
 | 195 | [SyncNonPvpZone](game-195-SyncNonPvpZone.md) | Both directions | N |
-| 197 | [SyncIsoObject](game-197-SyncIsoObject.md) | Both directions | M, N |
-| 198 | [ClientCommand](game-198-ClientCommand.md) | Both directions | L, M, N, R |
-| 199 | [ObjectModData](game-199-ObjectModData.md) | Both directions | M, N |
+| 197 | [SyncIsoObject](game-197-SyncIsoObject.md) | Both directions | M, N, V721, [solo frame 375](game-197-SyncIsoObject.md#two-reports-for-one-door), [garage](game-197-SyncIsoObject.md#four-garage-sections) and [oven](game-197-SyncIsoObject.md#oven-settings) · simple door controls · [pane and curtain](game-197-SyncIsoObject.md#intact-window-and-attached-curtain) · [first indoor opening](game-197-SyncIsoObject.md#first-indoor-opening) · [multilevel windows](game-197-SyncIsoObject.md#multilevel-windows), [map doors](game-197-SyncIsoObject.md#map-door-activation) |
+| 198 | [ClientCommand](game-198-ClientCommand.md) | Both directions | L, M, N, R. [headlights and horn](game-198-ClientCommand.md#headlight-and-horn-commands), [Driver stoplights](game-198-ClientCommand.md#driver-stoplights) and [keyboard ignition](game-198-ClientCommand.md#vehicle-ignition) captured on the Ruzoid drive. · [heater command](game-198-ClientCommand.md#heater-command) |
+| 199 | [ObjectModData](game-199-ObjectModData.md) | Both directions | M, N, [V hotbar](game-199-ObjectModData.md#private-equipment-reconciliation) |
 | 200 | [ObjectChange](game-200-ObjectChange.md) | Server → client | M, N |
-| 201 | [BloodSplatter](game-201-BloodSplatter.md) | Server → client | M, N |
+| 201 | [BloodSplatter](game-201-BloodSplatter.md) | Server → client | M, N · [death effect](game-201-BloodSplatter.md#death-effect) |
 | 202 | [ZombieDescriptors](game-202-ZombieDescriptors.md) | Server → client | M |
-| 205 | [UpdateItemSprite](game-205-UpdateItemSprite.md) | Server → client | M |
+| 205 | [UpdateItemSprite](game-205-UpdateItemSprite.md) | Server → client | M, indexed indoor plants |
 | 208 | [GetModData](game-208-GetModData.md) | Client → server | L, M, N, R |
-| 211 | [UpdateOverlaySprite](game-211-UpdateOverlaySprite.md) | Server → client | M |
-| 214 | [SyncCustomLightSettings](game-214-SyncCustomLightSettings.md) | Server → client | N |
-| 215 | [ChunkObjectStateResponse](game-215-ChunkObjectStateResponse.md) | Server → client | M, N |
-| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U |
+| 211 | [UpdateOverlaySprite](game-211-UpdateOverlaySprite.md) | Server → client | M, industrial fridge contents |
+| 214 | [SyncCustomLightSettings](game-214-SyncCustomLightSettings.md) | Server → client | N · [table lamps](game-214-SyncCustomLightSettings.md#independent-table-lamps), [dresser lamps](game-214-SyncCustomLightSettings.md#indexed-dresser-lamps) |
+| 215 | [ChunkObjectStateResponse](game-215-ChunkObjectStateResponse.md) | Server → client | M, N, [door and window records](game-215-ChunkObjectStateResponse.md#local-reference-check), saved lock state · persisted door and window states |
+| 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U, [V and W chunk grids](game-216-ChunkObjectStateRequest.md#interpretation), lock query · door and window query · [multilevel windows](game-216-ChunkObjectStateRequest.md#multilevel-windows) |
 | 220 | [AddItemInInventory](game-220-AddItemInInventory.md) | Server → client | N |
 | 222 | [Cheats](game-222-Cheats.md) | Both directions | N |
 | 223 | [Teleport](game-223-Teleport.md) | Server → client | N |
 | 229 | [PVPEvents](game-229-PVPEvents.md) | Both directions | N |
-| 245 | [FactionInvite](game-245-FactionInvite.md) | Both directions | N |
-| 246 | [FactionAccept](game-246-FactionAccept.md) | Both directions | N |
-| 249 | [FactionChangeTag](game-249-FactionChangeTag.md) | Client → server | N |
-| 252 | [FactionCreate](game-252-FactionCreate.md) | Client → server | N |
-| 253 | [FactionSync](game-253-FactionSync.md) | Server → client | N |
+| 245 | [FactionInvite](game-245-FactionInvite.md) | Both directions | N · targeted owner invitation |
+| 246 | [FactionAccept](game-246-FactionAccept.md) | Both directions | N · durable acceptance |
+| 249 | [FactionChangeTag](game-249-FactionChangeTag.md) | Client → server | N · owner tag and color |
+| 252 | [FactionCreate](game-252-FactionCreate.md) | Client → server | N · unique account membership |
+| 253 | [FactionSync](game-253-FactionSync.md) | Server → client | N · committed roster and tag · revised membership |
 | 255 | [AddTicket](game-255-AddTicket.md) | Client → server | N |
 | 257 | [ViewTickets](game-257-ViewTickets.md) | Both directions | N |
-| 261 | [RequestTrading](game-261-RequestTrading.md) | Client → server | S |
-| 266 | [TradingUIUpdateState](game-266-TradingUIUpdateState.md) | Client → server | S |
-| 272 | [ChatMessageFromPlayer](game-272-ChatMessageFromPlayer.md) | Client → server | M, N |
-| 273 | [ChatMessageToPlayer](game-273-ChatMessageToPlayer.md) | Server → client | M, N |
-| 274 | [PlayerStartPMChat](game-274-PlayerStartPMChat.md) | Client → server | N |
+| 261 | [RequestTrading](game-261-RequestTrading.md) | Both directions | S client request · invitation relay derived from client code · live invitation |
+| 266 | [TradingUIUpdateState](game-266-TradingUIUpdateState.md) | Both | S · close pending invitation · [seals and settlement](game-266-TradingUIUpdateState.md#agreement-and-closure) |
+| 272 | [ChatMessageFromPlayer](game-272-ChatMessageFromPlayer.md) | Client → server | M, N · authorized channel lookup |
+| 273 | [ChatMessageToPlayer](game-273-ChatMessageToPlayer.md) | Server → client | M, N · member-only routing |
+| 274 | [PlayerStartPMChat](game-274-PlayerStartPMChat.md) | Client → server | N · private opens and missing recipients |
 | 287 | [SafezoneClaim](game-287-SafezoneClaim.md) | Client → server | N |
-| 292 | [WaveSignal](game-292-WaveSignal.md) | Server → client | M, N |
-| 293 | [PlayerListensChannel](game-293-PlayerListensChannel.md) | Client → server | M, N |
-| 295 | [RadioDeviceDataState](game-295-RadioDeviceDataState.md) | Server → client | M, N |
+| 292 | [WaveSignal](game-292-WaveSignal.md) | Server → client | M, N · [hourly weather](game-292-WaveSignal.md#hourly-weather) |
+| 293 | [PlayerListensChannel](game-293-PlayerListensChannel.md) | Client → server | M, N · [emergency channel](game-293-PlayerListensChannel.md#dynamic-emergency-channel) |
+| 295 | [RadioDeviceDataState](game-295-RadioDeviceDataState.md) | Server → client | M, N · [stationary batteries](game-295-RadioDeviceDataState.md#stationary-receivers-on-battery-power) |
 | 297 | [SyncRadioData](game-297-SyncRadioData.md) | Both directions | L, M, N, R |
-| 298 | [BodyPartSync](game-298-BodyPartSync.md) | Server → client | N |
+| 298 | [BodyPartSync](game-298-BodyPartSync.md) | Server → client | N · dressing fields |
 | 301 | [GameEntity](game-301-GameEntity.md) | Server → client | M |
 | 304 | [PlayerRole](game-304-PlayerRole.md) | Server → client | M, N |
 | 305 | [DebugRemoveItem](game-305-DebugRemoveItem.md) | Client → server | N |
@@ -259,8 +264,8 @@ and [server policies](../../SERVER.md#player-services).
 The following IDs are outside the earlier capture tables. Directions come
 from the Build 42.23.0 dispatchers, including loading and direct handlers.
 See the [registry](../REGISTRY.md) for all 306 entries and evidence tiers.
-The [reference reader](../../../crates/protocol/src/reference.rs) is for
-offline work. Each linked page gives the accepted form and its limits.
+The [reference reader](../../../crates/protocol/src/reference.rs) supports
+structural checks and the explicit handlers listed in the registry. Each linked page gives the accepted form and its limits.
 A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 
 | ID | Name | Direction or parent |
@@ -268,18 +273,18 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 10 | [GoogleAuthKey](game-010-GoogleAuthKey.md) | Both |
 | 11 | [GoogleAuth](game-011-GoogleAuth.md) | Client to server |
 | 12 | [GoogleAuthRequest](game-012-GoogleAuthRequest.md) | Server to loading client |
-| 14 | [PlayerUpdateUnreliable](game-014-PlayerUpdateUnreliable.md) | Both |
+| 14 | [PlayerUpdateUnreliable](game-014-PlayerUpdateUnreliable.md) | Both · admitted primary movement |
 | 20 | [AddXPMultiplier](game-020-AddXPMultiplier.md) | Server to client |
 | 25 | [GameCharacterAttachedItem](game-025-GameCharacterAttachedItem.md) | Both |
 | 26 | [VariableSync](game-026-VariableSync.md) | Both |
 | 29 | [ForageItemFound](game-029-ForageItemFound.md) | Client to server |
-| 30 | [ForageRequestZone](game-030-ForageRequestZone.md) | Client to server |
+| 30 | [ForageRequestZone](game-030-ForageRequestZone.md#reference-layout) | Client to server |
 | 31 | [ForagePool](game-031-ForagePool.md) | Server to client |
 | 32 | [ForageSpot](game-032-ForageSpot.md) | Client to server |
-| 33 | [PlayerDropHeldItems](game-033-PlayerDropHeldItems.md) | Client to server |
+| 33 | [PlayerDropHeldItems](game-033-PlayerDropHeldItems.md) | Client to server · one held root item |
 | 34 | [ClothingWetness](game-034-ClothingWetness.md) | Server to client |
-| 37 | [RejectMedicalCheck](game-037-RejectMedicalCheck.md) | Client to server |
-| 38 | [HiddenAuthors](game-038-HiddenAuthors.md) | Both |
+| 37 | [RejectMedicalCheck](game-037-RejectMedicalCheck.md) | Client to server · pending invitation only |
+| 38 | [HiddenAuthors](game-038-HiddenAuthors.md) | Both · per-account visibility |
 | 44 | [ChunkNotReady](game-044-ChunkNotReady.md) | Server to client |
 | 50 | [ZombieDeleteOnClient](game-050-ZombieDeleteOnClient.md) | Server to client |
 | 54 | [SlowFactor](game-054-SlowFactor.md) | Server to client |
@@ -290,22 +295,22 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 64 | [AnimalDeath](game-064-AnimalDeath.md) | Server to client |
 | 65 | [AnimalTracks](game-065-AnimalTracks.md) | Both |
 | 66 | [AddTrack](game-066-AddTrack.md) | Server to client |
-| 71 | [VehiclePhysicsReliable](game-071-VehiclePhysicsReliable.md) | Both |
-| 72 | [VehiclePhysicsUnreliable](game-072-VehiclePhysicsUnreliable.md) | Both |
-| 73 | [VehicleTowingAttach](game-073-VehicleTowingAttach.md) | Server to client |
-| 74 | [VehicleTowingDetach](game-074-VehicleTowingDetach.md) | Server to client |
-| 77 | [VehicleCollide](game-077-VehicleCollide.md) | Client to server |
-| 78 | [VehiclePassengerPosition](game-078-VehiclePassengerPosition.md) | Both |
-| 79 | [VehiclePassengerRequest](game-079-VehiclePassengerRequest.md) | Client to server |
-| 80 | [VehiclePassengerResponse](game-080-VehiclePassengerResponse.md) | Server to client |
-| 81 | [VehicleEnter](game-081-VehicleEnter.md) | Both |
-| 82 | [VehicleExit](game-082-VehicleExit.md) | Both |
-| 83 | [VehicleSwitchSeat](game-083-VehicleSwitchSeat.md) | Both |
-| 84 | [VehicleSoundAddVehicle](game-084-VehicleSoundAddVehicle.md) | Server to client |
-| 85 | [VehicleSoundRemoveVehicle](game-085-VehicleSoundRemoveVehicle.md) | Server to client |
-| 86 | [VehicleSoundUpdateVehicle](game-086-VehicleSoundUpdateVehicle.md) | Server to client |
+| 71 | [VehiclePhysicsReliable](game-071-VehiclePhysicsReliable.md) | Both · client driving samples · [Driver validation](game-071-VehiclePhysicsReliable.md#driver-validation) |
+| 72 | [VehiclePhysicsUnreliable](game-072-VehiclePhysicsUnreliable.md) | Both · driving and [zero wheels](game-072-VehiclePhysicsUnreliable.md#zero-wheels) · [Active driver](game-072-VehiclePhysicsUnreliable.md#active-driver) |
+| 73 | [VehicleTowingAttach](game-073-VehicleTowingAttach.md) | Server to client · new towing link |
+| 74 | [VehicleTowingDetach](game-074-VehicleTowingDetach.md) | Server to client · remove an existing towing link |
+| 77 | [VehicleCollide](game-077-VehicleCollide.md) | Client to server · collision authority · [stationary wrecks](game-077-VehicleCollide.md#stationary-wrecks) |
+| 78 | [VehiclePassengerPosition](game-078-VehiclePassengerPosition.md#build-42230-capture) | Both · client placement in frame 3848 · [Seated placement](game-078-VehiclePassengerPosition.md#seated-placement) · [CarNormal placement](game-078-VehiclePassengerPosition.md#carnormal-placement) |
+| 79 | [VehiclePassengerRequest](game-079-VehiclePassengerRequest.md) | Passenger to server, local chunk availability |
+| 80 | [VehiclePassengerResponse](game-080-VehiclePassengerResponse.md) | Server to the current driver only |
+| 81 | [VehicleEnter](game-081-VehicleEnter.md#build-42230-capture) | Both · entry in frames 3840–3841 · [occupied seats](game-081-VehicleEnter.md#occupied-seats) · [Live sedan entry](game-081-VehicleEnter.md#live-sedan-entry) · [CarNormal geometry](game-081-VehicleEnter.md#carnormal-geometry) |
+| 82 | [VehicleExit](game-082-VehicleExit.md#build-42230-capture) | Both · exit in frames 4677 and 4679 · [conflict correction](game-082-VehicleExit.md#conflict-correction) · [Live sedan exit](game-082-VehicleExit.md#live-sedan-exit) · [CarNormal exit](game-082-VehicleExit.md#carnormal-exit) |
+| 83 | [VehicleSwitchSeat](game-083-VehicleSwitchSeat.md#build-42230-capture) | Both · switch in frames 3889 and 3891 · [contested destination](game-083-VehicleSwitchSeat.md#contested-destination) · [Live sedan switch](game-083-VehicleSwitchSeat.md#live-sedan-switch) · [CarNormal transitions](game-083-VehicleSwitchSeat.md#carnormal-transitions) |
+| 84 | [VehicleSoundAddVehicle](game-084-VehicleSoundAddVehicle.md) | Server to client. Introduce an audible sedan |
+| 85 | [VehicleSoundRemoveVehicle](game-085-VehicleSoundRemoveVehicle.md) | Server to client. Remove a silent or distant vehicle sound |
+| 86 | [VehicleSoundUpdateVehicle](game-086-VehicleSoundUpdateVehicle.md) | Server to client. Update a listener's changed engine and motion parameters |
 | 88 | [Helicopter](game-088-Helicopter.md) | Server to client |
-| 91 | [Drink](game-091-Drink.md) | Client to server |
+| 91 | [Drink](game-091-Drink.md) | Client to server · [resource authority](game-091-Drink.md#resource-authority) |
 | 92 | [BurnCorpse](game-092-BurnCorpse.md) | Client to server |
 | 93 | [SneezeCough](game-093-SneezeCough.md) | Server to client |
 | 95 | [RemoveBlood](game-095-RemoveBlood.md) | Both |
@@ -315,33 +320,33 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 101 | [SetMultiplier](game-101-SetMultiplier.md) | Server to client |
 | 103 | [StartPause](game-103-StartPause.md) | Server to client |
 | 104 | [StopPause](game-104-StopPause.md) | Server to client |
-| 108 | [ServerQuit](game-108-ServerQuit.md) | Server to client |
+| 108 | [ServerQuit](game-108-ServerQuit.md) | Server to client · [save barrier](game-108-ServerQuit.md#save-barrier) |
 | 111 | [MetaGrid](game-111-MetaGrid.md) | Server to client |
 | 112 | [WorldMessage](game-112-WorldMessage.md) | Client to server |
 | 115 | [Kicked](game-115-Kicked.md) | Server to client |
-| 116 | [Ping](game-116-Ping.md) | Both |
-| 119 | [WorldMap](game-119-WorldMap.md) | Both |
-| 123 | [BuildAction](game-123-BuildAction.md) | Both |
-| 124 | [FishingAction](game-124-FishingAction.md) | Both |
+| 116 | [Ping](game-116-Ping.md) | Both · private pre-login status probe |
+| 119 | [WorldMap](game-119-WorldMap.md) | Both · [public textures](game-119-WorldMap.md#public-texture-records), author-only updates and withdrawal |
+| 123 | [BuildAction](game-123-BuildAction.md) | Both · construction request |
+| 124 | [FishingAction](game-124-FishingAction.md) | Both · fishing request |
 | 127 | [ReplaceInventoryItemInContainer](game-127-ReplaceInventoryItemInContainer.md) | Server to client |
 | 128 | [SyncItemDelete](game-128-SyncItemDelete.md) | Server to client |
 | 130 | [AddObjectToMap](game-130-AddObjectToMap.md) | Both |
 | 131 | [AddCorpseToMap](game-131-AddCorpseToMap.md) | Server to client |
 | 133 | [RemoveCorpseFromMap](game-133-RemoveCorpseFromMap.md) | Both |
-| 135 | [RemoveContestedItemsFromInventory](game-135-RemoveContestedItemsFromInventory.md) | Server to client |
+| 135 | [RemoveContestedItemsFromInventory](game-135-RemoveContestedItemsFromInventory.md) | Server to client · [contested removal](game-135-RemoveContestedItemsFromInventory.md#contested-removal) |
 | 138 | [AddExplosiveTrap](game-138-AddExplosiveTrap.md) | Server to client |
 | 139 | [SledgehammerDestroy](game-139-SledgehammerDestroy.md) | Both |
-| 140 | [SyncPlayerAlarmClock](game-140-SyncPlayerAlarmClock.md) | Both |
-| 141 | [SyncWorldAlarmClock](game-141-SyncWorldAlarmClock.md) | Both |
-| 142 | [SyncExtendedPlacement](game-142-SyncExtendedPlacement.md) | Both |
-| 143 | [SyncItemActivated](game-143-SyncItemActivated.md) | Both |
+| 140 | [SyncPlayerAlarmClock](game-140-SyncPlayerAlarmClock.md) | Both · owned clock |
+| 141 | [SyncWorldAlarmClock](game-141-SyncWorldAlarmClock.md) | Both · ground clock |
+| 142 | [SyncExtendedPlacement](game-142-SyncExtendedPlacement.md) | Both · loose item placement |
+| 143 | [SyncItemActivated](game-143-SyncItemActivated.md) | Both · [held flashlight](game-143-SyncItemActivated.md#held-lights) |
 | 145 | [ReceiveModData](game-145-ReceiveModData.md) | Both |
 | 146 | [ReceiveContainerModData](game-146-ReceiveContainerModData.md) | Both |
-| 147 | [GlobalModData](game-147-GlobalModData.md) | Both |
-| 148 | [GlobalModDataRequest](game-148-GlobalModDataRequest.md) | Client to server |
+| 147 | [GlobalModData](game-147-GlobalModData.md) | Both · private missing-table response |
+| 148 | [GlobalModDataRequest](game-148-GlobalModDataRequest.md) | Client to server · named lookup |
 | 150 | [SyncItemModData](game-150-SyncItemModData.md) | Server to client |
 | 151 | [SyncHandWeaponFields](game-151-SyncHandWeaponFields.md) | Server to client |
-| 153 | [PlayerHitSquare](game-153-PlayerHitSquare.md) | Nested in 152 |
+| 153 | [PlayerHitSquare](game-153-PlayerHitSquare.md) | Nested in 152 · [solo shove miss](game-152-PlayerHit.md#solo-shove-miss) |
 | 154 | [PlayerHitObject](game-154-PlayerHitObject.md) | Nested in 152 |
 | 155 | [PlayerHitVehicle](game-155-PlayerHitVehicle.md) | Nested in 152 |
 | 156 | [PlayerHitZombie](game-156-PlayerHitZombie.md) | Nested in 152 |
@@ -353,9 +358,9 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 164 | [VehicleHitZombie](game-164-VehicleHitZombie.md) | Both |
 | 165 | [VehicleHitPlayer](game-165-VehicleHitPlayer.md) | Both |
 | 166 | [VehicleHitAnimal](game-166-VehicleHitAnimal.md) | Client to server |
-| 174 | [PlayerEmptyShot](game-174-PlayerEmptyShot.md) | Both |
-| 175 | [PlayerSteppedOnGlass](game-175-PlayerSteppedOnGlass.md) | Client to server |
-| 176 | [HitStatistic](game-176-HitStatistic.md) | Server to client |
+| 174 | [PlayerEmptyShot](game-174-PlayerEmptyShot.md) | Both · [ranged attack requirement](game-174-PlayerEmptyShot.md#ranged-attack-requirement) |
+| 175 | [PlayerSteppedOnGlass](game-175-PlayerSteppedOnGlass.md) | Client to server · verified on-foot barefoot entry on glass, excluding riders · [multilevel windows](game-175-PlayerSteppedOnGlass.md#multilevel-windows) |
+| 176 | [HitStatistic](game-176-HitStatistic.md) | Server to client · [ranged counters](game-176-HitStatistic.md#ranged-counters) |
 | 178 | [RangedWeaponSound](game-178-RangedWeaponSound.md) | Both |
 | 179 | [LoopedRangedWeaponSound](game-179-LoopedRangedWeaponSound.md) | Both |
 | 181 | [AddAmbient](game-181-AddAmbient.md) | Server to client |
@@ -369,7 +374,7 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 206 | [SendCustomColor](game-206-SendCustomColor.md) | Server to client |
 | 207 | [SyncCompost](game-207-SyncCompost.md) | Both |
 | 212 | [AddAlarm](game-212-AddAlarm.md) | Server to client |
-| 213 | [ChangeTextColor](game-213-ChangeTextColor.md) | Both |
+| 213 | [ChangeTextColor](game-213-ChangeTextColor.md) | Both · admitted survivor speech color |
 | 217 | [StartFishSplash](game-217-StartFishSplash.md) | Both |
 | 219 | [ToxicBuilding](game-219-ToxicBuilding.md) | Server to client |
 | 221 | [PlayerInventory](game-221-PlayerInventory.md) | Both |
@@ -393,24 +398,24 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 242 | [ConstructedZone](game-242-ConstructedZone.md) | Both |
 | 243 | [RegisterZone](game-243-RegisterZone.md) | Both |
 | 244 | [SyncZone](game-244-SyncZone.md) | Both |
-| 247 | [FactionRemoveMember](game-247-FactionRemoveMember.md) | Client to server |
-| 248 | [FactionChangeOwner](game-248-FactionChangeOwner.md) | Client to server |
-| 250 | [FactionChangeTitle](game-250-FactionChangeTitle.md) | Both |
-| 251 | [FactionDisband](game-251-FactionDisband.md) | Both |
-| 254 | [FactionStats](game-254-FactionStats.md) | Both |
+| 247 | [FactionRemoveMember](game-247-FactionRemoveMember.md) | Client to server · member exit or removal |
+| 248 | [FactionChangeOwner](game-248-FactionChangeOwner.md) | Client to server · transfer to an online member |
+| 250 | [FactionChangeTitle](game-250-FactionChangeTitle.md) | Both · committed title change |
+| 251 | [FactionDisband](game-251-FactionDisband.md) | Both · committed dissolution |
+| 254 | [FactionStats](game-254-FactionStats.md) | Both · session preferences |
 | 256 | [ViewedTicket](game-256-ViewedTicket.md) | Client to server |
 | 258 | [RemoveTicket](game-258-RemoveTicket.md) | Client to server |
 | 259 | [ViewBannedIPs](game-259-ViewBannedIPs.md) | Both |
 | 260 | [ViewBannedSteamIDs](game-260-ViewBannedSteamIDs.md) | Both |
-| 262 | [AcceptTrading](game-262-AcceptTrading.md) | Both |
-| 263 | [RejectTrading](game-263-RejectTrading.md) | Both |
-| 264 | [TradingUIAddItem](game-264-TradingUIAddItem.md) | Both |
-| 265 | [TradingUIRemoveItem](game-265-TradingUIRemoveItem.md) | Both |
+| 262 | [AcceptTrading](game-262-AcceptTrading.md) | Both · open a pair |
+| 263 | [RejectTrading](game-263-RejectTrading.md) | Both · invitation rejection |
+| 264 | [TradingUIAddItem](game-264-TradingUIAddItem.md) | Both · owned offers |
+| 265 | [TradingUIRemoveItem](game-265-TradingUIRemoveItem.md) | Both · withdrawal |
 | 267 | [WarStateSync](game-267-WarStateSync.md) | Client to server |
 | 268 | [WarSync](game-268-WarSync.md) | Server to client |
-| 271 | [PlayerLeaveChat](game-271-PlayerLeaveChat.md) | Server to client |
+| 271 | [PlayerLeaveChat](game-271-PlayerLeaveChat.md) | Server to client · faction and whisper revocation |
 | 276 | [RemoveChatTab](game-276-RemoveChatTab.md) | Server to client |
-| 278 | [PlayerNotFound](game-278-PlayerNotFound.md) | Server to client |
+| 278 | [PlayerNotFound](game-278-PlayerNotFound.md) | Server to client · private reply on lookup miss |
 | 279 | [SafehouseInvite](game-279-SafehouseInvite.md) | Both |
 | 280 | [SafehouseAccept](game-280-SafehouseAccept.md) | Both |
 | 281 | [SafehouseChangeMember](game-281-SafehouseChangeMember.md) | Client to server |

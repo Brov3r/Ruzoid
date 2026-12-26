@@ -24,6 +24,17 @@ changing membership. The same two server frames include
 [FactionSync](game-253-FactionSync.md). N37263 also joins the new member
 to the faction chat.
 
+`FactionAcceptPacket.processServer` checks the accepting user, removes
+the invitation, publishes the roster and broadcasts the reply. The
+client adds the player and raises `AcceptedFactionInvite`. Ruzoid binds
+the proposal to both active generations and serializes changes to one
+group until the SQLite result. The authenticated recipient enters only
+one group per reset. Departure before handoff cancels the proposal.
+Once submitted, the transaction belongs to the account. A committed
+acceptance consumes outstanding invitations to that player. The next
+snapshot includes the new member and their [faction channel](game-270-PlayerJoinChat.md)
+becomes available. Rejected changes cannot create channel access.
+
 **UNVERIFIED** — refusal on the wire. The decoder only accepts the
 observed positive branch.
 

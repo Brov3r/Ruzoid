@@ -61,4 +61,41 @@ Ordinary players must never use client ID 172 to replace their XP.
 The [observer level report](game-209-SyncPerks.md#observer-relay) only
 contains three integer levels.
 
+After acknowledgement of the local [ConnectedPlayer](game-007-ConnectedPlayer.md),
+Ruzoid sends one reliable ordered channel 11 snapshot to the owner. Its
+source is the verified XP section of the [stored character](game-005-CreatePlayer.md#editor-eligibility-and-starting-experience).
+The receiving `PlayerXpPacket.parse` reloads the XP record for a living
+player without a direct response. The one-second
+[owner update](game-168-PlayerStats.md#current-owner-updates) uses the current
+committed XP section, preserving earned Doctor experience and all traits.
+**UNVERIFIED** on stock traffic are this initial
+send timing and the live award rules.
+
+## First aid experience
+
+`ISApplyBandage.complete` awards five base Doctor points for a positive
+bandage life when the body part still allows bandage experience.
+`GameServer.addXp` enables the normal multiplier. `IsoGameCharacter.XP.AddXP`
+applies the descriptor's training factor (0.25, 1, 1.33 or 1.66 for boost
+0, 1, 2 or at least 3) and Fast Learner (1.3) or Slow Learner (0.7).
+Doctor belongs to Survivalist. Crafty and Pacifist do not affect it.
+The default global multiplier is one. An untrained survivor gains 1.25 XP.
+The [N14606 record](../../../crates/protocol/tests/fixtures/vitals/172-n14606.bin)
+contains exactly 1.25 Doctor XP without a corresponding level entry.
+N14602 records a dressing. Their proximity supports the calculation,
+although it cannot establish the exact cause of the award.
+
+The supported [self-treatment](game-122-NetTimedAction.md#applying-a-rag-to-oneself)
+can award once per injured hand, forearm or
+[foot](game-175-PlayerSteppedOnGlass.md). Even six maximum awards
+cannot cross the first 75-point threshold from an exact starting level.
+Ruzoid recomputes these grants from the spent bandage XP gate on each
+eligible wound when checking a save. `BodyPart.setBandaged(false)` does
+not reopen that gate. [Removing a clean rag](game-167-PlayerDamage.md#uncovering-a-window-injury)
+preserves the earned points without issuing another XP snapshot. Applying
+another rag to the same part cannot earn more points. Other skills, levels,
+recipes and multipliers must match the original grants. An application
+queues one private ordered channel 11 snapshot. Live timing on Ruzoid
+remains **UNVERIFIED**.
+
 [Codec and fixture tests](../../../crates/protocol/tests/vitals.rs)

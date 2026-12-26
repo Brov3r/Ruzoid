@@ -63,4 +63,44 @@ trigger extra messages and observers receive selected movement modifiers.
 A codec does not establish how to evolve a player's values between ticks.
 Sending fixed healthy defaults periodically could overwrite current state.
 
+## Current owner updates
+
+Ruzoid uses the periods and channels above for 169, 168, 171, 172 and
+167 after admission. Each recipient gets only their own committed
+survivor. The simulation skips a batch while an inventory or window
+action is pending, the session is closing or earlier service output
+is waiting. Crossing several periods produces one current batch.
+The next eligible update uses newly committed values, including any
+injury, dressing, panic and Doctor experience. A cached set of packets
+is valid only for the same owner and immutable survivor record.
+
+`IsoPlayer.calculateStats` and `updateEndurance` exclude the multiplayer
+client. `PlayerStatsPacket.parse` replaces the owner's values. Ruzoid reads
+the 24 saved stats, nutrition including trait-dependent weight, smoke timer
+and main body fields from the validated version-253 save. In
+`IsoGameCharacter.save` the smoke timer follows the known recipes and
+last hour slept. No new hunger, endurance, smoking or medication simulation
+is implied. Live interaction with a second client remains **UNVERIFIED**.
+The [170 movement modifiers](game-170-PlayerInjuries.md#supported-owner-projection)
+join the two-second group only on verified floors with supported equipment
+and movement state.
+
+## Panic after self-treatment
+
+`ISApplyBandage.complete` adds 50 panic for a hemophobic survivor treating
+a bleeding wound. `CharacterStat.PANIC` is bounded to 0–100 at index 13
+in `ORDERED_STATS`. The script's ID 27 mask 0x100 selects index 8
+(idleness) in `SyncPlayerStatsPacket`. Its intent is **UNVERIFIED**.
+Ruzoid sends the [script's delta](game-027-SyncPlayerStats.md#action-triggers)
+with the saved idleness and the verified full ID 168 on channel 12 to that
+owner after [commit](game-122-NetTimedAction.md#applying-a-rag-to-oneself).
+It uses the saved stats, nutrition, smoke timer and general body fields.
+The client replaces those fields through `PlayerStatsPacket.parse`.
+The bleeding timer check precedes the application and removal branches.
+The original timer remains positive underneath a clean rag, so removal
+also adds 50 panic for a hemophobic survivor. A single covered injury
+can imply either 50 or 100 after another application. A spent uncovered
+injury or two treated limbs imply 100. Other traits never enable this
+change. No ongoing panic decay is simulated.
+
 [Codec and fixture tests](../../../crates/protocol/tests/vitals.rs)

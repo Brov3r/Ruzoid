@@ -1,5 +1,11 @@
 # GeneralAction
 
+For a pending [building window](game-122-NetTimedAction.md#building-window-request)
+the tick matches the cancelling session generation and timed reference
+before dropping an unsubmitted reservation. A queued write is already
+owned by SQLite. Its result determines the outcome. No new decision or
+success reply follows a cancellation.
+
 [Packet index](README.md#two-player-observations) · Game ID 121 · `86 00 79` · **Client → server**
 
 ## Build 42.23.0 evidence

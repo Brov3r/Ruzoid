@@ -25,3 +25,17 @@ passes them to the radio system. N1057 contains both variants. N has
 **UNVERIFIED** — stopping a subscription. All observed listen flags are true.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
+
+## Dynamic emergency channel
+
+`DeviceData.TriggerPlayerListening` sends an affirmative report when the
+device is on. `RadioScriptManager.PlayerListensChannel` checks the station
+frequency and medium. `RadioChannel.SetPlayerIsListening` updates channel
+state, which `GameTime` and `RadioChannel.UpdateScripts` reset every ten
+game minutes. This is a station-wide flag, not proof of device ownership
+or a list of clients authorized to receive a transmission.
+
+Ruzoid accepts the confirmed true form for the station in
+[RadioServerData](game-294-RadioServerData.md). Unknown channels and TV
+reports do not select this radio station. Reports neither inject content nor
+start an extra broadcast. Repeated reports until the next reset are idempotent.

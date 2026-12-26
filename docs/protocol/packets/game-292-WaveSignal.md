@@ -30,3 +30,20 @@ covered. Test text and codes are replacements, with no broadcast content.
 **UNVERIFIED** — other combinations of optional fields and client transmission.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
+
+## Hourly weather
+
+The dynamic weather station installs a broadcast every game hour
+(`WeatherChannel.OnEveryHour`). `RadioChannel.update` uses a zero source,
+strength −1, no GUID, a line color and an effects string. `RadioLine` defaults
+that string to empty. `ZomboidRadio.SendTransmission` and
+`GameServer.sendIsoWaveSignal` distribute a station broadcast to all connections.
+Client receivers decide whether it is audible. A [listening report](game-293-PlayerListensChannel.md)
+is independent of the schedule.
+
+Ruzoid sends one original, white, plain-text weather report at each new
+game hour. Its temperature and humidity come from the same world snapshot
+as the lighting update. The station uses the active world's advertised
+frequency. Missed intervals coalesce to the latest report. No story text,
+scripts, audio or effects are distributed. Reception on a live radio is
+**UNVERIFIED**. This path does not implement other stations or weather interference.

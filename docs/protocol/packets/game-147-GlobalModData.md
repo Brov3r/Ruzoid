@@ -22,3 +22,13 @@ Build 42.23.0 sources include `PacketTypes.PacketType.GlobalModData`, `GlobalMod
 `GlobalModDataRequestPacket.parse, GlobalModData.receiveRequest`, `KahluaTableImpl.save`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
 Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+
+## Missing table
+
+GlobalModData.receiveRequest writes the original requested UTF tag
+and a zero byte for an absent table. GlobalModDataPacket.parse raises
+OnReceiveGlobalModData with false and does not read a pair count.
+Ruzoid uses this reliable private response to
+[148](game-148-GlobalModDataRequest.md#named-lookup). A client upload
+cannot create a table. Positive replies and live UI behavior remain
+**UNVERIFIED**.

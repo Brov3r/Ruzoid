@@ -27,4 +27,9 @@ private channel in N5509, with delivery in N5512.
 
 **UNVERIFIED** — unavailable recipient and private-channel teardown.
 
+Ruzoid answers a validated lookup miss with a private
+[PlayerNotFound](game-278-PlayerNotFound.md). On a participant's
+departure the remaining peer loses the channel and receives
+[PlayerLeaveChat](game-271-PlayerLeaveChat.md#private-dialog-cleanup).
+
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)

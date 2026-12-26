@@ -57,6 +57,66 @@ M2330, M2333 and M2339 use a floor destination, taking 30, 38 and 38 bytes.
 The inventory player must match the actor. A transfer requires separate
 world validation and ownership checks.
 
+## Two rags in one transaction
+
+The stock 42.23.0 client on Ruzoid transferred a loose rag to a cupboard
+and back in solo transfer frames 42 and 72 (33 bytes each). Selecting
+both rags produced the [54-byte client request](../../../crates/protocol/tests/fixtures/equipment/station-pair.bin)
+in frame 116 on RO-1. The previous build refused it. Frame 118 is the
+five-byte state 0 cancellation. The two entries have distinct positive
+IDs. They name the same source and destination, in the same order.
+
+After restarting Ruzoid, the same character used **Put in Container**
+on Rag (2) and **Grab All** in the cupboard. Solo pair frames 31 and
+[75](../../../crates/protocol/tests/fixtures/equipment/station-pair-back.bin)
+each contain one 54-byte request on RO-1. The second uses a new
+reference and reverses the endpoints for the same two IDs in order.
+The sanitized frame 31 matches the frame 116 fixture byte for byte.
+The inventory weight changed from 1.19 to 0.99 and back to 1.19.
+The cupboard went from 0.9 to 1.1 and back to 0.9. Each accepted
+selection generated one MovePair action. Only the stock client's
+requests contribute capture evidence.
+
+| Offset | Client request field |
+| ---: | --- |
+| 3 | u8 transaction reference, shared by both items |
+| 4 | u8 state 1 |
+| 5 | i16 primary player slot zero |
+| 7 | i32 count 2 |
+| 11, 32 | i32 instance ID |
+| 15, 36 | Deposit source, kind 7 including the i16 inventory owner. Withdrawal source, kind 4 including square, object and compartment. |
+| 18, 39 | Deposit destination, kind 4 including square, object and compartment |
+| 29, 50 | Withdrawal destination, kind 7 including the i16 inventory owner |
+| 53 | u8 options zero for the whole transaction |
+
+`ItemTransactionPacket.parse/write/processServer`, `Transaction.update/updateItem`
+and `TransactionManager.update/setStateFromPacket` establish the reply
+sequence. In the reverse request kind 4 precedes kind 7 in both entries.
+One 62-byte Accept covers both entries in order, with the OnlineID in all
+three player fields, state 2 and option 4 followed by one i64 duration
+in milliseconds. After commit, [remove](game-126-RemoveInventoryItemFromContainer.md#paired-transfers)
+then [add](game-125-AddInventoryItemToContainer.md#paired-transfers)
+for each entry in order. A single 62-byte Done (state 3) repeats the
+accepted list and duration. The client matches the reference and updates
+the first entry's container overlays. A rejected request uses only the
+reference and state 0. No success is sent for a partial change.
+
+Ruzoid admits exactly two unequipped instances of the same
+[pristine simple type](../../INVENTORY.md#catalog-supplies) between one
+previously disclosed compartment and the authenticated root. The packet
+does not carry the item's type or weight. Both IDs must resolve to one
+server catalog key and registry index, with matching canonical records
+outside their identity fields. Bag, carton and clothing pairs are excluded.
+Inventory ownership, reach, distinct IDs, capacity and the complete ordered slot
+snapshot are checked as one operation. `Transaction.getDuration` uses the
+maximum across entries. Two 0.1 weight rags at 50 units and 20 ms per
+unit give 100 ms before modifiers. For these two endpoints the normal
+duration in milliseconds equals the common weight in thousandths capped
+at 3000. Ruzoid enforces a minimum of 10 ms. The solo run verifies that the stock
+client completed both directions with these replies. **UNVERIFIED** —
+independent reference reply bytes, live transfers of other simple types,
+trait modifiers and larger lists.
+
 ## Inventory to floor
 
 The complete M exchange uses reliable ordered channel 1. The server
@@ -238,6 +298,11 @@ local safety policy. Nested transfers on a stock client remain **UNVERIFIED**.
 
 ### Direct transfers involving stationary storage
 
+Ruzoid checks [interaction range](game-134-RequestItemsForContainer.md#interaction-range)
+at each world endpoint, including a floor or second stationary destination.
+A prior disclosure cannot bypass a wall after movement. This changes no
+fields of the transaction.
+
 The stock client sent **W617** and **W643** to move the same direct child
 between adjacent stationary slots. Both 44-byte requests have one entry,
 an item instance ID, two kind-4 addresses and zero flags. The references
@@ -319,3 +384,79 @@ change to ownership. Duplicate requests for an active reference must never
 reject that action. The refusal and direct bag-to-bag combination remain
 **UNVERIFIED** on the wire. The direct floor deposit was exercised in the
 [stock client check](../VERSION.md#inventory-checks-on-2026-12-22-and-2026-12-23).
+
+## CarNormal cargo
+
+The 16:26:48 Build 42.23.0 client submitted three single-item deposits
+to Ruzoid. Each complete request is 33 bytes on ordered channel 1.
+All three identify the same item, primary slot and vehicle. Each
+original server reply was a five-byte Reject. A matching five-byte
+client cancellation followed. None requested generation of contents
+via ID 134. The vehicle has explored containers in its [full save](game-069-VehicleFullUpdate.md#cargo).
+
+| Request | Reference | Container part | Server Reject | Client cancel |
+| ---: | ---: | --- | ---: | ---: |
+| 82 | 5 | [5, SeatRearRight](../../../crates/protocol/tests/fixtures/vehicles/cargo-seat.bin) | 83 | 84 |
+| 96 | 6 | [6, GloveBox](../../../crates/protocol/tests/fixtures/vehicles/cargo-glove.bin) | 98 | 100 |
+| 146 | 7 | [1, TruckBed](../../../crates/protocol/tests/fixtures/vehicles/cargo-trunk.bin) | 147 | 148 |
+
+Offsets include the envelope. Each deposit uses reference at 3,
+state 1 at 4, local i16 player 0 at 5, i32 count 1 at 7 and i32 item
+ID at 11. Source 7 at 15 has i16 slot 0. Destination 6 at 18 has i32
+vehicle-square X and Y at 19 and 23, signed floor byte at 27,
+i16 vehicle ID at 28 and i16 part at 30. Option byte 32 is zero.
+Retrieval exchanges the endpoints, with kind 6 at 15 and 7 at 29.
+See [T7747 and U1991](#object-containers) for the reverse exchange.
+Neither request carries a dictionary key, item data or weight.
+
+`ContainerID.set/write` uses the square of the vehicle itself.
+`findObject` needs a loaded square, then resolves the vehicle and its
+indexed part's item container. The same indices in `Base.CarNormal`
+identify TruckBed (1), the four seats in passenger order (2–5) and
+GloveBox (6). TrunkDoor at 0 has no container. Nested kind 5, multiple
+entries, other cars and direct bag routes are outside this codec.
+
+`ItemTransactionPacket.processServer` checks the transaction before a
+private Accept or Reject. The normal Accept and Done are each 41 bytes.
+State 2 or 3 replaces state 1, the assigned OnlineID replaces both slot
+numbers and option 4 precedes an i64 duration in milliseconds. Both
+endpoints persist. `Transaction.updateItem` checks distance to the car
+(up to five horizontal tiles) and source ownership before moving the
+instance. It sends [126](game-126-RemoveInventoryItemFromContainer.md#vehicle-cargo)
+then [125](game-125-AddInventoryItemToContainer.md#vehicle-cargo)
+before completion. Vehicle changes go to relevant viewers and inventory
+changes to the owner. A refusal uses [state zero](#direct-deposits-and-rejection)
+without the endpoints. Cancellation and refusal never grant the item.
+
+For ordinary inventory to vehicle moves in either direction,
+`Transaction.getDuration` uses 50 times actual weight capped at three,
+then applies player modifiers and converts units to milliseconds with
+a factor of 20. `ItemContainer.getContentsWeight` instead sums unequipped
+weights. Item identity, these weights, part access and capacity must
+come from the owner of the world. The codec grants no access.
+**UNVERIFIED** — a successful Ruzoid transfer and captured deposit
+replies beyond refusal. The reverse exchange above has no retained
+vehicle-specific fixture.
+
+### Vehicle access and settlement
+
+In 42.23.0 `BaseVehicle.canAccessContainer` delegates to the part
+script. `Vehicles.ContainerAccess.TruckBed` requires an on-foot player
+in the loading area and an open lid on this installed car. Seat access
+is from the same or a reachable cabin seat, or from the corresponding
+exterior area through an open door. The glove box is accessible from
+the front row or through the open front-right door from its area.
+
+Ruzoid requires the current car square and a stopped car at admission
+and again before the database job. It accepts a direct root transfer
+for one carried record. It checks base capacities of 55, 20 and 5
+weight units for the trunk, each seat and the glove box. A single item
+of at most 50 can use an empty unoccupied seat. A seat holding more
+than five units blocks seating. The first implementation uses base
+weight timing without character speed or capacity bonuses and a 10 ms
+minimum. A pending transfer reserves the whole car for inventory moves.
+Failed storage or lost access yields no item change. The database worker
+commits the character and the vehicle item together. Restart loads the
+same item IDs. The full record includes all six containers and changes
+use ordered item messages after commit. Moving-car transfers, nested
+routes and live timing modifiers are **UNVERIFIED**.

@@ -25,4 +25,10 @@ form is only appropriate for a world without registered groups or zones.
 
 **UNVERIFIED** — nonempty nested metadata and later registry reconciliation.
 
+Ruzoid publishes the empty snapshot reliably at admission only while
+there are no committed or pending factions. The other three registries
+are absent from the current world owner. Existing groups instead use
+the dedicated [faction snapshot](game-253-FactionSync.md). The client
+does not acknowledge the registry at application level.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/objects.rs)

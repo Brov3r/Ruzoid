@@ -16,14 +16,17 @@ Reference: `PacketTypes.PacketType.EatFood` and `EatFoodPacket`. Observed sizes 
 
 ## Interpretation
 
-Apply a food consumption update. A player reference, f32 portion and serialized food item describe consumption. The receiving player updates food-related state.
+Synchronize nutrition and an item's optional eating effect. A player reference,
+f32 portion and serialized food item describe the consumption.
 
 **UNVERIFIED** — Food subclass data, portion interpretation across items and nutrition rules.
 
 ## Source-derived layout
 
-The writer sends consumption and nutrition together. Both handlers invoke the eating logic, with
-an additional consistency check on the server. Nutrition and item ownership require game rules.
+The writer sends consumption and nutrition together. `EatFoodPacket.parse`
+loads nutrition and reads an item. Both handlers call `EatOnClient`, with
+an additional consistency check on the server. That method only runs an
+optional food callback. It does not perform inventory consumption.
 N observed only the server direction.
 
 Fields after the three-byte envelope are big-endian.
@@ -55,3 +58,24 @@ Build 42.23.0 sources include `PacketTypes.PacketType.EatFood`, `EatFoodPacket`,
 `Nutrition.save, InventoryItem.saveWithSize, Food.save`, `ConnectionPlayer.set`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
 Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+
+## Consumption authority
+
+The serialized item and client nutrition values cannot prove possession
+or the consumed quantity. `IsoGameCharacter.Eat` changes the player's
+nutrition and sends the six-field [stat delta](game-027-SyncPlayerStats.md)
+and mask 08 [main body update](game-028-SyncPlayerFields.md). The
+supported root inventory does not persist the required Food state.
+Ruzoid therefore grants no consumption, nutrition or stat change from
+ID 90 alone.
+
+`IsoGameCharacter.Eat` clamps the requested portion to 0–1, adjusts for
+previous consumption using base hunger divided by the remaining hunger
+change when both are nonzero and clamps again. A negative hunger remainder
+closer to zero than −0.01 consumes the whole portion. A thirst-only food
+uses the corresponding thirst test. This fraction scales nutrition, with
+burnt food contributing only one fifth. The owner receives 27, 28 and
+then 90 before the food is removed or reduced. A server would need the
+original Food instance, current remaining values and an authorized action
+to perform those steps. The N entries are length observations. A complete
+sanitized sample and the originating timed request remain **UNVERIFIED**.

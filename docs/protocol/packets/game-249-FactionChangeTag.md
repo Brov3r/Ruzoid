@@ -23,6 +23,13 @@ units according to `FactionChangeTagPacket`. The server checks ownership,
 eligibility and conflicts before sending [FactionSync](game-253-FactionSync.md)
 in N36505–36506.
 
+The default `FactionPlayersRequiredForTag` is one. `Faction.canCreateTag`
+includes the founder in that count, consistent with the owner-only N
+snapshot. Ruzoid permits the authenticated founder to set an alphanumeric
+tag, reserves its lowercase spelling within the world and preserves all
+32 color bits. The server sends a new 253 only after SQLite commits.
+An invalid or duplicate change produces no success reply.
+
 **UNVERIFIED** — an absent tag in a change request. Absence is observed
 in a newly created faction's snapshot.
 

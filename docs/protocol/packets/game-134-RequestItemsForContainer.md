@@ -66,12 +66,28 @@ when sending the request. See the [fixture tests](../../../crates/protocol/tests
 Other target kinds except the corpse, UI retries and a close notification
 remain **UNVERIFIED**.
 
+## Interaction range
+
+The Build 42.23.0 client filters nearby floor and container entries in
+`ISInventoryPage.refreshBackpacks` before requesting their contents.
+`IsoGridSquare.canReachTo` accepts its own square. Neighbors must share
+its level and differ by at most one tile per axis. The client also checks
+walls, windows, doors and stairs. `isWallTo` and `isEdgeElementTo` test
+each endpoint's facing edges. A diagonal can therefore be obstructed by a
+wall touching either endpoint, even when the other corner is clear.
+
+Ruzoid checks [static interaction masks](../../../tools/map-discovery.md#interaction-masks)
+when either endpoint is indexed. A known blocking edge precludes access
+before disclosure and on revalidation. Dynamic obstacles and unindexed
+areas remain **UNVERIFIED**. The packet supplies no trustworthy geometry.
+
 ## Ruzoid policy
 
 Only a [server-known stationary slot](../../SERVER.md#stationary-containers)
 in the active world can be disclosed. The generation must have entered
 the world with a character and be at most one tile away on both axes
-on the same floor. The first permitted request queues one private 125 on
+on the same floor, within [interaction range](#interaction-range).
+The first permitted request queues one private 125 on
 ordered channel 1, including for an empty container. Duplicate requests
 on this generation do not repeat disclosure or initialize loot. Unknown,
 unauthorized and distant requests have no disclosure or mutation.
@@ -96,3 +112,55 @@ The resolved object revision must still match. Departure drops all interest.
 In W182, two early queries preceded W189's initial chunk window.
 W220 and W221 carried a populated slot and an empty slot. The player
 confirmed visible contents at spawn and transfers through the inventory.
+
+## Catalog loot
+
+The first successful lookup may also return
+[pristine supplies](game-125-AddInventoryItemToContainer.md#catalog-materials-and-supplies)
+from the active dictionary. These use the existing single-instance
+groups on ID 125. No new request fields, access rights or separate
+client inventory edits accompany a supply roll. Contents and identities
+are fixed on the SQLite worker before disclosure. The distribution is
+Ruzoid policy. **UNVERIFIED** — live pickup of these additional items.
+
+## Additional stationary storage
+
+The Build 42.23.0 client constructs a primary container from the sprite's
+`container` property. See `IsoObject.createContainersFromSpriteProperties`
+and the object construction and decoration branches in `CellLoader`.
+The same kind 4 request addresses ordinary storage outside the known loot
+profiles. The map index must identify the exact square, object and local
+container number. A room name or a client request cannot create an address.
+Special objects whose construction or slot order is uncertain stay excluded.
+
+Ruzoid tracks the additional addresses separately from its loot policy.
+First access records an empty container transactionally and returns the
+usual private [125](game-125-AddInventoryItemToContainer.md). Later requests
+return saved contents, including items placed by players. A saved floor
+drop takes priority until it has been removed. The same access, revision
+and event checks apply. No new fields or response types are involved.
+
+**UNVERIFIED** — live object ordinals across all new sites and the game's
+original contents and capacity rules for these additional containers.
+
+## Appliance storage and nearby devices
+
+Build 42.23.0 `CellLoader.DoTileObjectCreation` inserts an oven, microwave,
+barbecue or wood stove as an independent object before considering
+countertop or wall attachments. `IsoStove` uses normal sprite container
+creation. The `IsoBarbecue` and `IsoFireplace` constructors create their
+primary compartment directly when the sprite specifies its capacity.
+`IsoObject.createContainersFromSpriteProperties` preserves an existing
+container. See also `ItemContainer.isItemAllowed` for category and tag
+restrictions, including the separate rules for coffee makers and toasters.
+
+For these checked constructors the usual stationary request can address
+slot zero. Radio and television signal sprites occupy an object ordinal
+but do not supply a storage compartment. This also resolves ordinary
+storage on the same square. Existing window endpoints and furniture sites
+remain reserved. Newly resolved slots start empty and use the same
+transactional transfers and private contents response described above.
+
+This only models storage. Turning appliances on, heating, fuel, cooking,
+power consumption and live confirmation of every placement remain
+**UNVERIFIED**. No activation or cooking response accompanies this request.

@@ -24,4 +24,8 @@ is a different character's OnlineID. The comparison for self-targeting
 only makes sense after resolving the sender. A syntactically valid reply
 does not establish that the matching request is still pending.
 
-**UNVERIFIED** — Follow-on medical replication and refused checks.
+Ruzoid uses an accepted request as a one-use grant for an
+[inspection](game-024-BodyDamageUpdate.md). It expires in 30 seconds and
+is scoped to the requester and the consenting session generation.
+
+**UNVERIFIED** — Refusal behavior and stock-client expiry policy.

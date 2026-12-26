@@ -1,5 +1,15 @@
 # AddInventoryItemToContainer
 
+## Removed dressing
+
+On [self-removal](game-122-NetTimedAction.md#removing-a-rag),
+`ISApplyBandage.complete` creates an instance of the stored dressing type
+and calls the container addition writer. Ruzoid uses one ordinary group
+of one fresh `Base.RippedSheets` item in the owner's primary inventory.
+The item ID is reserved by the same transaction as the character change.
+The action cannot specify an output type or destination. The exact stock
+response to this action remains **UNVERIFIED**.
+
 [Packet index](README.md#two-player-observations) · Game ID 125 · `86 00 7d` · **Server → client**
 
 ## Build 42.23.0 evidence
@@ -108,6 +118,54 @@ The editor and worn indices cannot assign a body slot to these items.
 The [synthetic tests](../../../crates/protocol/tests/household.rs) do not
 count as captured evidence. **UNVERIFIED** — these exact records on the
 wire, client rendering, altered condition, custom fields and item use.
+
+## Catalog materials and supplies
+
+The Build 42.23.0 client resolves a plain item's signed short in the
+[world dictionary](game-043-RequestData.md). For example, Ruzoid assigns
+3407 to `Base.Paperclip` and 3780 to `Base.Rope`. Each uses the 16-byte
+record [above](#plain-household-items). Only the two-byte dictionary
+index and four-byte instance ID vary. The single group identifies one
+actual object, even for scripts specifying a default spawn count.
+The owner's [transfer](game-120-ItemTransaction.md), hand state, nested
+bag and floor record retain this identity. No visual or worn index
+accompanies the object.
+
+Evidence comes from the client script `generated/items/normal.txt`,
+`Item.InstanceItem`, `ComboItem`, `InventoryItem.initialiseItem` and
+`InventoryItem.save/load`. A script with `ItemType = base:normal` can
+still need additional fields. Creation callbacks, model choices,
+components, non-default colors, capacity and wet state are outside this
+subset. The server checks its reviewed catalog before constructing or
+restoring a record. No client-supplied type, weight or state is trusted.
+Bag checks use thousandths of an unequipped weight unit, so a 0.01
+paperclip consumes space even when a bag is almost full.
+
+**UNVERIFIED** — these additional records in a live client, their use in
+recipes and any changes to their pristine state. Source-derived checks
+do not add packet capture coverage.
+
+## Craft results
+
+After a committed [handcraft action](game-122-NetTimedAction.md#one-input-handcraft-requests)
+the actor receives a kind-7 addition with its i16 OnlineID. Each output
+is a single-instance group with its own positive ID and a pristine
+catalog record. Ruzoid batches at most 12 groups per message. The client
+adds them to the primary inventory. The [input removal](game-126-RemoveInventoryItemFromContainer.md#craft-input)
+follows all additions. T4909 shows the ordering with separate additions
+for a different recipe. The returning solo client displayed Rag (2)
+after Rip Clothing and transferred one result in both directions.
+**UNVERIFIED** — live grouped replies for the other recipes.
+
+## Paired transfers
+
+For a [pair](game-120-ItemTransaction.md#two-rags-in-one-transaction),
+`Transaction.updateItem` sends one addition per instance, after that
+instance's removal. Kind 7 goes privately to the actor on withdrawal.
+Kind 4 goes to the actor and eligible observers on deposit. Each packet
+contains one group of one instance. Both writes must have committed
+before the first delivery. The solo client saw both rags enter the cupboard
+and return to inventory. **UNVERIFIED** — a second viewer's live display.
 
 ## Carried crates
 
@@ -309,3 +367,32 @@ A direct deposit from another bag or a loose object uses the same private
 kind-8 destination and single group as T3760-3768. The source removal
 precedes the addition. See [direct deposits](game-120-ItemTransaction.md#direct-deposits-and-rejection).
 These combinations are **UNVERIFIED** in captures.
+
+## Trade settlement
+
+After [settlement](game-266-TradingUIUpdateState.md) the server sends one private
+inventory update per received instance to the affected owner. The container is
+the owner's root inventory identified by online ID. Removals precede additions
+on reliable ordered channel 1. Instance IDs survive the transfer. Evidence
+comes from `TradingManager.update`. A live exchange is **UNVERIFIED**.
+
+## Vehicle cargo
+
+On a committed [deposit](game-120-ItemTransaction.md#carnormal-cargo),
+the server sends ID 125 to relevant vehicle viewers after the private
+inventory removal. `ContainerID.write` emits kind 6, vehicle-square X
+and Y (i32 tiles), signed floor byte, i16 vehicle ID and i16 part
+index. An i16 count of one at offset 17 starts a standard
+[version-253 group](#version-253-item-groups) with i32 multiplicity 1
+and the authoritative sized item. Several independent additions may
+use one group per item.
+
+`AddInventoryItemToContainerPacket.processClient` requires the vehicle
+and its part to be registered. It adds previously absent IDs, marks
+the container explored and refreshes the part's capacity weight. A
+duplicate ID is an error. This message does not replace existing
+contents. Its ordered channel 1 cannot order delivery against a
+channel 0 [full vehicle](game-069-VehicleFullUpdate.md#cargo).
+Use the save for first introduction. Retrieval uses the ordinary
+private root addition instead. **UNVERIFIED** — a capture of kind 6
+additions. The encoder uses the shared writer and observed item groups.

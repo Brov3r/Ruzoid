@@ -18,3 +18,13 @@ TradingUIRemoveItemPacket.
 codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
 tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
 do not count as capture coverage.
+
+## Offer changes
+
+Only the offering player can withdraw an instance in that player's current
+offer. The relay repeats its ID with the two current online IDs. No inventory
+entry moves on withdrawal.
+Every accepted change clears both seals. Deliver changes reliably in order on
+channel 0 to the peer. See `PlayerRequestPacket`, `TradingManager` and
+`ISTradingUI.addInventoryItemToGroup`. Live two-client delivery remains
+**UNVERIFIED**. See [finalization](game-266-TradingUIUpdateState.md).

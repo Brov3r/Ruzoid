@@ -32,3 +32,23 @@ Build 42.23.0 sources include `PacketTypes.PacketType.BuildAction`, `BuildAction
 `KahluaTableImpl.save`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
 Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+
+## Private refusal
+
+`BuildActionPacket.processServer` changes the state to Reject before writing
+the answer. `BuildAction.write` includes the sprite and table only for a
+request. The server reply therefore contains exactly seven bytes including
+the envelope. The payload is the original u8 reference, u8 state 0 and
+the requester's i16 online ID. Delivery is reliable ordered on channel 1.
+`BuildActionPacket.processClient` calls `ActionManager.setStateFromPacket`,
+which matches the player and reference. `ActionManager.isRejected` then
+reports rejection. The receiver needs no duration or building data.
+
+Ruzoid validates the entire supported request for local slot zero and
+replies only to the same admitted session. The action reference shares the
+timed counter with [122](game-122-NetTimedAction.md) and
+[124](game-124-FishingAction.md). Busy inventory or window actions,
+replays, client cancellations and malformed input receive no refusal.
+Only a queued reply consumes the reference. No script runs, no materials
+are removed and no world or inventory event starts. The refusal is
+source-derived. Its live UI effect remains **UNVERIFIED**.

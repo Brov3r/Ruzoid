@@ -21,4 +21,12 @@ fields are big-endian.
 
 **UNVERIFIED** on the wire for the variants in the
 [synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
-The structural codec makes no gameplay decisions.
+`PlayerPacketReliable` and `PlayerPacketUnreliable` both inherit the
+same `PlayerPacket` payload. Only the annotations change priority and
+delivery. The unreliable variant is sequenced on channel 5. Ruzoid accepts
+the primary slot forms already checked for [13](game-013-PlayerUpdateReliable.md)
+after the entry receipt. Both pass through the same latest-sample queue,
+position validation and observer publication. Publication still uses the
+verified reliable form. A dropped or invalid report cannot trigger an ACK
+at the application layer. The new receive path is source-derived. Tests
+substituting an ordinal do not count as a captured 14.

@@ -19,3 +19,22 @@ Build 42.23.0 sources include `PacketTypes.PacketType.VehicleSoundUpdateVehicle`
 **UNVERIFIED** on the wire for the variants in the
 [synthetic tests](../../../crates/protocol/tests/reference_entities.rs).
 The structural codec makes no gameplay decisions.
+
+## Packing
+
+Build 42.23.0 `SharedVehicleState` and `VehicleState.update` select
+only groups that changed since the listener's previous state. RPM is
+rounded down to a multiple of 100. Signed speed drops its fractional
+km/h and uses the low byte. Gear is `TransmissionNumber.getIndex`
+(−1 reverse, 0 neutral, 1–8 forward), not its enum ordinal.
+`BaseVehicle.getMinWheelSkid` selects the minimum skid and
+`getMaxWheelSteering` the greatest absolute steering. Both are scaled
+by 100 before byte conversion. Engine ordinals match
+[70](game-070-VehicleUpdate.md#engine-transitions).
+
+Ruzoid compares only accepted states once per tick. The driver and
+each other [listener](game-084-VehicleSoundAddVehicle.md#active-listeners)
+have independent last-delivered states. A queue under pressure keeps
+the earlier baseline. No difference means no message. The client
+looks up the existing sound ID and applies the selected fields.
+Exact timing and on-wire examples for 84–86 remain **UNVERIFIED**.

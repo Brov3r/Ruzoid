@@ -17,3 +17,14 @@ FactionDisbandPacket.
 codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
 tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
 do not count as capture coverage.
+
+## Ruzoid delivery
+
+Ruzoid accepts only the authenticated owner. Removal of the roster,
+tag and name is atomic. The tick then sends the old name to everyone
+who has received the group, retires outstanding invitations and revokes
+each current member's [channel](game-271-PlayerLeaveChat.md). There is
+no broadcast on failure. See FactionDisbandPacket.processServer,
+ChatServer.removeFactionChat and ChatBase.close.
+
+**UNVERIFIED** with a live client for this transition.

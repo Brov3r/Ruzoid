@@ -7,6 +7,133 @@ use super::{
     Cursor, Direction, Error,
     fields::{count, floats, human, item_visual, moving_object as moving, player, square, table},
 };
+use crate::connected::{BareHandsId, OnlineId};
+
+/// Reads the four west garage parts from `c`, starting at `root` and `index`.
+///
+/// # Errors
+///
+/// Rejects other layouts, mismatched roots, repeated or disconnected parts,
+/// a return to the previous side after changing direction, and truncation.
+fn garage(c: &mut Cursor<'_>, root: [i32; 3], index: i8) -> Result<(), Error> {
+    if c.u8()? != 4 {
+        return Err(Error::Unsupported);
+    }
+    let [x, y, z] = root;
+    let (mut low, mut high) = (y, y);
+    for part in 0..4 {
+        if c.u8()? != 1 || c.i16()? != i16::from(index) || c.i32()? != x {
+            return Err(Error::Field);
+        }
+        let next = c.i32()?;
+        if !(0..65536).contains(&next) || i32::from(c.i8()?) != z {
+            return Err(Error::Field);
+        }
+        match part {
+            0 if next == y => {}
+            0 => return Err(Error::Field),
+            _ if low == y && next == high + 1 => high = next,
+            _ if next == low - 1 => low = next,
+            _ => return Err(Error::Field),
+        }
+    }
+    Ok(())
+}
+
+/// Checks a primary-slot shove report against the assigned `actor` and `hands`.
+///
+/// The complete client `body` gives either a zero-count collision check
+/// (`None`) or a single miss (`Some` with X, Y and floor in tiles). The
+/// check alone establishes no result. Callers must verify session ownership,
+/// equipped items and any square against current world state.
+///
+/// # Errors
+///
+/// Rejects all but the captured forms, including other flags, targets,
+/// damage, inconsistent identities and fractional square coordinates.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{connected::{BareHandsId, OnlineId}, reference::empty_shove};
+/// let check = [0x86, 0, 173, 0, 0, 255, 255, 255, 254, 0, 0, 0, 0, 0, 2];
+/// assert_eq!(empty_shove(&check, OnlineId(0), BareHandsId(-2))?, None);
+/// # Ok::<(), protocol::reference::Error>(())
+/// ```
+pub fn empty_shove(
+    body: &[u8],
+    actor: OnlineId,
+    hands: BareHandsId,
+) -> Result<Option<[f32; 3]>, Error> {
+    use super::Value::{Bool, F32, I16, I32, U8, Utf};
+    match body {
+        [0x86, 0, 173, ..] if body.len() == 15 => {}
+        [0x86, 0, 152, ..] if body.len() == 94 => {}
+        [0x86, 0, 152 | 173, ..] => return Err(Error::Length),
+        _ => return Err(Error::Unsupported),
+    }
+    let fields = super::decode(body, Direction::Client)?;
+    let [I16(0), I32(weapon), report @ ..] = fields.as_slice() else {
+        return Err(Error::Field);
+    };
+    if *weapon != hands.0 {
+        return Err(Error::Field);
+    }
+    if matches!(report, [I32(0), I16(2)]) {
+        return Ok(None);
+    }
+    let [strike @ .., F32(x), F32(y), F32(z)] = report else {
+        return Err(Error::Field);
+    };
+    let square = [*x, *y, *z];
+    if square.iter().any(|v| v.fract() != 0.0) {
+        return Err(Error::Field);
+    }
+    let expected = [
+        // One square strike from this player, with no character reactions.
+        U8(1),
+        I32(153),
+        I16(actor.0),
+        U8(1),
+        I16(0),
+        Utf(""),
+        Utf(""),
+        Utf(""),
+        // Shoving, no charge or aiming, observed combat speed, miss, bare hands.
+        I16(2),
+        F32(0.0),
+        F32(0.0),
+        F32(0.8),
+        U8(8),
+        U8(9),
+        // No ground target, charge delta, recoil delay or hit candidates.
+        U8(0),
+        I16(0),
+        F32(0.0),
+        I32(0),
+        U8(0),
+        U8(0),
+        U8(0),
+        // One zero Hit even though the collision check counted no targets.
+        I32(hands.0),
+        U8(1),
+        F32(0.0),
+        F32(0.0),
+        F32(0.0),
+        U8(0),
+        Bool(false),
+        Bool(false),
+        Bool(false),
+        Bool(false),
+        F32(0.0),
+        // No tracers.
+        U8(0),
+    ];
+    if strike != expected {
+        return Err(Error::Field);
+    }
+    Ok(Some(square))
+}
 
 /// Reads a stationary object in `c`, accepting a null window when `optional`.
 ///
@@ -388,16 +515,25 @@ pub(super) fn layout(id: u16, direction: Direction, c: &mut Cursor<'_>) -> Resul
             c.i32()?;
         }
         197 => {
-            if !(0..65536).contains(&c.i32()?)
-                || !(0..65536).contains(&c.i32()?)
-                || !(-32..=31).contains(&c.i32()?)
-                || c.i8()? < 0
+            let root @ [x, y, z] = [c.i32()?, c.i32()?, c.i32()?];
+            let index = c.i8()?;
+            if !(0..65536).contains(&x)
+                || !(0..65536).contains(&y)
+                || !(-32..=31).contains(&z)
+                || index < 0
             {
                 return Err(Error::Field);
             }
             let present = c.boolean()?;
             let state = c.u8()?;
-            if c.u8()? == 17 {
+            let class = c.u8()?;
+            if class == 16 {
+                if !present || state > 1 {
+                    return Err(Error::Field);
+                }
+                c.i32()?;
+                c.f32()?;
+            } else if class == 17 {
                 if !present || state != 0 {
                     return Err(Error::Field);
                 }
@@ -409,7 +545,7 @@ pub(super) fn layout(id: u16, direction: Direction, c: &mut Cursor<'_>) -> Resul
                     return Err(Error::Field);
                 }
                 if c.boolean()? {
-                    return Err(Error::Unsupported);
+                    garage(c, root, index)?;
                 }
             }
         }

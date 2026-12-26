@@ -47,4 +47,9 @@ S2803→2808 and S2817→2819 to a nearby client. All four deliveries
 match the respective requests after the three-byte envelope header.
 **UNVERIFIED** — alert and external-origin variants.
 
+For faction messages, `FactionChat` uses the ordinary `ChatBase` fields
+and member delivery. Ruzoid excludes the sender and addresses only
+sessions joined to the same committed channel. Actual faction text
+delivery on the stock client is **UNVERIFIED**.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)

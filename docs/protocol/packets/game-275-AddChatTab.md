@@ -25,6 +25,8 @@ five bytes for main tab zero on reliable unordered delivery. Ruzoid reserves
 two service slots for each participant before creating the conversation.
 
 N35975 also activates the main tab for the [faction founder](game-252-FactionCreate.md).
+Ruzoid activates this tab on a new faction channel membership. A tag
+change reuses the existing membership and does not reopen the tab.
 See the [initial chat sequence](game-269-InitPlayerChat.md#initial-chat-sequence) for delivery order and verification limits.
 
 [Fixture tests](../../../crates/protocol/tests/welcome.rs) · [Reference joins](README.md#evidence-and-units)

@@ -20,3 +20,14 @@ AcceptTradingPacket.
 codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
 tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
 do not count as capture coverage.
+
+## Opening a deal
+
+The primary recipient can accept only a live request from the original generation.
+The tick rechecks mutual visibility on the same floor, a maximum two-tile distance
+and available inventory owners. A reliable reply to the requester uses the two
+online IDs in sender-first order. Both offers start empty and unsealed. The
+request is consumed once. Without the inventory service the tick reserves both
+outboxes and sends private server messages explaining the refusal. No 262 is sent
+on refusal. See `AcceptTradingPacket`, `TradingManager` and
+[agreement and closure](game-266-TradingUIUpdateState.md).

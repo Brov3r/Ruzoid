@@ -100,6 +100,12 @@ fallback, centers X and Y, and commits the [initial player](game-005-CreatePlaye
 before returning it. Creation uses an insert with a unique key. A second
 submission cannot overwrite a living player. A disconnect after commit is
 recoverable through the next slot-zero lookup. B loads the profile directly.
+Before sending a present profile, Ruzoid checks the stored
+[profession and traits](game-005-CreatePlayer.md#editor-eligibility-and-starting-experience)
+against the same catalog as creation. It verifies descriptor boosts, initial
+experience, recipes and nutrition along with inventory. A mismatch ends
+the join without replacing the stored player. Restoring a non-default
+profession on the stock client is **UNVERIFIED**.
 Both paths converge at [loading completion](game-003-LoginQueueDone.md), followed by
 [PlayerConnect](game-006-PlayerConnect.md) and the [local reply](game-007-ConnectedPlayer.md).
 
@@ -162,5 +168,15 @@ After admission it sends the [welcome prerequisites](game-269-InitPlayerChat.md)
 [ConnectedPlayer](game-007-ConnectedPlayer.md). The earlier runs establish character
 persistence through loading. **UNVERIFIED** in these runs are gameplay,
 the visible welcome message and automatic saving of later changes.
+
+### Restoring treatment
+
+Slot zero retains a [window injury](game-167-PlayerDamage.md#uncovering-a-window-injury)
+after a clean rag is removed. The dressing fields disappear, but the
+consumed first aid XP gate remains in the part. The primary profile
+therefore retains earned [Doctor XP](game-172-PlayerXp.md#first-aid-experience)
+and the server-created replacement rag on reconnect. After the local
+introduction receipt the owner's full body snapshot carries the newly
+calculated carry limit, including any renewed bleeding penalty.
 
 [Fixture tests](../../../crates/protocol/tests/profile.rs) · [Reference joins](README.md#evidence-and-units)

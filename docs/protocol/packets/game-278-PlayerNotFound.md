@@ -17,3 +17,14 @@ GameClient.receivePlayerNotFound.
 codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
 tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
 do not count as capture coverage.
+
+## Missing recipient
+
+ChatServer.processPlayerStartWhisperChatPacket authenticates the
+initiator before looking up the destination. Its sendPlayerNotFoundMessage
+writes the requested name and uses reliable unordered delivery.
+ChatManager.processPlayerNotFound marks only the pending conversation
+keyed by that name. Ruzoid checks exact online account names for
+[274](game-274-PlayerStartPMChat.md) and returns this result only to
+the requester. It never allocates a chat ID on a miss. Display aliases
+and live reception of the failure are **UNVERIFIED**.

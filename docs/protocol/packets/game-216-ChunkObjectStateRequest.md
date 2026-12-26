@@ -66,3 +66,50 @@ the requester to a container or reveals its contents.
 
 **UNVERIFIED** — Larger grids, modified object state and unloading then
 revisiting the same dropped instance.
+
+## Base table lamps
+
+The same bounded schedule also replays four explicitly registered
+[independent lamps](game-214-SyncCustomLightSettings.md#independent-table-lamps)
+in their own chunks. Repeated nearby queries coalesce before delivery.
+A request never changes a lamp or grants control. The link between ID
+216 and ID 214 is a local policy and remains **UNVERIFIED** on stock peers.
+
+## Persisted window changes
+
+Ruzoid can also schedule [destroyed panes](game-089-SmashWindow.md#ruzoid-policy)
+and [glass](game-137-AddBrokenGlass.md#placement) on a bounded nearby request.
+Each event belongs to the chunk containing its own square. Replaying a
+pane with a blocked landing adds no glass. A shared landing has only
+one glass entry, including after a restart. Repeated requests
+coalesce during delivery and may replay completed changes because the
+client's two handlers guard against duplicate objects. A replay has no
+new gameplay decision or database write. A separate trusted lock record
+for that exact saved pane or a saved
+[ordinary door](game-215-ChunkObjectStateResponse.md#door-snapshots)
+can add a [215 snapshot](game-215-ChunkObjectStateResponse.md#ruzoid-window-snapshots)
+to a requested chunk. These messages leave the terrain checksum unchanged.
+After an [ordinary door transition](game-197-SyncIsoObject.md#authoritative-ordinary-doors),
+the next request reads the last committed opening and all other saved
+states in the same chunk. Sending the initial snapshot lets this
+generation propose a transition, subject to all door checks.
+Ruzoid can also replay explicit [intact pane and curtain states](game-197-SyncIsoObject.md#intact-window-and-attached-curtain)
+as separate ID 197 envelopes on a nearby request. This is local
+replay policy. A stock ID 216 to ID 197 dependency is **UNVERIFIED**.
+Replay timing on a stock
+client after unloading a chunk remains **UNVERIFIED**.
+
+## Multilevel windows
+
+The existing X/Y request addresses the full chunk. Saved openings
+can span more than 64 ground tiles because every story has its own
+tile addresses. Ruzoid queues [ID 197](game-197-SyncIsoObject.md#multilevel-windows)
+for the current intact pane and its verified curtain, and replays
+committed [impacts](game-089-SmashWindow.md#multilevel-windows).
+The client does not supply or select a floor in 216.
+
+`IsoChunk.saveObjectState` starts its 215 loop at floor zero.
+`loadObjectState` treats −1 as the terminator and divides packed
+positions using Java's signed integer arithmetic. The window path
+does not encode basement locks as 215. Live multilevel requests
+after a restart remain **UNVERIFIED**.

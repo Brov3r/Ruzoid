@@ -1,5 +1,8 @@
 # Project Zomboid compatibility target
 
+The [2026-12-26 stock client check](SOLO.md) covers autonomous Ruzoid,
+the expanded registry and persistent interactions on this build.
+
 The initial reference version is **Build 42.23.0** for both the unmodified client
 and the official dedicated server. Historical runs verified [transport acceptance](packets/README.md#live-transport-evidence),
 [Login responses](packets/game-001-Login.md) and [queue admission](packets/game-002-LoginQueueRequest.md) for both
@@ -32,9 +35,10 @@ The [standalone checks](packets/game-004-LoadPlayerProfile.md#standalone-rust-ve
 reached the same entry request with a new and a restored character.
 
 The expanded [catalog dictionary](packets/game-043-RequestData.md#independent-server-definitions)
-was checked separately on 2026-12-26. Local startup and synthetic delivery
-tests cover the current registers. Earlier stock joins predate this change.
-Acceptance of the full dictionary by a running stock client is **UNVERIFIED**.
+was checked separately on 2026-12-26. The [stock client](SOLO.md#observations)
+initialized the dictionary and entered the world on creation and restore.
+This confirms the full 120-part setup. Individual item behaviors and
+other combinations of scripts remain **UNVERIFIED**.
 
 The [PlayerConnect request](packets/game-006-PlayerConnect.md) identifies the local slot
 and grid width. Ruzoid initializes the [server channel](packets/game-269-InitPlayerChat.md) before

@@ -25,4 +25,20 @@ only when the server has no links to declare.
 
 **UNVERIFIED** — nonempty towing relationships.
 
+## Initial registration
+
+`GameServer.sendInitialWorldState` supplies the towing map independently
+of the loaded vehicle count. `VehicleTowingStatePacket.write` sends the
+map size and each link in towing-to-towed order. `processClient` merges
+the received pairs into the client's map. A zero count adds nothing and
+does not detach a previously announced pair.
+
+On confirmed entry Ruzoid offers the captured empty form reliably once
+per new viewer. The current CarNormal and stationary wrecks have no
+towing relations, including when several vehicles are already loaded.
+The client owes no application reply. Only an actual change to a
+constraint could warrant [73](game-073-VehicleTowingAttach.md) or
+[74](game-074-VehicleTowingDetach.md). All three packets are server
+notifications. Client copies have no authority to alter the map.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/objects.rs)

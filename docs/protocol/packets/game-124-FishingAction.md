@@ -22,3 +22,22 @@ Build 42.23.0 sources include `PacketTypes.PacketType.FishingAction`, `FishingAc
 `Action.write, FishingAction.write and saveFish`, `ConnectionPlayer.set`.
 The [synthetic tests](../../../crates/protocol/tests/reference_items.rs) check this subset offline.
 Compatibility of the parsed variants with stock traffic remains **UNVERIFIED**.
+
+## Private refusal
+
+`ActionManager.createFishingAction` starts with
+`FishingAction.setStartFishing` and mask 1. `FishingActionPacket.processServer`
+changes the state to Reject on failure. `FishingAction.write` retains the
+mask and the rod and position fields regardless of state. The resulting
+24-byte envelope carries the same u8 reference, u8 state 0, i16 requester
+online ID, mask 1, the original i32 rod ID and three f32 tile coordinates.
+Delivery is reliable ordered on channel 1.
+
+`FishingActionPacket.processClient` calls `ActionManager.setStateFromPacket`
+for the matching player and reference, making the rejection visible to
+`ActionManager.isRejected`. Mask 1 triggers no fish or bobber update.
+The Ruzoid handler accepts only this exact start shape from local slot
+zero under the same [session and replay checks](game-123-BuildAction.md#private-refusal).
+It sends no response for cancellation or other masks, starts no gameplay
+event and grants no item. The refusal and its live UI effect remain
+**UNVERIFIED** on the wire.

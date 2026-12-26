@@ -1,8 +1,8 @@
-//! Source-derived Build 42.23.0 layouts awaiting stock traffic verification.
+//! Source-derived Build 42.23.0 layouts and narrow fixture-backed readers.
 //!
-//! Use this module for offline protocol work. Fields follow the order in
-//! the packet pages. A parsed message grants no authority and has no side
-//! effects. The normal server paths continue to use fixture-backed codecs.
+//! Use [validate] when a routing decision needs no values. The general
+//! decoder also exposes fields in packet-page order to offline tests and
+//! narrowly scoped handlers. A parsed message grants no authority.
 //! Only known layouts are accepted. Nested player strikes require their
 //! parent envelope. The maximum envelope is one MiB and the maximum field
 //! count is 65,536. These are local resource limits.
@@ -24,6 +24,9 @@ mod fields;
 mod items;
 pub mod remote;
 mod simulation;
+
+/// Reads the two captured bare-hand shove reports for a known player.
+pub use simulation::empty_shove;
 
 /// Local bound on the complete unfragmented game message in bytes.
 const MAX_BYTES: usize = 1 << 20;
@@ -131,6 +134,39 @@ pub enum Error {
 /// Rejects unknown layouts, wrong senders, malformed values, size limit
 /// violations, truncation and trailing bytes. No partial fields escape.
 pub fn decode(body: &[u8], direction: Direction) -> Result<Vec<Value<'_>>, Error> {
+    read(body, direction, true)
+}
+
+/// Checks a complete source-derived `body` from `direction` without collecting fields.
+///
+/// The byte and field limits are identical to [decode]. Layout validation
+/// never authorizes or applies an operation.
+///
+/// # Errors
+///
+/// Rejects unsupported forms, invalid senders, malformed values, truncation,
+/// excessive counts and trailing data.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::reference::{Direction, validate};
+/// let body = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+///     "/tests/fixtures/vehicles/link-release.bin"));
+/// validate(body, Direction::Client)?;
+/// assert!(validate(body, Direction::Server).is_err());
+/// # Ok::<(), protocol::reference::Error>(())
+/// ```
+pub fn validate(body: &[u8], direction: Direction) -> Result<(), Error> {
+    read(body, direction, false).map(drop)
+}
+
+/// Parses `body` from `direction` and retains its fields only when `collect` is true.
+///
+/// # Errors
+///
+/// Reports layout and framing violations under the same limits in both modes.
+fn read(body: &[u8], direction: Direction, collect: bool) -> Result<Vec<Value<'_>>, Error> {
     let [0x86, hi, lo, payload @ ..] = body else {
         return Err(Error::Field);
     };
@@ -141,6 +177,8 @@ pub fn decode(body: &[u8], direction: Direction) -> Result<Vec<Value<'_>>, Error
     let mut c = Cursor {
         rest: payload,
         fields: Vec::new(),
+        collect,
+        remaining_fields: MAX_FIELDS,
     };
     match id {
         11
@@ -317,6 +355,10 @@ struct Cursor<'a> {
     rest: &'a [u8],
     /// Validated fields in wire order borrowing from the original input.
     fields: Vec<Value<'a>>,
+    /// False for allocation-free structural validation.
+    collect: bool,
+    /// Field budget shared across all nested layouts.
+    remaining_fields: usize,
 }
 
 /// Primitive big-endian reads shared across the reference layouts.
@@ -343,10 +385,10 @@ impl<'a> Cursor<'a> {
     ///
     /// Rejects excessive expansion before growing the vector.
     fn push(&mut self, field: Value<'a>) -> Result<(), Error> {
-        if self.fields.len() >= MAX_FIELDS {
-            return Err(Error::Length);
+        self.remaining_fields = self.remaining_fields.checked_sub(1).ok_or(Error::Length)?;
+        if self.collect {
+            self.fields.push(field);
         }
-        self.fields.push(field);
         Ok(())
     }
 

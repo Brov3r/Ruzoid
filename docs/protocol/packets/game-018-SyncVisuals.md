@@ -89,6 +89,11 @@ order after transfers on stock clients.
 
 ## Client reconciliation
 
+When a [wear action](game-122-NetTimedAction.md#replacing-a-worn-garment)
+replaces one occupant, the projection contains the new garment only.
+Two identical item types still have distinct instance IDs in ID 17.
+The layer count can stay constant while the wearer changes items.
+
 The server checks primary-slot reports against the pristine layer projection.
 The comparison follows the per-layer clothing marker, so a bag consumes 218
 bytes and a garment consumes 230. A zero count still requires the weapon

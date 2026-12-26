@@ -22,6 +22,19 @@ M10571 contains an empty UTF name and zero extra sprite IDs.
 `GameClient.receiveUpdateItemSprite` reads Z and the object index as
 i32 values here. The smaller NetObject layout does not apply.
 
-**UNVERIFIED** — name fallback, attached sprites and asset resolution.
+In the Build 42.23.0 client, `MORandomPottedPlant` registers
+`vegetation_indoor_01_7` for initialization and transmits a replacement
+from the indoor plant family. `IsoObject.transmitUpdatedSpriteToClients`
+uses the numeric tile ID. The receiver locates the square and indexed
+object, removes attachments and refreshes the sprite and adjacent squares.
+
+Ruzoid chooses a stable style per reset and position from IDs 69641–69644
+(variants 9–12 with the same placement and collision properties). It only
+targets index 1 above a single plain ground floor with no other layers.
+Visible chunk introductions replay the authoritative result on reliable
+delivery. No client command selects a sprite.
+
+**UNVERIFIED** — name fallback, attached sprites, the exact random sequence
+and live rendering of these placements. M10571 proves the wire form only.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/object_events.rs)

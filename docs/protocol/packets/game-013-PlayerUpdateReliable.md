@@ -59,7 +59,7 @@ All offsets start at the game envelope. Multibyte values use big-endian order.
 | 18 | 2 × f32 | Facing and movement directions in radians |
 | 26 | f32 | Movement speed |
 | 30 | i8 | Prediction distance in eighths of a tile, zero for type 0 |
-| 31 | 2 bytes | Player state flags, opaque for position tracking |
+| 31 | u16 | Player state flags, including running (bit 3) and sprinting (bit 4) |
 | 33 | u8 | Animation variable count N |
 | 34 | N × 5 bytes | Each variable is a one-byte ID and an f32. IDs are 0 for idle or 1 then 2 for movement. |
 | 34 + 5N | flag | Disconnected, false |
@@ -180,5 +180,16 @@ Neither received an echo of its own reports. Observed lengths were 42,
 After reconnection another 50 reports for ID 0 and 47 for ID 4 matched
 their respective source reports. Animation accuracy under high latency
 or packet loss remains **UNVERIFIED**.
+
+### Running during a timed action
+
+`PlayerPacket.parse/write` reads and writes `booleanVariables` as a big-endian
+short after the optional waypoint. `NetworkPlayerVariables.getBooleanVariables`,
+`OrdinalShortFlag.flag` and `ShortFlags` assign the two masks `0x0008` and
+`0x0010`. The observer retains all bits. The tick uses an accepted report
+with either mask to interrupt an unsubmitted [self-bandage](game-122-NetTimedAction.md).
+These client flags cannot establish movement authority. The independent
+position budget still applies. Interrupting a treatment by running on a live
+client remains **UNVERIFIED**.
 
 [Fixture tests](../../../crates/protocol/tests/movement.rs) · [Reference joins](README.md#evidence-and-units)

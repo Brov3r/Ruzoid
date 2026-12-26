@@ -25,4 +25,11 @@ primary player. The server resolves this slot to an OnlineID and checks
 the target's current session before sending a request. A delivery to the
 requester itself is invalid.
 
-**UNVERIFIED** — Declines, expiry and treatment permission.
+Ruzoid keeps one outstanding invitation per subject for 30 seconds.
+The [consent](game-036-AcceptMedicalCheck.md) must still identify the same
+requester generation. A [decline](game-037-RejectMedicalCheck.md)
+consumes only the pending invitation for that pair. A subsequent
+acceptance requires a new request. A fresh request alone cannot read
+health data.
+
+**UNVERIFIED** — Live decline traffic, stock expiry and treatment permission.

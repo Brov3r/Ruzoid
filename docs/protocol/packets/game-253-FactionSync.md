@@ -32,7 +32,21 @@ not carry invitation history. Larger member lists are **UNVERIFIED**.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)
 
-Ruzoid sends this owner-only group state to each admitted client after
-the creation transaction and on later joins. The owner separately receives
-the private channel membership and activation observed in N35975. Live
-reconnection ordering on Ruzoid remains **UNVERIFIED**.
+Ruzoid publishes the group after creation, a committed tag change or an
+accepted invitation. Late arrivals receive the latest tag and ordered
+member list during paced directory replay. The owner and admitted
+members receive one shared channel membership. Other clients receive
+the public snapshot without access to chat. A client replaces its
+directory entry from the complete group. Live reconnection ordering
+on Ruzoid remains **UNVERIFIED**.
+
+## Ruzoid delivery
+
+After [removal](game-247-FactionRemoveMember.md) or an
+[ownership transfer](game-248-FactionChangeOwner.md), subscribers
+receive the committed full roster including the existing tag.
+FactionRemoveMemberPacket and FactionChangeOwnerPacket both use this
+form. The new owner is separate from the ordered list. No invitation
+response is implied by these revisions.
+
+**UNVERIFIED** with a live client for this transition.

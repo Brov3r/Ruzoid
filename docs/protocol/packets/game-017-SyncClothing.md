@@ -59,7 +59,7 @@ requests a model rebuild on the next frame and raises `OnClothingUpdated`.
 For a remote survivor the packet also rebuilds the list of item visuals.
 Ruzoid can produce this same snapshot for a newly worn layer and for
 removal. Before a wear decision it checks that the saved instance exists,
-is currently unworn, has a free canonical slot and fits the version-253
+is currently unworn, has a supported canonical slot and fits the version-253
 save. The saved worn table references the item's existing group index.
 The actor's current state supplies every field in the outgoing list.
 An incoming snapshot alone cannot complete a timed operation.
@@ -71,8 +71,9 @@ locations all distinct pairs of trousers, shorts, skirts and dresses
 exclude each other except skinny trousers and a long skirt. Either
 dress location also excludes both shirt locations, but not a T-shirt
 or tank top. The server derives these locations from its dictionary.
-It rejects a second item in the same slot and removes conflicting
-references in other slots as part of the authorized wear operation.
+An authorized [wear request](game-122-NetTimedAction.md#replacing-a-worn-garment)
+replaces the single occupant and removes conflicting references in
+other slots in the same candidate. A report cannot perform this swap.
 The displaced items stay in their owner's root inventory.
 
 W824 and W917 are **faulty Ruzoid responses** after the stock client

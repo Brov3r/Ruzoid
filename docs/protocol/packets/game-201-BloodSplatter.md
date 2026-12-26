@@ -26,3 +26,15 @@ covers this form only. The direction is an XY vector.
 **UNVERIFIED** — nonempty effects, enabled flags, nonzero counts and rendering.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/object_events.rs)
+
+## Death effect
+
+`IsoGameCharacter.doDeathSplatterAndSounds` first checks the death
+effect policy and that the victim is dead. The identified server call
+requires the gory branch. `GameServer.sendBloodSplatter` sends the
+weapon type or empty UTF, the victim's position with vertical offset,
+the hit direction, close-kill and radial flags, then a weapon-dependent
+count. Without a weapon the count is zero. No confirmed death with a
+matching impact is represented by the admitted glass wounds or empty
+shove. A living player's [floor stain](game-094-AddBlood.md#bleeding-on-verified-floors)
+cannot justify this packet. No live 201 is emitted on those paths.

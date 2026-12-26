@@ -27,4 +27,17 @@ and lower torso, head, neck, groin, left and right upper leg, lower leg
 and foot. Each pair starts on the left. The codec requires finite
 percentages between 0 and 100 inclusive.
 
+The client resolves the online player and replaces each part's health,
+then recomputes overall health. The receiver sends no direct reply.
+`BodyDamage.save` stores the same percentages after eight injury flags
+per part in the [version-253 character](game-005-CreatePlayer.md#initial-body-and-player-state).
+Ruzoid reads those values from the verified profile and sends an initial
+owner snapshot on ordered channel 14 after acknowledgement of the local
+[ConnectedPlayer](game-007-ConnectedPlayer.md). It accepts no client health
+replacement. Every 500 ms a private [owner update](game-168-PlayerStats.md#current-owner-updates)
+projects the current 17 percentages from the committed survivor record.
+
+**UNVERIFIED** on a stock client are the timing of this standalone first
+update and nonfatal part damage restored from a Ruzoid save.
+
 [Codec and fixture tests](../../../crates/protocol/tests/vitals.rs)

@@ -568,13 +568,18 @@ fn vehicle(c: &mut Cursor<'_>, id: u16, direction: Direction) -> Result<(), Erro
     match id {
         69 => {
             floats(c, 3)?;
-            vehicle_save(c, vehicle_id.ok_or(Error::Field)?)?;
+            let seats = vehicle_save(c, vehicle_id.ok_or(Error::Field)?)?;
             authorization(c)?;
             interpolation(c)?;
+            for _ in 0..seats {
+                if c.i16()? != -1 {
+                    return Err(Error::Unsupported);
+                }
+            }
         }
         70 => {
             floats(c, 3)?;
-            vehicle_delta(c)?;
+            vehicle_delta(c, vehicle_id.ok_or(Error::Field)?)?;
         }
         71 | 72 => {
             c.i64()?;
@@ -584,15 +589,19 @@ fn vehicle(c: &mut Cursor<'_>, id: u16, direction: Direction) -> Result<(), Erro
             c.f32()?;
         }
         73 | 74 => {
-            c.i16()?;
+            require((0..i16::MAX).contains(&vehicle_id.ok_or(Error::Field)?))?;
+            require((0..i16::MAX).contains(&c.i16()?))?;
             if id == 73 {
                 c.utf()?;
                 c.utf()?;
             }
         }
         77 => {
-            player(c, Direction::Server)?;
-            c.boolean()?;
+            require((0..i16::MAX).contains(&vehicle_id.ok_or(Error::Field)?))?;
+            let driver = c.i16()?;
+            let colliding = c.boolean()?;
+            // A release refers to the target's driver, who can be absent.
+            require((0..1024).contains(&driver) || (!colliding && driver == -1))?;
         }
         78 => {
             require(c.i32()? >= 0)?;
@@ -627,11 +636,10 @@ fn vehicle(c: &mut Cursor<'_>, id: u16, direction: Direction) -> Result<(), Erro
 ///
 /// # Errors
 ///
-/// Rejects unknown authorization ordinals or short input.
+/// Rejects unknown modes, invalid owners or short input. The server uses −1.
 fn authorization(c: &mut Cursor<'_>) -> Result<(), Error> {
     require((0..=4).contains(&c.i32()?))?;
-    c.i16()?;
-    Ok(())
+    require((-1..1024).contains(&c.i16()?))
 }
 
 /// Reads up to four groups of wheel physics values from `c`.
@@ -675,15 +683,87 @@ fn interpolation(c: &mut Cursor<'_>) -> Result<(), Error> {
     })
 }
 
-/// Reads the state blocks selected by the update mask in `c`.
+/// Reads the property changes from `c` including the optional opaque key.
+///
+/// # Errors
+///
+/// Rejects an invalid flag, malformed item size, short field or nonfinite value.
+fn vehicle_properties(c: &mut Cursor<'_>) -> Result<(), Error> {
+    c.boolean()?;
+    c.boolean()?;
+    c.f32()?;
+    c.boolean()?;
+    c.boolean()?;
+    c.i32()?;
+    c.boolean()?;
+    if c.boolean()? {
+        vehicle_item(c)?;
+    }
+    floats(c, 8)?;
+    c.i32()?;
+    c.boolean()?;
+    Ok(())
+}
+
+/// Checks one or two observed part tables in `c` without evaluating their keys.
+///
+/// Each byte count excludes its own prefix and the closing record marker.
+///
+/// # Errors
+///
+/// Rejects unobserved table shapes, corrupt sizes, missing fields and tags
+/// that do not match the recorded numeric and boolean values.
+fn part_tables(c: &mut Cursor<'_>) -> Result<(), Error> {
+    let parts = c.u8()?;
+    require((1..=2).contains(&parts))?;
+    let total = usize::from(c.u16()?);
+    let start = c.remaining();
+    for _ in 0..parts {
+        require(c.u8()? != 255)?;
+        let size = usize::from(c.u16()?);
+        let before = c.remaining();
+        let count = c.i32()?;
+        require((1..=2).contains(&count) && c.u8()? == 0)?;
+        let key = c.utf()?;
+        require(key == "temperature" || (key == "contentAmount" && count == 1))?;
+        require(c.u8()? == 1)?;
+        c.f64()?;
+        if count == 2 {
+            require(c.u8()? == 0 && c.utf()? == "active" && c.u8()? == 3)?;
+            c.boolean()?;
+        }
+        require(before - c.remaining() == size)?;
+    }
+    require(start - c.remaining() == total && c.u8()? == 255)
+}
+
+/// Reads the state blocks selected by the update mask in `c` for `vehicle_id`.
 ///
 /// # Errors
 ///
 /// Rejects unsupported component masks, incorrect framing or malformed
 /// engine, light, part and authorization values.
-fn vehicle_delta(c: &mut Cursor<'_>) -> Result<(), Error> {
+fn vehicle_delta(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
     let flags = c.u16()?;
-    if flags & !(2 | 4 | 8 | 1024 | 2048 | 32 | 64 | 8192) != 0 {
+    require((0..i16::MAX).contains(&vehicle_id))?;
+    if flags & !(2 | 4 | 8 | 1024 | 2048 | 32 | 64 | 8192) != 0
+        && !matches!(
+            flags,
+            16 | 48
+                | 384
+                | 512
+                | 3088
+                | 4096
+                | 16384
+                | 16392
+                | 16400
+                | 16896
+                | 17408
+                | 24576
+                | 24640
+                | 25088
+        )
+    {
         return Err(Error::Unsupported);
     }
     sized(c, |c| {
@@ -699,6 +779,9 @@ fn vehicle_delta(c: &mut Cursor<'_>) -> Result<(), Error> {
             if matches!(state, 4 | 7) {
                 c.u8()?;
             }
+        }
+        if flags & 4096 != 0 {
+            vehicle_properties(c)?;
         }
         if flags & 8 != 0 {
             c.boolean()?;
@@ -716,8 +799,12 @@ fn vehicle_delta(c: &mut Cursor<'_>) -> Result<(), Error> {
             c.u8()?;
             c.u8()?;
         }
-        for kind in [2048, 32] {
+        for kind in [2048, 16, 32] {
             if flags & kind == 0 {
+                continue;
+            }
+            if kind == 16 {
+                part_tables(c)?;
                 continue;
             }
             let n = c.u8()?;
@@ -733,6 +820,20 @@ fn vehicle_delta(c: &mut Cursor<'_>) -> Result<(), Error> {
                 Ok(())
             })?;
         }
+        if flags == 384 {
+            // The one missing item and the window both identify the same part.
+            let part = c.u8()?;
+            require(part != 255 && !c.boolean()? && c.u8()? == 255)?;
+            require(c.u8()? == part && c.u8()? == 0 && !c.boolean()? && c.u8()? == 255)?;
+        }
+        if flags & 512 != 0 {
+            require(c.u8()? == 1 && c.u16()? == 6)?;
+            require(c.u8()? != 255 && c.u16()? == 3)?;
+            for _ in 0..3 {
+                c.boolean()?;
+            }
+            require(c.u8()? == 255)?;
+        }
         if flags & 64 != 0 {
             for _ in 0..c.u8()? {
                 c.u8()?;
@@ -742,20 +843,35 @@ fn vehicle_delta(c: &mut Cursor<'_>) -> Result<(), Error> {
         if flags & 8192 != 0 {
             authorization(c)?;
         }
+        if flags & 16384 != 0 {
+            // Passenger slots come last. Only the outer marker follows.
+            let seats = match c.remaining() {
+                1 => 0,
+                5 => 2,
+                9 => 4,
+                13 => 6,
+                _ => return Err(Error::Length),
+            };
+            for _ in 0..seats {
+                require((-1..1024).contains(&c.i16()?))?;
+            }
+        }
         Ok(())
     })
 }
 
 /// Reads a limited version-253 vehicle save from `c` for `vehicle_id`.
 ///
-/// The caller reads authority and interpolation. The supported variant
-/// has no passenger slots, animals, installed item records or keys.
+/// Returns the observed number of empty seat slots to read after authority
+/// and interpolation. The script determines this count, independently of
+/// the bytes remaining in the packet.
 ///
 /// # Errors
 ///
 /// Rejects unsupported nested state, mismatched IDs, invalid flags,
 /// non-finite values and missing fields.
-fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
+fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<usize, Error> {
+    require((0..i16::MAX).contains(&vehicle_id))?;
     require(c.boolean()? && c.u8()? == 33)?;
     floats(c, 5)?;
     c.i32()?;
@@ -763,7 +879,8 @@ fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
         table(c, 0)?;
     }
     floats(c, 5)?;
-    c.utf()?;
+    let script = c.utf()?;
+    require(!script.is_empty())?;
     c.i32()?;
     c.boolean()?;
     for _ in 0..7 {
@@ -776,32 +893,34 @@ fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
     c.i8()?;
     c.i8()?;
     let parts = count(c.i16()?, 256)?;
+    // Pairs are restricted to scripts checked against complete ID 69 envelopes.
+    let (observed, seats) = match script {
+        "Base.VanSeats" | "Base.VanSeats_Prison" => (43, 6),
+        "Base.CarLightsKST" => (42, 4),
+        "Base.CarNormal"
+        | "Base.CarTaxi2"
+        | "Base.CarStationWagon"
+        | "Base.CarStationWagon2"
+        | "Base.ModernCar"
+        | "Base.ModernCar02"
+        | "Base.SUV" => (41, 4),
+        "Base.SmallCar" => (39, 4),
+        "Base.SmallCar02" => (37, 4),
+        "Base.PickUpVanLightsFire" | "Base.PickUpVanLightsStatePolice" | "Base.VanAmbulance" => {
+            (36, 2)
+        }
+        "Base.PickUpTruckLightsFire"
+        | "Base.PickUpVan"
+        | "Base.PickUpVanMccoy"
+        | "Base.SportsCar"
+        | "Base.StepVan"
+        | "Base.Van" => (35, 2),
+        "Base.PickUpTruck" => (34, 2),
+        _ => (parts, 0),
+    };
+    require(parts == observed)?;
     for _ in 0..parts {
-        c.utf()?;
-        c.boolean()?;
-        c.f32()?;
-        // Installed item, container, mod data, radio and light are unsupported.
-        for _ in 0..5 {
-            if c.boolean()? {
-                return Err(Error::Unsupported);
-            }
-        }
-        if c.boolean()? {
-            for _ in 0..3 {
-                c.boolean()?;
-            }
-        }
-        if c.boolean()? {
-            c.u8()?;
-            c.boolean()?;
-        }
-        c.i32()?;
-        c.f32()?;
-        c.i32()?;
-        floats(c, 2)?;
-        if c.boolean()? {
-            return Err(Error::Unsupported);
-        }
+        vehicle_part(c, seats != 0)?;
     }
     for _ in 0..4 {
         c.boolean()?;
@@ -815,7 +934,10 @@ fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
     c.utf()?;
     c.f64()?;
     if c.boolean()? {
-        return Err(Error::Unsupported);
+        if seats == 0 {
+            return Err(Error::Unsupported);
+        }
+        vehicle_item(c)?;
     }
     let n = count(c.i8()?, 127)?;
     for _ in 0..n {
@@ -836,6 +958,151 @@ fn vehicle_save(c: &mut Cursor<'_>, vehicle_id: i16) -> Result<(), Error> {
     if c.i32()? != 1 || c.boolean()? {
         return Err(Error::Unsupported);
     }
+    Ok(seats)
+}
+
+/// Reads one named vehicle part from `c` including its conditional records.
+///
+/// Only `populated` scripts with observed seat counts may use the first
+/// five options. Door and window state also occur in the simpler layout.
+///
+/// # Errors
+///
+/// Rejects unknown extensions, malformed flags, invalid nested data or
+/// truncated fields. An error stops the containing packet.
+fn vehicle_part(c: &mut Cursor<'_>, populated: bool) -> Result<(), Error> {
+    let name = c.utf()?;
+    require(!name.is_empty())?;
+    c.boolean()?;
+    c.f32()?;
+    let option = |c: &mut Cursor<'_>| {
+        let present = c.boolean()?;
+        if present && !populated {
+            return Err(Error::Unsupported);
+        }
+        Ok(present)
+    };
+    if option(c)? {
+        vehicle_item(c)?;
+    }
+    if option(c)? {
+        vehicle_container(c, name)?;
+    }
+    if option(c)? {
+        table(c, 0)?;
+    }
+    if option(c)? {
+        vehicle_device(c)?;
+    }
+    if option(c)? {
+        c.boolean()?;
+        floats(c, 4)?;
+        c.i32()?;
+    }
+    if c.boolean()? {
+        for _ in 0..3 {
+            c.boolean()?;
+        }
+    }
+    if c.boolean()? {
+        c.u8()?;
+        c.boolean()?;
+    }
+    c.i32()?;
+    c.f32()?;
+    c.i32()?;
+    floats(c, 2)?;
+    if c.boolean()? {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
+/// Borrows an opaque saved item from `c` and returns its payload size in bytes.
+///
+/// Subtypes depend on a world dictionary unavailable to the offline reader.
+/// The size excludes its own i32 prefix and covers the common eight bytes
+/// of registry ID, marker, item ID and flags.
+///
+/// # Errors
+///
+/// Rejects an incomplete item header, invalid size or truncated payload.
+fn vehicle_item(c: &mut Cursor<'_>) -> Result<usize, Error> {
+    let size = count(c.i32()?, c.remaining())?;
+    require(size >= 8)?;
+    c.bytes(size)?;
+    Ok(size)
+}
+
+/// Reads a vehicle container in `c` whose type matches the owning `part`.
+///
+/// Each group contributes one opaque item and one ID per additional copy.
+/// Apply the same 64 MiB logical size limit as [groups] without duplicating
+/// items in memory.
+///
+/// # Errors
+///
+/// Rejects unexpected container names, malformed items, impossible group or
+/// copy counts, excessive expansion and missing capacity or state fields.
+fn vehicle_container(c: &mut Cursor<'_>, part: &str) -> Result<(), Error> {
+    require(c.utf()? == part)?;
+    c.boolean()?;
+    let mut budget = 64 * 1024 * 1024_usize;
+    // At minimum a group needs two i32 fields and the common item header.
+    for _ in 0..count(c.i16()?, c.remaining() / 16)? {
+        let copies = count(c.i32()?, c.remaining() / 4)?;
+        require(copies > 0)?;
+        let size = vehicle_item(c)?;
+        if size > budget / copies || copies - 1 > c.remaining() / 4 {
+            return Err(Error::Length);
+        }
+        budget -= size * copies;
+        for _ in 1..copies {
+            require(c.i32()? != -1)?;
+        }
+    }
+    c.boolean()?;
+    c.i32()?;
+    Ok(())
+}
+
+/// Reads radio settings and optional station and media records from `c`.
+///
+/// # Errors
+///
+/// Rejects malformed flags, text, non-finite settings, invalid preset counts
+/// or incomplete records.
+fn vehicle_device(c: &mut Cursor<'_>) -> Result<(), Error> {
+    c.utf()?;
+    c.boolean()?;
+    c.i32()?;
+    c.i32()?;
+    c.boolean()?;
+    floats(c, 2)?;
+    for _ in 0..4 {
+        c.boolean()?;
+    }
+    for _ in 0..3 {
+        c.i32()?;
+    }
+    c.boolean()?;
+    c.boolean()?;
+    floats(c, 2)?;
+    c.i32()?;
+    if c.boolean()? {
+        let maximum = count(c.i32()?, usize::MAX)?;
+        // A station requires at least a UTF length and a frequency.
+        for _ in 0..count(c.i32()?, maximum.min(c.remaining() / 6))? {
+            c.utf()?;
+            c.i32()?;
+        }
+    }
+    c.i16()?;
+    c.i8()?;
+    if c.boolean()? {
+        c.utf()?;
+    }
+    c.boolean()?;
     Ok(())
 }
 

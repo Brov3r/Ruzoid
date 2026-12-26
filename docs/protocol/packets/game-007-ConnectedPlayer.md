@@ -148,6 +148,19 @@ observer. A movement checkpoint changes the position in the save header
 without changing these fields. A remote introduction must use the live
 position, identity and role chosen by the server.
 
+The [starting grants](game-005-CreatePlayer.md#editor-eligibility-and-starting-experience)
+can make the XP block longer than the two-perk example below. Its trait
+count includes automatically granted traits. Recipe names, weight and the
+rest of the private save stay with the owner. The remote presentation of
+a non-default profession is **UNVERIFIED** on a stock client.
+
+The ten [safety bytes](game-023-ChangeSafety.md#authoritative-transition)
+preceding the cheat flags are shared by both variants.
+`ConnectedPacket` uses `Safety.save` and `load` for the two flags and
+two f32 timers. The local variant carries the saved protection flag on
+reconnect. Observer introductions read the remaining toggle time when
+prepared. Ruzoid does not cache a running countdown for future arrivals.
+
 ### Observer fixture
 
 The original M3753 record has these half-open byte ranges.
@@ -217,3 +230,34 @@ designs. Neither client needed to request missing identity data during
 the first joint session.
 
 [Fixture tests](../../../crates/protocol/tests/connected.rs) · [Reference joins](README.md#evidence-and-units)
+
+The local admission calendar uses the elapsed time returned by the tick
+owner when it admits this session. Restoring a saved Ruzoid world keeps
+this value continuous with [SyncClock](game-106-SyncClock.md) and the
+admission [lighting](game-191-ClimateManagerPacket.md). Relaunching the
+server leaves the reset ID, wipe timestamp and radio frequency intact.
+
+## Survival time
+
+`ConnectedPacket.write` sends `getHoursSurvived()` as an f64 and the
+receiver sets the corresponding player field for both local and remote
+introductions. `GameTime.update` advances the online players by its
+in-game delta. Ruzoid resumes the [saved hours](game-005-CreatePlayer.md#survival-and-craft-history)
+and counts only published membership using the active world clock
+(16 game seconds per real second). A [successful craft](game-028-SyncPlayerFields.md#completed-handcraft)
+persists the same clock with its transaction. On departure, the database
+worker reads the latest committed profile after outstanding jobs and
+updates the hours before a subsequent login can read that slot. An abrupt
+process loss can discard time since the last craft or clean departure.
+Live reconnect and late-observer display remain **UNVERIFIED**.
+
+## Current observer preferences
+
+ConnectedPacket.write puts the three f32 speech channels after the
+display-name UTF, followed by show-tag, faction-PvP and auto-drink
+booleans. The tag color before hours survived is independent. A new
+observer or refresh receives the committed session values from
+[213](game-213-ChangeTextColor.md) and [254](game-254-FactionStats.md).
+The defaults are white speech, visible tag and faction PvP off. A
+departing member's next introduction uses the default faction flags.
+The changed values in live introductions remain **UNVERIFIED**.

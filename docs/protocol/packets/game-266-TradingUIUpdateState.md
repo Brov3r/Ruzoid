@@ -1,6 +1,6 @@
 # TradingUIUpdateState
 
-[Packet index](README.md#two-player-observations) · Game ID 266 · `86 01 0a` · **Client → server**
+[Packet index](README.md#two-player-observations) · Game ID 266 · `86 01 0a` · **Both directions**
 
 ## Build 42.23.0 evidence
 
@@ -26,6 +26,37 @@ state. The recorded client request alone cannot establish that a trade
 was active or that either inventory changed.
 
 **UNVERIFIED** — other state ordinals on the wire, server notifications
-and completed exchanges. The decoder rejects unobserved state ordinals.
+and completed exchanges.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/trading.rs)
+
+## Agreement and closure
+
+`TradingState`, `TradingUIUpdateStatePacket`, `TradingManager.update` and
+`ISTradingUI.finalizeDeal` establish the following meanings. Server relays use
+the actor's online ID instead of the local slot and retain the destination
+online ID. The one-byte state follows both IDs in either direction.
+
+| Value | Meaning | Effect |
+| --- | --- | --- |
+| 0 | Window closed | Withdraw a pending request, or close an active exchange and notify the peer. |
+| 1 | Sealed | Agree to both current offers. |
+| 2 | Unsealed | Retract the actor's agreement. |
+| 3 | Finalized | With both seals present, request one atomic settlement and notify the other participant after commit. |
+
+Ruzoid invalidates both seals on any offer edit. It checks both generations,
+proximity, ownership, unchanged item records and capacity again before submission.
+Empty deals cannot settle. Departure before submission aborts the exchange.
+After submission the single writer determines the outcome, even on disconnect.
+A successful exchange writes its audit record with both inventories and issues
+[removals](game-126-RemoveInventoryItemFromContainer.md) before
+[additions](game-125-AddInventoryItemToContainer.md) on inventory channel 1.
+Cancellation or a failed write cannot transfer items. A failed write closes
+the windows. A policy refusal at finalization uses the same private
+closure notices. Retries cannot resubmit a consumed agreement.
+
+The tick rechecks an open exchange on movement and committed inventory
+changes. Leaving the shared floor or two-tile radius, losing visibility,
+equipping or losing an offered instance, or changing its saved record
+causes one state-zero notice to each participant. No new request is needed.
+This server cleanup policy is **UNVERIFIED** on a stock pair of clients.

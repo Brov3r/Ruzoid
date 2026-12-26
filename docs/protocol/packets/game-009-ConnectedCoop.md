@@ -19,3 +19,13 @@ Reference: `PacketTypes.PacketType.ConnectedCoop` and `ConnectedCoopPacket`. Obs
 Grant a cooperative slot. M3163 contains true and the granted local slot byte between the two stages of ID 8.
 
 **UNVERIFIED** — Denials and other slot assignments.
+
+## Negative reply
+
+`ConnectedCoopPacket.write` writes a u8 grant flag and u8 local index.
+Only when the flag is zero does a big-endian i16 byte length and UTF-8
+reason follow. `processClient` delivers this reason to the pending local
+cooperative players. Ruzoid uses reliable unordered delivery to the requesting
+session only, for a [duplicate or disabled slot](game-008-ConnectCoop.md#occupied-primary-and-disabled-additional-slots).
+No authorization, player slot or spawn is created. The positive form has an
+M fixture. The negative form on the wire is **UNVERIFIED**.

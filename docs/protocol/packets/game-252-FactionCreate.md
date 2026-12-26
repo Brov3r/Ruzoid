@@ -33,3 +33,6 @@ plain title and uniqueness by account and case-folded title within this
 world. The local policy permits creation from day zero. A pending creation
 also reserves the owner and title. Only committed factions are published.
 No failure notification has been verified. See `Faction.canCreateFaction`.
+
+A player with an accepted or pending [membership](game-246-FactionAccept.md)
+cannot simultaneously found another faction in the same reset.

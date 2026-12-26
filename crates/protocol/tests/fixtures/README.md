@@ -494,3 +494,249 @@ An intent provides no evidence that the client accepted the eventual result.
 | `services/146-v2320.bin`, `services/197-v721.bin` | Coordinates (100,100), label Box01 for 146. |
 | `services/199-v{54,151,317}.bin` | Hotbar data without account or network identifiers. |
 | `social-faction-v1557.bin` | Same-length title Oak and account ForestOwner. |
+
+## Solo door passage
+
+`services/197-solo-375-closed.bin` and `services/197-solo-375-open.bin`
+are the two independent 31-byte client envelopes in frame 375 of the
+Build 42.23.0 solo transfer session on Ruzoid. Replace the OnlineID at
+offsets 28–29 with 4. Keep the public map square and object index for
+comparison with the door sprite. No transport headers are included.
+
+## Solo garage and oven
+
+The Build 42.23.0 extra-actions run on Ruzoid supplies four complete
+client envelopes. `services/197-garage-{open,closed}.bin` are samples
+3 and 4. Replace the last player's OnlineID at offsets 28–29 with 4.
+`services/197-oven-{zero,timer}.bin` are samples 5 and 6 without
+identity fields. Retain the public map addresses and object indices
+to check part order and class. No transport header is included.
+
+## Solo handcrafting
+
+`equipment/rip-cotton.bin` retains the 366-byte action in frame 103 of
+the 2026-12-26 stock 42.23.0 client session on Ruzoid. Replace the
+action reference with 16, the actor with 4, every square with
+(1200,3400,0), object indices with synthetic indices and container slots
+with zero. Both copies of the input instance become 701. The final
+undefined container and all tags, counts and recipe names are unchanged.
+Only the client request is evidence.
+
+## Solo transfers
+
+`equipment/station-pair.bin` comes from frame 116 of the solo transfer
+run on Ruzoid using the unmodified 42.23.0 client. The reference becomes
+3, the ordered IDs 701 and 702, both squares (1200,3400,0). Retain
+object 2 and compartment zero. No transport header or account data.
+
+`equipment/station-pair-back.bin` comes from frame 75 of the successful
+solo pair run after a restart. The client retrieved the two items it
+deposited in frame 31. Replace the reference with 4, item IDs with 701
+and 702 in the same order as the deposit and squares with (1200,3400,0).
+Both entries retain object 2, compartment zero and player slot zero.
+With the same replacements as frame 116, frame 31 reproduces
+`station-pair.bin` exactly.
+No Ruzoid response contributes fixture bytes.
+
+## Solo shove sound
+
+`services/177-solo-shove.bin` represents six identical reliable client
+reports from the Build 42.23.0 solo action run on Ruzoid. Replace the
+player OnlineID at offsets 4–5 with 4. Keep attachment 2, the 11-byte
+`AttackShove` cue and zero flags. Only one 20-byte envelope is retained.
+
+## Solo shove reports
+
+`services/173-solo-shove.bin` is the first of six identical 15-byte
+client checks during the same run. `services/152-solo-shove.bin` is
+the first of three 94-byte client misses. Replace offsets 82–89 with
+the big-endian f32 values 101 and 100. Keep floor 0, slot 0, transient
+online ID 0, bare-hands ID -2 and every other field unchanged. No
+account or transport identifiers occur in either envelope. The square
+ordinal 153 appears only inside 152 and has no independent fixture.
+
+## Solo object requests
+
+The following complete client requests retain the observed parameter
+order, local slot zero and object indices. Normalize OnlineIDs to 4
+and map positions to the indicated test squares. Action numbers are
+synthetic. Only one body of each repeated form is retained.
+
+| File in `equipment/` | Run and ordinal for 122 | Reference | OnlineID offset | Test square |
+| --- | --- | ---: | ---: | --- |
+| `curtain-toggle.bin` | Solo 9 | 9 | 46 | (1200,3400,0) |
+| `radio-power.bin` | Solo 10 | 10 | 62 | (1200,3401,0) |
+| `window-toggle.bin` | Solo 15 | 15 | 45 | (1200,3400,0) |
+| `curtain-remove.bin` | Extra 12 | 16 | 47 | (1200,3400,0) |
+
+`services/177-solo-curtain.bin` is the extra run's 27-byte attached
+sound request. Replace the player OnlineID at offsets 4–5 with 4.
+The cue and final flags remain unchanged.
+
+## Solo exercise and rest
+
+These are complete 122 requests from the unmodified 42.23.0 client
+during the extra-actions run. Normalize the reference at offset 3 and
+the i16 OnlineID as below. Keep all string lengths and overwrite the
+display name and tooltip payload bytes with ASCII `x` before storing
+any exercise request. Preserve the exercise keys, numeric arguments
+and the local player index. The rest target becomes (1200,3400,0).
+
+| File in `equipment/` | 122 ordinal | Reference | OnlineID 4 at | Other changes, inclusive offsets |
+| --- | ---: | ---: | ---: | --- |
+| `fitness-burpees.bin` | 16 | 17 | 43 | Filler at 130–136 and 150–232 |
+| `fitness-situp.bin` | 25 | 18 | 43 | Filler at 126–132 and 146–187 |
+| `rest.bin` | 39 | 19 | 40 | Replace X and Y at 53–60, retain index 2 and floor 0 |
+
+## Solo water, appliance and ground actions
+
+The following complete client envelopes come from the extra-actions run.
+Replace the reference at offset 3 and the OnlineID with 4 at the indicated
+offset. Replace X and Y with synthetic tile coordinates, preserving floor
+zero and the observed object index where present. Only one of the six
+bare-handed plowing requests is retained.
+
+| File in `equipment/` | 122 ordinal | Reference | OnlineID offset | X and Y offset | Tile |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `plow-ground.bin` | 29 | 20 | 40 | 57 | (1200,3400) |
+| `take-water.bin` | 36 | 21 | 45 | 74 | (1201,3400) |
+| `stove-toggle.bin` | 37 | 22 | 47 | 63 | (1202,3400) |
+| `light-toggle.bin` | 44 | 23 | 47 | 63 | (1203,3400) |
+| `bulb-remove.bin` | 46 | 24 | 67 | 88 | (1203,3400) |
+
+## Vehicles on 2026-12-26
+
+The private Build 42.23.0 loopback observation started after joining.
+Frame numbers here count selected connected datagrams, excluding ACKs.
+`vehicles/passengers.bin` is the first 30-byte ID 70 in frame 4.
+Keep the vehicle number, world coordinates, physics height and four
+vacant places intact. The game envelope contains no account, player,
+address or text. No packet headers from the transport are included.
+
+The same filter applies to the three-vehicle request in frame 1300
+(`three-probes.bin`), the model list and server authority update in
+frame 2027 (`models-authority.bin`), and the two empty places in
+frame 2040 (`passengers-two.bin`). They have no identifying fields.
+
+The reference and drive runs use different frame sequences. Filenames
+below omit `vehicles/` and `.bin` except where noted. Offsets are zero
+based and include the game envelope.
+
+| First reference frames | Fixtures and substitutions |
+| --- | --- |
+| 1280 | `car-normal`, 5,295 bytes. Both vehicle references become 1. Key, mechanical identity and time become zero. The 38 installed items and 11 inventory bodies are zeroed with sizes intact. Device, preset and alarm strings use D, P and A with matching lengths. Channel 90000, presets 90000 through 93000 |
+| 5532 | `suv-burnt` and `pickup-special-burnt`, 320 and 330 bytes. Both vehicle references become 7, key 101 and mechanical ID 102 |
+| 3840, 3848, 3889, 4677 | `seat-enter`, `seat-inside`, `seat-switch`, `seat-exit`. Unchanged vehicle 254, primary slot and seat indices where present |
+| 3841, 3891, 4679 | `seat-enter-update`, `seat-switch-update`, `seat-exit-update`. OnlineID 0 becomes 4 at offset 5 |
+| 3386, 3837, 3848, 4664, 4677 | `door-unlock`, `door-open-rear`, `door-close-rear`, `door-open-front`, `door-close-front`. OnlineID 0 becomes 4 at offsets 47, 45, 46, 45, 46 |
+| 3387, 3390, 3838, 3839, 3852, 3856 | `door-unlock-accept`, `door-unlock-reject`, `door-open-accept`, `door-open-done`, `door-close-accept`, `door-close-done`. Same substitution at offset 5 |
+
+The simultaneous component-only recording has independent numbering.
+`rear-open` (1496), `rear-closed` (1512), `no-places` (2967),
+`six-places` (3590), `part-window` (9675) and `ten-probes` (3582)
+have no player identity. OnlineID 0 becomes 4 in `passenger-rear` (1501,
+offset 25), `lights-driver` (2310, offset 28), `sound-driver` (2420,
+offset 24) and `door-driver` (7749, offset 31).
+
+### Ruzoid panel requests
+
+The Build 42.23.0 client sent `vehicles/door-open-hood.bin` (frame 182)
+and `vehicles/door-open-trunk.bin` (frame 221) during the 16:08:51
+Ruzoid session. Both complete ID 122 bodies retain primary slot 0,
+OnlineID 0 and vehicle ID 1. Neither contains account or network
+identifiers. The two names are EngineDoor and TrunkDoor. No server
+output from this session is used as a fixture.
+
+The 16:16:02 Ruzoid session adds three complete ID 122 requests.
+Frames 3419, 3454 and 3508 are `vehicles/door-close-hood.bin`,
+`vehicles/door-close-trunk.bin` and `vehicles/door-lock.bin`. All retain
+the local slot and OnlineID 0 and vehicle ID 1. Only typed action and
+part identifiers accompany the transient references. No account data,
+transport metadata or Ruzoid replies are included.
+
+The 16:26:48 Ruzoid session supplied three primary-slot ID 120 deposits
+and cancellations. Frames 82, 96 and 146 become `vehicles/cargo-seat.bin`,
+`vehicles/cargo-glove.bin` and `vehicles/cargo-trunk.bin`. Each item ID
+at offset 11 becomes 700, the vehicle tile at 19 and 23 becomes
+(1200, 3400) and the original vehicle 1 and part indices remain.
+Frame 84 is `vehicles/cargo-cancel.bin`, an unchanged five-byte
+client cancellation. The recorded Ruzoid refusals are excluded.
+
+### Separate driving session
+
+| Drive frames | Fixtures and substitutions |
+| --- | --- |
+| 5674, 5842 | `pickup-van-burnt` and `car-normal-burnt`. Same ID substitutions as the first wrecks. Three copies of XY use (100, 200) with the save's fractional clamp |
+| 74, 262, 514, 665, 860, 2985, 3427, 3452 | `motion-initial`, `motion-idle`, `motion-stop`, `motion-turn`, `motion-drive`, `motion-steer`, `motion-reverse`, `motion-backing`. Subtract 10,000,000 ms at offset 5, 10,000 tiles from X at 17 and 5,000 from Y at 21 |
+| 6444 | `motion-no-wheels`. Same translation of simulation time and position. Zero wheel count, 72 bytes total |
+| 71, 2898, 3072, 3078 | `link-attach`, `link-detach`, `link-release`, `link-collide`. Vehicles 1 and 2, original trailer names and release sentinel or slot zero |
+| 153, 209, 10213 | `control-server` and `control-driver` for vehicle 222, `control-vacant` for vehicle 225. OnlineID 0 becomes 4 at offset 25 of the driver packet. Server and empty seats keep −1. No item data |
+| 293, 380 | `engine-off` and `engine-start`. OnlineID 0 becomes 4 at offsets 50 and 48 respectively. No key data or vehicle identifier |
+| 294, 296, 381, 382 | `engine-off-accept`, `engine-off-done`, `engine-start-accept`, `engine-start-done`. Same substitution at offset 5 |
+| 299, 345, 384, 388, 418 | `trip-engine-down`, `trip-engine-idle`, `trip-engine-start`, `trip-engine-success`, `trip-engine-running`. No player or item |
+| 314, 331 | `trip-ignition-off` and `trip-ignition-on`. The 293-byte key body in the latter is zeroed from offset 39 |
+| 246, 6451, 272, 845 | `trip-heater`, `trip-two-parts`, `trip-part-use`, `trip-part-damage`. Numerical part data only |
+| 9011, 3086, 3119, 2176, 3292 | `trip-part-passenger`, `trip-collision-player`, `trip-collision-server`, `trip-models-empty`, `trip-driver-control`. OnlineID 0 becomes 4 at 55, 25 and both 35 and 37 in the last. Empty slots and server authority retain −1 |
+
+### Terrain observations
+
+In `terrain-observed/sent-chunk.bin` (first reference frame 1310)
+the 27-byte header is unchanged. All 158 payload bytes are zero.
+`door-window.bin` and `window-door.bin` (1331, 1334) are 37-byte
+records with chunk coordinates (1, 2) and key ID 1. `window-unlocked.bin`
+and `window-pair.bin` (3308, 6272) replace only the chunk coordinates
+with (1, 2). No original map payload or radio programs are retained.
+
+For the same reference, `pane-open` and `pane-closed` (1126, 1191)
+and `curtain-closed` (1449) contain only the object location, class
+and state. Their public base-map coordinates are unchanged. Timed
+replies `pane-accept`, `pane-done`, `curtain-accept` and `curtain-done`
+(1109, 1110, 1445 and 1449) replace OnlineID 0 with 4 at offset 5.
+
+### Ruzoid keyboard ignition
+
+`vehicles/start-engine-command.bin` is the complete ID 198 client
+request in the second 42.23.0 Ruzoid road run, local envelope 40 at
+16:17:04. No transport header or identifying fields are present.
+The server-generated replies are excluded from captured test credit.
+
+### Four-light vehicle stoplights
+
+The 16:16:02 Ruzoid road run supplied the 42-byte primary client commands
+`vehicles/stoplights-on-command.bin` (655) and
+`vehicles/stoplights-off-command.bin` (660). They have no account or
+vehicle identifiers. The separate 13:03:34 component recording supplied
+`vehicles/stoplights-on.bin` (1775) and `vehicles/stoplights-off.bin`
+(1780). The complete mask 8 bodies retain vehicle 254, position and
+the four inactive lamps. No player or transport fields are present.
+The two observations are independent.
+
+### CarNormal headlight and horn controls
+
+The 16:24:04 Ruzoid road run provides the complete client ID 198 bodies
+`vehicles/horn-start-command.bin` (93), `vehicles/horn-stop-command.bin`
+(94) and `vehicles/headlights-on-command.bin` (119). All have local slot
+zero and no vehicle or account identifier. The separate 13:03:34
+recording supplies `vehicles/horn-off.bin` (2396) and
+`vehicles/horn-on.bin` (2417). The 25-byte mask 1024 updates retain
+vehicle 254, pose and both inactive lightbar modes. No player or
+transport fields are present.
+
+### Ground-level shop and office windows
+
+The 16:16:02 Ruzoid road run supplied three complete client ID 122
+envelopes. `equipment/shop-smash.bin` (4501), `equipment/shop-toggle.bin`
+(4517) and `equipment/office-smash.bin` (4565) retain the original
+ground coordinates, action references and primary online ID zero.
+They contain no account, text, transport or credential fields.
+The bytes show requests, not successful interactions.
+
+### Vehicle heater
+
+The Ruzoid run at 16:24:04 supplies the 55-byte primary-slot ID 198
+`vehicles/heater-command.bin` (159). Samples 166 and 263 are identical.
+The prior 13:15:58 drive supplies `vehicles/trip-heater-off.bin` (280),
+alongside `vehicles/trip-heater.bin` (246) listed above. Both ID 70
+updates retain vehicle 222, its positions and original part 11. These
+are independent sessions. No transport header, identity, free-form
+text or account information is present.

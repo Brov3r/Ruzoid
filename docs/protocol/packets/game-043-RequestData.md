@@ -305,9 +305,9 @@ The two reference worlds used full registries. The smaller dictionary
 passed initialization on the stock client during [both standalone
 joins](game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22). With 42
 or 43 starting types the server sent three ConnectionDetails parts per
-connection. Stock-client acceptance of the expanded registers and all
-component versions, generic items, world edits, saved chunk compatibility
-and entity simulation remain **UNVERIFIED**.
+connection. See the [subsequent stock run](../SOLO.md) for admission
+using the expanded registers. General saved chunk compatibility and
+entity simulation remain **UNVERIFIED**.
 
 ### Local verification on 2026-12-26
 
@@ -321,6 +321,31 @@ stalls, then checks the offsets and every emitted part through the tail.
 An independent local read of the saved dictionary verified all names, IDs,
 module and flag bytes, register lengths, signed versions and the end marker
 against the embedded SQLite records. This verifies Ruzoid's serialization.
-Live client-side resolution remains **UNVERIFIED**.
+The stock 42.23.0 client completed `WorldDictionary.init` in a new
+session and on a subsequent connection to the same restored world.
+The server acknowledged entry with both `returning=false` and
+`returning=true`. The client saw the saved kitchen location and the
+same unequipped polo and could [craft with it](game-122-NetTimedAction.md#ripping-clean-cotton).
+This exercises the full transfer and selected item resolutions.
+Individual behavior of every script and component remains **UNVERIFIED**.
 
 [Fixture tests](../../../crates/protocol/tests/loading.rs) · [Reference joins](README.md#evidence-and-units) · [World fields](../../../crates/protocol/tests/world.rs) · [Initial transfer](../../../crates/protocol/tests/login.rs)
+
+## Map visibility
+
+Ruzoid keeps the initial map font and symbol counts at zero. After admission
+it sends [public texture records](game-119-WorldMap.md#public-texture-records)
+from the active reset on the ordered update stream. This keeps edits and
+late introductions in the same delivery order. The client sets its map
+data flag in `WorldMapClient.receiveRequestData` even for zero counts.
+
+When enabled, the public connection options include `MapRemotePlayerVisibility`
+with the UTF value `2` for [faction markers](game-118-WorldMapPlayerPosition.md#faction-markers).
+Omitting the key leaves `ServerOptions` at its default 1. Both the server
+and `UIWorldMap` evaluate this policy. Live option propagation is **UNVERIFIED**.
+
+## Cooperative slots
+
+Ruzoid admits one primary character per connection. The public `AllowCoop`
+option is `false`. `ConnectCoopPacket.parse` still treats primary recovery
+separately. See [ConnectCoop](game-008-ConnectCoop.md).

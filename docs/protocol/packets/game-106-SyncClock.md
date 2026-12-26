@@ -21,4 +21,11 @@ Publish the world clock. N112 carries a fast-forward flag, f32 hour of day and i
 
 **UNVERIFIED** — Fast-forward behavior and wrap at long runtimes.
 
+Ruzoid samples one persistent active-time counter on the tick owner. Every
+ten active seconds it publishes the current hour and survival counter to
+all admitted viewers. The same epoch supplies the [joining calendar](game-007-ConnectedPlayer.md).
+An empty world and time spent offline advance neither field. A late tick
+only sends the latest reading. This is a snapshot with no client reply.
+The persistence policy is local to Ruzoid. No extra fields go on the wire.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/services.rs)

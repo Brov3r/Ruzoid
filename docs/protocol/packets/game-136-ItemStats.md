@@ -95,3 +95,38 @@ presence flag and heat.
 The [synthetic component and envelope checks](../../../crates/protocol/tests/fluids.rs)
 do not count as fixture coverage. See [fluid ownership](../../FLUIDS.md)
 for the remaining gameplay requirements.
+
+## Held light reports
+
+`DrainableComboItem.update` calls `Use` with synchronization enabled on
+the client at a ten-minute game-time boundary. For an equipped active
+light, the overridden `syncItemFields` follows the ordinary field sync
+with a 136 sent to the server. `ContainerID.write`,
+`ConnectionPlayer.set` and `ItemStatsPacket.setData/write` establish
+this 29-byte root inventory form, reliable ordered channel 0.
+
+| Offset | Type | Field |
+| ---: | --- | --- |
+| 3 | u8, i16 | PlayerInventory 7 and local player slot 0 |
+| 6 | i32 | Positive held instance ID |
+| 10 | i32 | Pristine condition 10, the inherited script maximum |
+| 14 | i32 | Integer uses, 0–166 for HandTorch or 0–142 for Torch |
+| 18 | f32 | Uses multiplied in single precision by 0.006 or 0.007 respectively |
+| 22 | bool | False, no fluid |
+| 23 | f32 | Initial item heat 1.0 |
+| 27 | two bools | No food block and no wet cooldown |
+
+The tick compares the whole count and fraction against the same
+catalog-backed light. A valid discrepancy gets a private
+[143](game-143-SyncItemActivated.md#held-lights) with the committed
+integer uses and activation. `ItemStatsPacket.applyItemStats` instead
+truncates the product of maximum uses and the fraction, which can lose
+one use. Matching values need no response. A stale session, unheld
+instance, malformed combination or pending inventory write cannot
+trigger a correction. No reported value can drain, refill or switch
+the light. The existing UseCharge decision remains the sole debit.
+
+**UNVERIFIED** on the wire for this client form and the stock UI after
+correction. M and N recorded only server messages of this length.
+No matching raw sample was available for extraction. The source-based
+checks do not count as capture coverage.

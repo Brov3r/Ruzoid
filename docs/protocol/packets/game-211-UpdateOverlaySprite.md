@@ -22,6 +22,21 @@ M10573 and M10577 both use NetObject type 1, an i16 object index,
 i32 X and Y, signed byte Z, then an i16-length UTF-8 name and four
 f32 values equal to −1. The codec preserves this color tuple.
 
-**UNVERIFIED** — explicit colors, removal behavior and authorization.
+The installed client's `WorldFiller` and
+`ContainerOverlays.updateContainerOverlaySprite` select the overlay
+from the primary container's direct item count. Ruzoid uses the first
+room-independent food style for industrial fridge tiles 22/40 (south)
+and 23/41 (east) in `appliances_refrigeration_01`. One through six items
+select `food_01_62` or `food_01_63`, seven or more select `food_01_54`
+or `food_01_55`. The selection is server policy. Freezer slots are excluded.
+
+`IsoObject.setOverlaySprite` and `UpdateOverlaySpritePacket.processClient`
+use an empty name to clear the overlay. The receiving client updates the
+referenced object in place without echoing the notification. Only a
+successful authorized disclosure or a committed count change can publish
+this appearance to an in-range viewer of that indexed object.
+
+**UNVERIFIED** — explicit colors, vanilla style randomization, live removal
+and rendering on these objects. The empty name is source-verified only.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/object_events.rs)

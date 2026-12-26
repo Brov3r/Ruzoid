@@ -25,3 +25,18 @@ observations end immediately after the separator.
 **UNVERIFIED** — text aggregation and duration on this client.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/object_events.rs)
+
+## Trade partner departure
+
+`HaloTextPacket.write` and `processClient` carry a server-selected string
+to `HaloTextHelper.addText` for one resolved player. The helper also
+supports a line-break separator (`[br/]`) for adjacent notices. Delivery
+is reliable without ordering. The text may arrive before the trade UI
+closes, so it has no effect on the agreement itself.
+
+Ruzoid uses this general feedback channel to tell the remaining player
+that a partner disconnected during an open [exchange](game-266-TradingUIUpdateState.md).
+The recipient is the remaining player's online ID. The message is fixed
+and contains no user data. An invitation alone or an exchange already
+handed to settlement cannot trigger this notice. This trigger is a Ruzoid
+policy. Stock UI rendering and aggregation are **UNVERIFIED**.

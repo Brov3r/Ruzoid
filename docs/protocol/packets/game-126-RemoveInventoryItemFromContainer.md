@@ -67,6 +67,35 @@ the source bag and the direct child. It precedes the destination addition,
 as derived from [Transaction.updateItem](game-120-ItemTransaction.md#direct-deposits-and-rejection).
 This combination is **UNVERIFIED** in captures.
 
+## Craft input
+
+T4909 and `ISHandcraftAction.performRecipe` show the [item additions](game-125-AddInventoryItemToContainer.md#craft-results)
+before the single input removal. The private 12-byte envelope has kind 7,
+the actor's i16 OnlineID, i16 count one and the consumed i32 instance ID.
+The client removes that instance before processing Done. A cancelled
+or rejected [handcraft request](game-122-NetTimedAction.md#one-input-handcraft-requests)
+never removes an input. **UNVERIFIED** — live consumption for the
+sheet and unpacking recipes.
+
+## Self-treatment
+
+`ISApplyBandage.complete` removes the selected instance with
+`sendRemoveItemFromContainer`. After the [rag application](game-122-NetTimedAction.md#applying-a-rag-to-oneself)
+commits, Ruzoid targets the owner's kind 7 inventory, count one, and
+the rag's original i32 ID. It uses ordered channel 1 before Done.
+The client deletes that specific inventory instance. The dressing on
+the body stores the type only. No replacement item is issued.
+
+## Paired transfers
+
+In a [pair](game-120-ItemTransaction.md#two-rags-in-one-transaction),
+`Transaction.updateItem` issues a separate count-one removal before
+each corresponding addition. Kind 7 on deposit is private to the actor.
+Kind 4 on withdrawal is visible to the actor and eligible observers.
+The client removes only the named instance from its current source.
+The solo client saw the complete pair leave each source once. **UNVERIFIED**
+— live delivery to another viewer.
+
 ## Placing a carried box
 
 For the ordinary [furniture placement](game-122-NetTimedAction.md)
@@ -89,3 +118,24 @@ ID. The complete envelope is 23 bytes. `processClient` removes the child
 from the resolved container and marks it explored. The reverse route
 uses the usual private kind-7 removal. **UNVERIFIED** in captures for
 a bag on the ground.
+
+## Trade settlement
+
+After [settlement](game-266-TradingUIUpdateState.md) the server sends one private
+inventory update per surrendered instance to the affected owner. The container is
+the owner's root inventory identified by online ID. Removals precede additions
+on reliable ordered channel 1. Instance IDs survive the transfer. Evidence
+comes from `TradingManager.update`. A live exchange is **UNVERIFIED**.
+
+## Vehicle cargo
+
+After a successful [retrieval](game-120-ItemTransaction.md#carnormal-cargo)
+the server notifies relevant viewers before the private inventory
+addition. The 23-byte envelope has kind 6 at offset 3, i32 X and Y
+in vehicle-square tiles, signed byte Z, i16 vehicle and part indices,
+i16 count 1 at 17 and i32 item ID at 19. T7754 and T7813 establish
+the size and direction. The client resolves the installed part,
+removes that direct instance and refreshes explored status and
+capacity weight in `RemoveInventoryItemFromContainerPacket.processClient`.
+Deposits use private root removal instead. **UNVERIFIED** — an
+independent sanitized byte sample of the vehicle removal.

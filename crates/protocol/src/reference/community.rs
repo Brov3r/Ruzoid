@@ -647,10 +647,11 @@ pub(super) fn layout(id: u16, direction: Direction, c: &mut Cursor<'_>) -> Resul
                 }
             }
         }
-        262..=265 => {
+        261..=266 => {
             actor(c, direction)?;
             online(c)?;
             match (id, direction) {
+                (266, _) => check(c.u8()? <= 3)?,
                 (264, Direction::Server) => sized_item(c)?,
                 (264 | 265, _) => {
                     c.i32()?;

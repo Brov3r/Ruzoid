@@ -38,4 +38,8 @@ S1482 and S2803/S2817 are Say and Shout messages from the stock client.
 Both have no extension. S1616 is a General message with a false origin byte.
 **UNVERIFIED** — a faction transmission and radio-specific text extensions.
 
+`FactionChat` inherits `ChatBase.packMessage` and `unpackMessage`
+without a suffix. Ruzoid accepts this form only for an authenticated
+author who has joined the committed group's shared channel.
+
 [Sanitized fixture tests](../../../crates/protocol/tests/social.rs)

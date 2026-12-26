@@ -8,4 +8,10 @@ Nested in either direction of [PlayerHit](game-152-PlayerHit.md). After the [sha
 
 Source: `PacketTypes.PacketType.PlayerHitSquare` and `PlayerHitSquarePacket` (write and parse).
 
-**UNVERIFIED** on stock traffic for the [reference codec](../../../crates/protocol/src/reference/simulation.rs). Synthetic [layout tests](../../../crates/protocol/tests/reference_simulation.rs) cover structure only.
+The [solo shove miss](game-152-PlayerHit.md#solo-shove-miss) confirms one
+153 nested in each 94-byte client envelope. `Square.set` reads the
+wielder's attack square and `Square.process` resolves that position for
+the receiving character. `PlayerHitSquarePacket.getTarget` returns no
+object. Ruzoid validates the coordinates without setting an attack
+target, changing a tile or registering a separate network ID.
+**UNVERIFIED** — observer playback and support for other square variants.

@@ -65,4 +65,8 @@ The server sent identical bodies in A696 and B586 with flag `40`
 The founding account also receives the faction channel in N35975. See
 [creation](game-252-FactionCreate.md) and the [initial chat sequence](game-269-InitPlayerChat.md#initial-chat-sequence).
 
+N37263 joins the [accepted member](game-246-FactionAccept.md) to that
+same channel. Ruzoid assigns one channel per faction for the server
+lifetime. Only a committed member may use its ID, including on reconnect.
+
 [Fixture tests](../../../crates/protocol/tests/welcome.rs) · [Reference joins](README.md#evidence-and-units)

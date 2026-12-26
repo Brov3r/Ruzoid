@@ -75,3 +75,10 @@ the message. The encoder supports the dry branch seen in both joins,
 including fog. Precipitation, snow, active weather periods with additional
 fields and other subtypes remain **UNVERIFIED** on the wire. The server
 chooses its own climate values independently of the capture fixtures.
+
+The Ruzoid dry cycle derives wind, cloud cover, temperature and occasional
+morning fog from the reset ID and active calendar. The local player and
+periodic recipients get the same sky for the same instant, including after
+a checkpoint. A viewer interpolates the snapshot without a reply.
+The cycle is an independent simulation policy. Wind and fog evolution
+in a running client are **UNVERIFIED**.

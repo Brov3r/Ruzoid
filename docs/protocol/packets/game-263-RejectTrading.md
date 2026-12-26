@@ -20,3 +20,13 @@ RejectTradingPacket.
 codec](../../../crates/protocol/src/reference/community.rs). The [synthetic
 tests](../../../crates/protocol/tests/reference_community.rs) check framing only and
 do not count as capture coverage.
+
+## Ruzoid relay
+
+Only the invited primary player can reject a live request from the named
+requester generation. On policy approval Ruzoid consumes the invitation and
+privately relays the two online IDs in responder then requester order using
+reliable unordered delivery. The receiver raises AcceptedTrade with false.
+An expired, cancelled or repeated response sends nothing. No inventory
+state changes. Evidence includes `RejectTradingPacket.processClient/processServer`
+and `PlayerRequestPacket.write`. Server delivery remains **UNVERIFIED**.

@@ -36,10 +36,13 @@ local slot against the sender's connection and ignores absent characters.
 `GameServer.receiveSyncPerks` sends the remote form to other connections.
 `GameClient.receiveSyncPerks` ignores unknown or local players.
 
-Ruzoid decodes both directions and can construct the observer form.
-The server does not relay client-reported levels or change the saved
-character on receipt. Display synchronization needs server-owned levels.
-The separate [XP snapshot](game-172-PlayerXp.md) contains progression.
+After world entry Ruzoid treats a valid report as a request to refresh
+nearby observers. It reads Sneak, Strength and Fitness from the verified
+[XP record](game-172-PlayerXp.md). Absent Sneak is level zero. The two
+physical levels are mandatory in a Ruzoid save. Each observer must still
+have the same player generation in view. The actor gets no echo.
+Client-reported values neither replace the saved character nor supply
+the outbound levels. Early reports cannot publish an unconfirmed player.
 
 **UNVERIFIED** — Reports for secondary local slots and consistency of
 intermediate level changes with authoritative progression.

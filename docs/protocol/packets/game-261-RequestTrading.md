@@ -1,6 +1,6 @@
 # RequestTrading
 
-[Packet index](README.md#two-player-observations) · Game ID 261 · `86 01 05` · **Client → server**
+[Packet index](README.md#two-player-observations) · Game ID 261 · `86 01 05` · **Both directions**
 
 ## Build 42.23.0 evidence
 
@@ -26,7 +26,22 @@ the proposed pair and sends a request to the destination. The recorded
 client later sent [TradingUIUpdateState](game-266-TradingUIUpdateState.md)
 for the same pair. Neither message establishes consent or transfers items.
 
-**UNVERIFIED** — server delivery, acceptance, rejection and inventory changes.
-The codec covers the observed client request only.
+## Server invitation
+
+`PlayerRequestPacket.parse/write` and `ConnectionPlayer.parse` resolve
+the sender slot to its online ID before forwarding. The server sends two
+big-endian i16 online IDs in the original order, requester then recipient.
+`RequestTradingPacket.processClient` raises the RequestTrade event on
+the recipient. This reliable unordered relay is source-derived and remains
+**UNVERIFIED** on the wire.
+
+Ruzoid accepts primary-slot requests between distinct nearby generations.
+Only one invitation per participant may be outstanding for 30 seconds.
+These are local limits. Unavailable targets receive nothing. A private
+server message tells the requester the invitation is unavailable. Repeated
+pending requests never resend the invitation. The owner checks policy before
+queueing a relay and recording the pair. Cancellation leaves no pending pair.
+See [acceptance](game-262-AcceptTrading.md), [rejection](game-263-RejectTrading.md)
+and [closure](game-266-TradingUIUpdateState.md). Acceptance opens the offer window only when both inventories are available.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/trading.rs)

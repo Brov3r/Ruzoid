@@ -1,5 +1,10 @@
 # State
 
+Ruzoid also observes accepted `PlayerAimState` and `PlayerStrafeState`
+reports when selecting [owner movement updates](game-170-PlayerInjuries.md#supported-owner-projection).
+The occurrence rules out the initial StrafeSpeed fallback for this
+session. Client-supplied animation values never set authoritative rates.
+
 [Packet index](README.md#two-player-observations) · Game ID 87 · `86 00 57` · **Both directions**
 
 ## Build 42.23.0 evidence

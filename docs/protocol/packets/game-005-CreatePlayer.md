@@ -144,13 +144,40 @@ come from the profession and the selected traits. The build's weight traits
 adjust an otherwise healthy character to 50, 60, 70, 95 or 105 kg.
 The stock source paths for these rules are `IsoGameCharacter.applyTraits`,
 `Nutrition.applyWeightFromTraits` and the two `apply*Recipes` methods.
-Full editor rules for incompatible traits, point costs and clothing
-eligibility by profession remain **UNVERIFIED**.
+
+### Editor eligibility and starting experience
+
+The Build 42.23.0 client in `CharacterCreationProfession.lua` selects
+the profession's granted traits and any additional traits granted by
+chosen traits. It puts the complete list into the world's Lua traits.
+`CreatePlayerPacket` writes that list in the request. The profession's
+XP map goes separately through `SurvivorDesc.setProfessionSkills`.
+`CharacterTraitDefinition.isFree` marks grant-only definitions. The editor
+offers enabled nonzero-cost choices and removes mutually exclusive pairs.
+With the defaults from `SandboxOptions` (zero CharacterFreePoints and
+NegativeTraitsPenalty 1), the profession cost minus the sum of chosen
+trait costs must be nonnegative. Negative costs refund points. The
+three sleep traits require both SleepAllowed and SleepNeeded, which
+default to false in `ServerOptions`.
+
+Ruzoid loads the 25 professions and 97 traits from its embedded catalog.
+It requires the exact granted subset, including the weight traits,
+regardless of list order. It rejects duplicate, disabled, unknown,
+unearned, missing or conflicting choices and overdrawn budgets before
+inserting a profile. No refusal packet specific to an invalid design
+has been verified, so an invalid request terminates the join. Starting
+boosts must refer to one of the catalog's 35 skills. The server applies
+the profession followed by each trait once, keeping the first occurrence
+of each recipe. The saved XP and capped descriptor boosts are rebuilt
+from these definitions, including on [profile checks](game-004-LoadPlayerProfile.md).
+
+**UNVERIFIED** on the wire are a nonempty trait selection, custom sandbox
+rules and profession-specific clothing. The editor rules above are from
+the installed client. The packet fixture covers the default profession.
 
 ### Clothing and inventory
 
-The standalone server currently authorizes only `base:unemployed` without
-selected traits. The clothing rules in `wardrobe.rs` generate short type
+The clothing rules in `wardrobe.rs` generate short type
 names from the supported families and their variants. They also produce
 the corresponding asset and body location. Walking these rules in order
 assigns IDs once per server startup. New variants must be appended after
@@ -164,8 +191,8 @@ The 43 generated short types match the distinct types in the default
 male and female editor options of the stock 42.23.0 client. A separate
 read-only check confirmed the body location and visual name of every
 type. The running server uses only its Rust rules. Clothing outside the
-server's selection, unknown
-professions and selected traits fail closed. The clothing asset name is
+server's selection, unknown professions and ineligible traits fail closed.
+The clothing asset name is
 normally the short type. The belt and tube top use distinct visual names.
 The dictionary may also contain `Bag_Schoolbag` for server-owned
 inventory records. A client cannot select this as starter clothing.
@@ -272,6 +299,28 @@ state has -1 for the sneeze counter, infection time and mortality duration.
 Thermal nodes use i32 index, f32 body and skin temperatures 37 and 33
 and seven zero f32 fields.
 
+For the supported unbandaged, infection-free form, `BodyDamage.save`
+and `load` put the part health f32 at offset 8 within each 93-byte part.
+The first part follows the asleep byte, wake-time float and 24 stat floats.
+Ruzoid preserves finite percentages in [0, 100] across equipment changes.
+The living primary slot must have positive overall health. In the absence
+of pill damage, `BodyDamage.calculateOverallHealth` subtracts each missing
+health percentage times its `BodyPartType` modifier from 100. In anatomy
+order the paired hands, forearms and upper arms use 0.1, 0.2 and 0.3.
+Upper torso, lower torso, head, neck and groin use 0.35, 0.4, 0.6, 0.7 and
+0.4. The paired thighs, lower legs and feet use 0.3, 0.2 and 0.2.
+The shared [damage reader](game-167-PlayerDamage.md#shared-survivor-record)
+also supports the observed scratch, wound infection and dressing fields
+and the initial [window wound](game-167-PlayerDamage.md#bare-handed-window-strike).
+After an eligible limb receives a [rag dressing](game-167-PlayerDamage.md#rag-dressing)
+the reader validates Doctor experience and hemophobia panic against the
+selected traits and each spent bandage XP gate. This applies even after
+[removal](game-167-PlayerDamage.md#uncovering-a-window-injury) shortens
+the record again. The changes survive subsequent equipment changes and
+reconnects. The remaining injuries, treatment
+actions and live wound progression remain **UNVERIFIED** in Ruzoid saves.
+See [PlayerHealth](game-169-PlayerHealth.md) for owner delivery.
+
 The game character has empty hands (-1 twice), no initial drug effects or
 reading history, no permissions or cheats and no kills. `IsoPlayer` repeats
 the two hand indices as i16 after the equipment list. Nutrition begins at
@@ -281,6 +330,21 @@ and automatic drinking are enabled. Extra permissions and vehicle state
 are absent. The mechanics map and five fitness collections are empty.
 Two zero i16 counts for books and media precede the voice byte and an
 empty i32-counted crafting history.
+
+### Survival and craft history
+
+In version 253, `IsoPlayer.save` places f64 survived game hours before
+the i32 kill count and worn table. Ruzoid checks nonnegative finite
+hours and keeps the kill count zero. The final field after the voice byte
+is `PlayerCraftHistory.save`, an i32 number of distinct recipe keys.
+Each key uses an i32 UTF-16 code unit count followed by that many
+big-endian u16 units. Each value holds a positive i32 completion count
+and f64 game hours at the most recent completion, bounded by the player's
+survival time. Only the supported short recipe keys can enter a save.
+The wire [craft update](game-028-SyncPlayerFields.md#completed-handcraft)
+uses a different key encoding. New players start at zero with no entries.
+The original inventory, position and unrelated settings remain subject
+to the same validation on reload.
 
 [Two standalone joins](game-004-LoadPlayerProfile.md#standalone-rust-verification-on-2026-12-22)
 confirmed selection and restoration of the configured tile center.
