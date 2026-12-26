@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -34 836 164" width="836" height="164" role="img" aria-labelledby="title description">
-    <title id="title">Vanilla packet coverage for Project Zomboid Build 42.23.0</title>
-    <desc id="description">122 of 306 fixture-tested (39.9%), 184 source-only, 0 remaining. 110 tested and used, 12 tested but unused.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -431 836 561" width="836" height="561" role="img" aria-labelledby="title description">
+    <title id="title">Ruzoid server readiness, RakNet and game packets for Build 42.23.0</title>
+    <desc id="description">11/46 confirmed in game (23.9%), 16 test only, 6 partial, 13 missing. RakNet · 21 transport-tested IDs, 3 native-only prefixes. Game packet handlers 146/306 (47.7%) · 160 without a handler. 122 of 306 fixture-tested (39.9%), 184 source-only. 110 tested and used, 12 tested but unused.</desc>
     <defs>
         <rect id="cell" x="2" y="2" width="12" height="12" rx="2"/>
         <rect id="outlined" x="3" y="3" width="10" height="10" rx="1"/>
@@ -13,327 +13,477 @@
             .count { fill: #adbac7; }
         }
     </style>
-    <path d="M1 -28V94" stroke="#9299a3" stroke-opacity=".4"/>
-    <text x="22" y="-12">Game packets</text>
-    <text x="834" y="-12" text-anchor="end" class="count">122/306 tested on captured bytes (39.9%)</text>
+    <style>
+        .zero {opacity:.65}
+        .value,.zero {font-size:16px;font-variant-numeric:tabular-nums}
+    </style>
+    <g transform="translate(0 -431)" id="readiness">
+        <text x="20" y="33" style="font-size:22px;font-weight:700">Server readiness</text>
+        <text x="218" y="32" class="count">Build 42.23.0</text>
+        <text x="814" y="32" text-anchor="end">11/46 confirmed in game (23.9%)</text>
+        <text x="20" y="72" class="count">Gameplay scenarios</text>
+        <rect x="418" y="61" width="10" height="10" rx="2" fill="#20966a"/>
+        <text x="434" y="72" class="count" style="font-size:15px">In game</text>
+        <rect x="522" y="61" width="10" height="10" rx="2" fill="#4685df"/>
+        <text x="538" y="72" class="count" style="font-size:15px">Test only</text>
+        <rect x="624" y="61" width="10" height="10" rx="2" fill="#d79935"/>
+        <text x="640" y="72" class="count" style="font-size:15px">Partial</text>
+        <rect x="725" y="61" width="10" height="10" rx="2" fill="#99a4b3"/>
+        <text x="741" y="72" class="count" style="font-size:15px">Missing</text>
+        <text x="20" y="106" style="font-size:16px">Entry and saves</text>
+        <rect x="214.00" y="95" width="43.71" height="12" rx="2" fill="#20966a"><title>Entry and saves · Create a survivor and enter with the full dictionary · In game</title></rect>
+        <rect x="261.00" y="95" width="43.71" height="12" rx="2" fill="#20966a"><title>Entry and saves · Return to the saved location after restarting the server · In game</title></rect>
+        <rect x="308.00" y="95" width="43.71" height="12" rx="2" fill="#20966a"><title>Entry and saves · See a nearby player walk, disconnect and rejoin · In game</title></rect>
+        <rect x="355.00" y="95" width="43.71" height="12" rx="2" fill="#99a4b3"><title>Entry and saves · Join with a second local character on one connection · Missing</title></rect>
+        <text x="464" y="106" text-anchor="middle" class="value">3</text>
+        <text x="568" y="106" text-anchor="middle" class="zero">0</text>
+        <text x="670" y="106" text-anchor="middle" class="zero">0</text>
+        <text x="771" y="106" text-anchor="middle" class="value">1</text>
+        <text x="20" y="141" style="font-size:16px">Items and crafting</text>
+        <rect x="214.00" y="130" width="24.98" height="12" rx="2" fill="#20966a"><title>Items and crafting · Unequip, drop, recover and wear a hat · In game</title></rect>
+        <rect x="240.86" y="130" width="24.98" height="12" rx="2" fill="#20966a"><title>Items and crafting · Move a floor item into a worn bag and retrieve it · In game</title></rect>
+        <rect x="267.71" y="130" width="24.98" height="12" rx="2" fill="#20966a"><title>Items and crafting · Rip a shirt and move the resulting rags into and out of a cupboard · In game</title></rect>
+        <rect x="294.57" y="130" width="24.98" height="12" rx="2" fill="#4685df"><title>Items and crafting · Transfer an item directly between stationary storage and the floor · Test only</title></rect>
+        <rect x="321.43" y="130" width="24.98" height="12" rx="2" fill="#4685df"><title>Items and crafting · Recover a relocated empty carton at its original site · Test only</title></rect>
+        <rect x="348.29" y="130" width="24.98" height="12" rx="2" fill="#d79935"><title>Items and crafting · Craft with multiple ingredients and reusable tools · Partial</title></rect>
+        <rect x="375.14" y="130" width="24.98" height="12" rx="2" fill="#99a4b3"><title>Items and crafting · Transfer liquid between vessels and retain the quantity · Missing</title></rect>
+        <text x="464" y="141" text-anchor="middle" class="value">3</text>
+        <text x="568" y="141" text-anchor="middle" class="value">2</text>
+        <text x="670" y="141" text-anchor="middle" class="value">1</text>
+        <text x="771" y="141" text-anchor="middle" class="value">1</text>
+        <text x="20" y="176" style="font-size:16px">Buildings and map</text>
+        <rect x="214.00" y="165" width="21.86" height="12" rx="2" fill="#20966a"><title>Buildings and map · Break a window and return after a restart to see the changed pane · In game</title></rect>
+        <rect x="237.50" y="165" width="21.86" height="12" rx="2" fill="#4685df"><title>Buildings and map · Open an ordinary door from inside and restore it after reload · Test only</title></rect>
+        <rect x="261.00" y="165" width="21.86" height="12" rx="2" fill="#4685df"><title>Buildings and map · Operate an upper-floor window without affecting another level · Test only</title></rect>
+        <rect x="284.50" y="165" width="21.86" height="12" rx="2" fill="#4685df"><title>Buildings and map · Access two distinct storage objects on the same square · Test only</title></rect>
+        <rect x="308.00" y="165" width="21.86" height="12" rx="2" fill="#d79935"><title>Buildings and map · Find appropriate loot in all supported storage families · Partial</title></rect>
+        <rect x="331.50" y="165" width="21.86" height="12" rx="2" fill="#d79935"><title>Buildings and map · Have walls block movement and access through them · Partial</title></rect>
+        <rect x="355.00" y="165" width="21.86" height="12" rx="2" fill="#99a4b3"><title>Buildings and map · Open all sections of a garage door together · Missing</title></rect>
+        <rect x="378.50" y="165" width="21.86" height="12" rx="2" fill="#99a4b3"><title>Buildings and map · Build a new wall and return after restart · Missing</title></rect>
+        <text x="464" y="176" text-anchor="middle" class="value">1</text>
+        <text x="568" y="176" text-anchor="middle" class="value">3</text>
+        <text x="670" y="176" text-anchor="middle" class="value">2</text>
+        <text x="771" y="176" text-anchor="middle" class="value">2</text>
+        <text x="20" y="211" style="font-size:16px">Health and combat</text>
+        <rect x="214.00" y="200" width="24.98" height="12" rx="2" fill="#20966a"><title>Health and combat · Bandage an injured arm, reconnect and replace the dressing · In game</title></rect>
+        <rect x="240.86" y="200" width="24.98" height="12" rx="2" fill="#4685df"><title>Health and combat · Step on glass barefoot and receive a single wound · Test only</title></rect>
+        <rect x="267.71" y="200" width="24.98" height="12" rx="2" fill="#4685df"><title>Health and combat · Accept a nearby player&#x27;s medical examination request · Test only</title></rect>
+        <rect x="294.57" y="200" width="24.98" height="12" rx="2" fill="#99a4b3"><title>Health and combat · Treat another survivor and consume the correct supplies · Missing</title></rect>
+        <rect x="321.43" y="200" width="24.98" height="12" rx="2" fill="#99a4b3"><title>Health and combat · Manage hunger, thirst and fatigue over time · Missing</title></rect>
+        <rect x="348.29" y="200" width="24.98" height="12" rx="2" fill="#99a4b3"><title>Health and combat · Hit a target and apply weapon damage · Missing</title></rect>
+        <rect x="375.14" y="200" width="24.98" height="12" rx="2" fill="#99a4b3"><title>Health and combat · Die and respawn in the saved world · Missing</title></rect>
+        <text x="464" y="211" text-anchor="middle" class="value">1</text>
+        <text x="568" y="211" text-anchor="middle" class="value">2</text>
+        <text x="670" y="211" text-anchor="middle" class="zero">0</text>
+        <text x="771" y="211" text-anchor="middle" class="value">4</text>
+        <text x="20" y="246" style="font-size:16px">Vehicles</text>
+        <rect x="214.00" y="235" width="19.43" height="12" rx="2" fill="#20966a"><title>Vehicles · Enter the sedan, switch seats and start the engine · In game</title></rect>
+        <rect x="234.89" y="235" width="19.43" height="12" rx="2" fill="#20966a"><title>Vehicles · Drive across map grids and retain the changed position · In game</title></rect>
+        <rect x="255.78" y="235" width="19.43" height="12" rx="2" fill="#4685df"><title>Vehicles · Put an item into the trunk and take it back · Test only</title></rect>
+        <rect x="276.67" y="235" width="19.43" height="12" rx="2" fill="#4685df"><title>Vehicles · Store items on seats and in the glove box · Test only</title></rect>
+        <rect x="297.56" y="235" width="19.43" height="12" rx="2" fill="#4685df"><title>Vehicles · Control the headlights, horn and brake lights · Test only</title></rect>
+        <rect x="318.44" y="235" width="19.43" height="12" rx="2" fill="#4685df"><title>Vehicles · Switch the heater with the engine running · Test only</title></rect>
+        <rect x="339.33" y="235" width="19.43" height="12" rx="2" fill="#d79935"><title>Vehicles · Drive with server-enforced terrain collision · Partial</title></rect>
+        <rect x="360.22" y="235" width="19.43" height="12" rx="2" fill="#99a4b3"><title>Vehicles · Attach and tow a trailer · Missing</title></rect>
+        <rect x="381.11" y="235" width="19.43" height="12" rx="2" fill="#99a4b3"><title>Vehicles · Burn fuel and refill an empty tank · Missing</title></rect>
+        <text x="464" y="246" text-anchor="middle" class="value">2</text>
+        <text x="568" y="246" text-anchor="middle" class="value">4</text>
+        <text x="670" y="246" text-anchor="middle" class="value">1</text>
+        <text x="771" y="246" text-anchor="middle" class="value">2</text>
+        <text x="20" y="281" style="font-size:16px">Community</text>
+        <rect x="214.00" y="270" width="34.97" height="12" rx="2" fill="#20966a"><title>Community · Exchange chat messages with another player · In game</title></rect>
+        <rect x="251.60" y="270" width="34.97" height="12" rx="2" fill="#4685df"><title>Community · Complete a two-way trade with a durable history · Test only</title></rect>
+        <rect x="289.20" y="270" width="34.97" height="12" rx="2" fill="#4685df"><title>Community · Invite and admit a faction member · Test only</title></rect>
+        <rect x="326.80" y="270" width="34.97" height="12" rx="2" fill="#4685df"><title>Community · Resolve two players competing for the same seat · Test only</title></rect>
+        <rect x="364.40" y="270" width="34.97" height="12" rx="2" fill="#99a4b3"><title>Community · Claim a safehouse and enforce territory rights · Missing</title></rect>
+        <text x="464" y="281" text-anchor="middle" class="value">1</text>
+        <text x="568" y="281" text-anchor="middle" class="value">3</text>
+        <text x="670" y="281" text-anchor="middle" class="zero">0</text>
+        <text x="771" y="281" text-anchor="middle" class="value">1</text>
+        <text x="20" y="316" style="font-size:16px">World simulation</text>
+        <rect x="214.00" y="305" width="29.14" height="12" rx="2" fill="#4685df"><title>World simulation · Set and silence a carried alarm · Test only</title></rect>
+        <rect x="245.33" y="305" width="29.14" height="12" rx="2" fill="#4685df"><title>World simulation · Receive an hourly weather bulletin by radio · Test only</title></rect>
+        <rect x="276.67" y="305" width="29.14" height="12" rx="2" fill="#d79935"><title>World simulation · Experience changing weather including rain and storms · Partial</title></rect>
+        <rect x="308.00" y="305" width="29.14" height="12" rx="2" fill="#d79935"><title>World simulation · Switch a powered room circuit and remove a light bulb · Partial</title></rect>
+        <rect x="339.33" y="305" width="29.14" height="12" rx="2" fill="#99a4b3"><title>World simulation · Cook food on an operating stove · Missing</title></rect>
+        <rect x="370.67" y="305" width="29.14" height="12" rx="2" fill="#99a4b3"><title>World simulation · Plow, plant and harvest crops · Missing</title></rect>
+        <text x="464" y="316" text-anchor="middle" class="zero">0</text>
+        <text x="568" y="316" text-anchor="middle" class="value">2</text>
+        <text x="670" y="316" text-anchor="middle" class="value">2</text>
+        <text x="771" y="316" text-anchor="middle" class="value">2</text>
+        <path d="M20 335H816 M20 378H816" stroke="#9299a3" stroke-opacity=".42"/>
+        <text x="20" y="359">All scenarios</text>
+        <rect x="214.00" y="348" width="44.48" height="12" fill="#20966a"/>
+        <text x="464" y="359" text-anchor="middle">11</text>
+        <rect x="258.48" y="348" width="64.70" height="12" fill="#4685df"/>
+        <text x="568" y="359" text-anchor="middle">16</text>
+        <rect x="323.17" y="348" width="24.26" height="12" fill="#d79935"/>
+        <text x="670" y="359" text-anchor="middle">6</text>
+        <rect x="347.43" y="348" width="52.57" height="12" fill="#99a4b3"/>
+        <text x="771" y="359" text-anchor="middle">13</text>
+    </g>
+    <g id="raknet" role="group" aria-label="RakNet transport">
+        <text x="55" y="-12" text-anchor="middle">RakNet</text>
+        <g transform="translate(14.294 4) scale(0.848039)">
+    <g fill="#26a641">
+        <use href="#cell" x="16" y="0"><title>00 Connected ping</title></use>
+        <use href="#cell" x="32" y="0"><title>01 Unconnected ping</title></use>
+        <use href="#cell" x="48" y="0"><title>03 Connected pong</title></use>
+        <use href="#cell" x="64" y="0"><title>05 Open connection request 1</title></use>
+        <use href="#cell" x="16" y="16"><title>06 Open connection reply 1</title></use>
+        <use href="#cell" x="32" y="16"><title>07 Open connection request 2</title></use>
+        <use href="#cell" x="48" y="16"><title>08 Open connection reply 2</title></use>
+        <use href="#cell" x="64" y="16"><title>09 Connection request</title></use>
+        <use href="#cell" x="16" y="32"><title>10 Connection accepted</title></use>
+        <use href="#cell" x="32" y="32"><title>11 Connection failed</title></use>
+        <use href="#cell" x="48" y="32"><title>12 Already connected</title></use>
+        <use href="#cell" x="64" y="32"><title>13 New incoming connection</title></use>
+        <use href="#cell" x="16" y="48"><title>14 Server full</title></use>
+        <use href="#cell" x="32" y="48"><title>15 Disconnect</title></use>
+        <use href="#cell" x="48" y="48"><title>17 Banned</title></use>
+        <use href="#cell" x="64" y="48"><title>18 Invalid password</title></use>
+        <use href="#cell" x="16" y="64"><title>19 Incompatible protocol</title></use>
+        <use href="#cell" x="32" y="64"><title>1c Unconnected pong</title></use>
+        <use href="#cell" x="48" y="64"><title>2c Voice request</title></use>
+        <use href="#cell" x="64" y="64"><title>2d Voice reply</title></use>
+        <use href="#cell" x="16" y="80"><title>2e Voice channel close</title></use>
+    </g>
     <g fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2">
-        <use href="#outlined" x="20" y="0"><title>Checksum</title></use>
-        <use href="#outlined" x="180" y="0"><title>GoogleAuthKey</title></use>
-        <use href="#outlined" x="196" y="0"><title>GoogleAuth</title></use>
-        <use href="#outlined" x="212" y="0"><title>GoogleAuthRequest</title></use>
-        <use href="#outlined" x="244" y="0"><title>PlayerUpdateUnreliable</title></use>
-        <use href="#outlined" x="340" y="0"><title>AddXPMultiplier</title></use>
-        <use href="#outlined" x="372" y="0"><title>PlayerDeath</title></use>
-        <use href="#outlined" x="420" y="0"><title>GameCharacterAttachedItem</title></use>
-        <use href="#outlined" x="436" y="0"><title>VariableSync</title></use>
-        <use href="#outlined" x="484" y="0"><title>ForageItemFound</title></use>
-        <use href="#outlined" x="500" y="0"><title>ForageRequestZone</title></use>
-        <use href="#outlined" x="516" y="0"><title>ForagePool</title></use>
-        <use href="#outlined" x="532" y="0"><title>ForageSpot</title></use>
-        <use href="#outlined" x="548" y="0"><title>PlayerDropHeldItems</title></use>
-        <use href="#outlined" x="564" y="0"><title>ClothingWetness</title></use>
-        <use href="#outlined" x="612" y="0"><title>RejectMedicalCheck</title></use>
-        <use href="#outlined" x="628" y="0"><title>HiddenAuthors</title></use>
-        <use href="#outlined" x="724" y="0"><title>ChunkNotReady</title></use>
-        <use href="#outlined" x="756" y="0"><title>ZombieSimulationUnreliable</title></use>
-        <use href="#outlined" x="772" y="0"><title>ZombieSimulationReliable</title></use>
-        <use href="#outlined" x="788" y="0"><title>ZombieSynchronizationUnreliable</title></use>
-        <use href="#outlined" x="804" y="0"><title>ZombieSynchronizationReliable</title></use>
-        <use href="#outlined" x="820" y="0"><title>ZombieDeleteOnClient</title></use>
-        <use href="#outlined" x="36" y="16"><title>ZombieStagger</title></use>
-        <use href="#outlined" x="52" y="16"><title>ZombieDeath</title></use>
-        <use href="#outlined" x="68" y="16"><title>SlowFactor</title></use>
-        <use href="#outlined" x="100" y="16"><title>Thump</title></use>
-        <use href="#outlined" x="132" y="16"><title>AnimalCommand</title></use>
-        <use href="#outlined" x="148" y="16"><title>AnimalOwnership</title></use>
-        <use href="#outlined" x="164" y="16"><title>AnimalPacket</title></use>
-        <use href="#outlined" x="180" y="16"><title>AnimalUpdateReliable</title></use>
-        <use href="#outlined" x="196" y="16"><title>AnimalUpdateUnreliable</title></use>
-        <use href="#outlined" x="212" y="16"><title>AnimalEvent</title></use>
-        <use href="#outlined" x="228" y="16"><title>AnimalDeath</title></use>
-        <use href="#outlined" x="244" y="16"><title>AnimalTracks</title></use>
-        <use href="#outlined" x="260" y="16"><title>AddTrack</title></use>
-        <use href="#outlined" x="276" y="16"><title>ManageAnimalTrackOnWorldMap</title></use>
-        <use href="#outlined" x="468" y="16"><title>VehiclePassengerRequest</title></use>
-        <use href="#outlined" x="484" y="16"><title>VehiclePassengerResponse</title></use>
-        <use href="#outlined" x="548" y="16"><title>VehicleSoundAddVehicle</title></use>
-        <use href="#outlined" x="564" y="16"><title>VehicleSoundRemoveVehicle</title></use>
-        <use href="#outlined" x="580" y="16"><title>VehicleSoundUpdateVehicle</title></use>
-        <use href="#outlined" x="612" y="16"><title>Helicopter</title></use>
-        <use href="#outlined" x="644" y="16"><title>EatFood</title></use>
-        <use href="#outlined" x="660" y="16"><title>Drink</title></use>
-        <use href="#outlined" x="676" y="16"><title>BurnCorpse</title></use>
-        <use href="#outlined" x="692" y="16"><title>SneezeCough</title></use>
-        <use href="#outlined" x="724" y="16"><title>RemoveBlood</title></use>
-        <use href="#outlined" x="740" y="16"><title>WakeUpPlayer</title></use>
-        <use href="#outlined" x="756" y="16"><title>EatBody</title></use>
-        <use href="#outlined" x="772" y="16"><title>ReadAnnotedMap</title></use>
-        <use href="#outlined" x="788" y="16"><title>ZombieHelmetFalling</title></use>
-        <use href="#outlined" x="820" y="16"><title>SetMultiplier</title></use>
-        <use href="#outlined" x="36" y="32"><title>StartPause</title></use>
-        <use href="#outlined" x="52" y="32"><title>StopPause</title></use>
-        <use href="#outlined" x="100" y="32"><title>SandboxOptions</title></use>
-        <use href="#outlined" x="116" y="32"><title>ServerQuit</title></use>
-        <use href="#outlined" x="164" y="32"><title>MetaGrid</title></use>
-        <use href="#outlined" x="180" y="32"><title>WorldMessage</title></use>
-        <use href="#outlined" x="212" y="32"><title>ReloadOptions</title></use>
-        <use href="#outlined" x="228" y="32"><title>Kicked</title></use>
-        <use href="#outlined" x="244" y="32"><title>Ping</title></use>
-        <use href="#outlined" x="292" y="32"><title>WorldMap</title></use>
-        <use href="#outlined" x="356" y="32"><title>BuildAction</title></use>
-        <use href="#outlined" x="372" y="32"><title>FishingAction</title></use>
-        <use href="#outlined" x="420" y="32"><title>ReplaceInventoryItemInContainer</title></use>
-        <use href="#outlined" x="436" y="32"><title>SyncItemDelete</title></use>
-        <use href="#outlined" x="468" y="32"><title>AddObjectToMap</title></use>
-        <use href="#outlined" x="484" y="32"><title>AddCorpseToMap</title></use>
-        <use href="#outlined" x="516" y="32"><title>RemoveCorpseFromMap</title></use>
-        <use href="#outlined" x="548" y="32"><title>RemoveContestedItemsFromInventory</title></use>
-        <use href="#outlined" x="564" y="32"><title>ItemStats</title></use>
-        <use href="#outlined" x="596" y="32"><title>AddExplosiveTrap</title></use>
-        <use href="#outlined" x="612" y="32"><title>SledgehammerDestroy</title></use>
-        <use href="#outlined" x="628" y="32"><title>SyncPlayerAlarmClock</title></use>
-        <use href="#outlined" x="644" y="32"><title>SyncWorldAlarmClock</title></use>
-        <use href="#outlined" x="660" y="32"><title>SyncExtendedPlacement</title></use>
-        <use href="#outlined" x="676" y="32"><title>SyncItemActivated</title></use>
-        <use href="#outlined" x="692" y="32"><title>GlobalObjects</title></use>
-        <use href="#outlined" x="708" y="32"><title>ReceiveModData</title></use>
-        <use href="#outlined" x="740" y="32"><title>GlobalModData</title></use>
-        <use href="#outlined" x="756" y="32"><title>GlobalModDataRequest</title></use>
-        <use href="#outlined" x="788" y="32"><title>SyncItemModData</title></use>
-        <use href="#outlined" x="804" y="32"><title>SyncHandWeaponFields</title></use>
-        <use href="#outlined" x="20" y="48"><title>PlayerHitSquare</title></use>
-        <use href="#outlined" x="36" y="48"><title>PlayerHitObject</title></use>
-        <use href="#outlined" x="52" y="48"><title>PlayerHitVehicle</title></use>
-        <use href="#outlined" x="68" y="48"><title>PlayerHitZombie</title></use>
-        <use href="#outlined" x="84" y="48"><title>PlayerHitPlayer</title></use>
-        <use href="#outlined" x="100" y="48"><title>PlayerHitAnimal</title></use>
-        <use href="#outlined" x="116" y="48"><title>ZombieHitPlayer</title></use>
-        <use href="#outlined" x="132" y="48"><title>AnimalHitPlayer</title></use>
-        <use href="#outlined" x="148" y="48"><title>AnimalHitAnimal</title></use>
-        <use href="#outlined" x="164" y="48"><title>AnimalHitThumpable</title></use>
-        <use href="#outlined" x="180" y="48"><title>ZombieHitThumpable</title></use>
-        <use href="#outlined" x="196" y="48"><title>VehicleHitZombie</title></use>
-        <use href="#outlined" x="212" y="48"><title>VehicleHitPlayer</title></use>
-        <use href="#outlined" x="228" y="48"><title>VehicleHitAnimal</title></use>
-        <use href="#outlined" x="356" y="48"><title>PlayerEmptyShot</title></use>
-        <use href="#outlined" x="372" y="48"><title>PlayerSteppedOnGlass</title></use>
-        <use href="#outlined" x="388" y="48"><title>HitStatistic</title></use>
-        <use href="#outlined" x="420" y="48"><title>RangedWeaponSound</title></use>
-        <use href="#outlined" x="436" y="48"><title>LoopedRangedWeaponSound</title></use>
-        <use href="#outlined" x="468" y="48"><title>AddAmbient</title></use>
-        <use href="#outlined" x="484" y="48"><title>ZombieSound</title></use>
-        <use href="#outlined" x="532" y="48"><title>PlaySoundEveryPlayer</title></use>
-        <use href="#outlined" x="548" y="48"><title>Statistics</title></use>
-        <use href="#outlined" x="580" y="48"><title>Weather</title></use>
-        <use href="#outlined" x="596" y="48"><title>StartRain</title></use>
-        <use href="#outlined" x="612" y="48"><title>StopRain</title></use>
-        <use href="#outlined" x="660" y="48"><title>IsoRegionServerPacket</title></use>
-        <use href="#outlined" x="708" y="48"><title>SyncThumpable</title></use>
-        <use href="#outlined" x="772" y="48"><title>ObjectChange</title></use>
-        <use href="#outlined" x="804" y="48"><title>ZombieDescriptors</title></use>
-        <use href="#outlined" x="820" y="48"><title>StartFire</title></use>
-        <use href="#outlined" x="20" y="64"><title>StopFire</title></use>
-        <use href="#outlined" x="52" y="64"><title>SendCustomColor</title></use>
-        <use href="#outlined" x="68" y="64"><title>SyncCompost</title></use>
-        <use href="#outlined" x="148" y="64"><title>AddAlarm</title></use>
-        <use href="#outlined" x="164" y="64"><title>ChangeTextColor</title></use>
-        <use href="#outlined" x="228" y="64"><title>StartFishSplash</title></use>
-        <use href="#outlined" x="260" y="64"><title>ToxicBuilding</title></use>
-        <use href="#outlined" x="276" y="64"><title>AddItemInInventory</title></use>
-        <use href="#outlined" x="292" y="64"><title>PlayerInventory</title></use>
-        <use href="#outlined" x="308" y="64"><title>Cheats</title></use>
-        <use href="#outlined" x="340" y="64"><title>InventoryRequestItem</title></use>
-        <use href="#outlined" x="356" y="64"><title>InventoryRemoveItem</title></use>
-        <use href="#outlined" x="372" y="64"><title>InventoryUpdateItem</title></use>
-        <use href="#outlined" x="388" y="64"><title>ChangePlayerStats</title></use>
-        <use href="#outlined" x="404" y="64"><title>NetworkUsers</title></use>
-        <use href="#outlined" x="420" y="64"><title>PVPEvents</title></use>
-        <use href="#outlined" x="436" y="64"><title>RequestNetworkUsers</title></use>
-        <use href="#outlined" x="452" y="64"><title>NetworkUserAction</title></use>
-        <use href="#outlined" x="468" y="64"><title>BanUnbanUserAction</title></use>
-        <use href="#outlined" x="484" y="64"><title>TeleportUserAction</title></use>
-        <use href="#outlined" x="500" y="64"><title>TeleportToHimUserAction</title></use>
-        <use href="#outlined" x="516" y="64"><title>Roles</title></use>
-        <use href="#outlined" x="532" y="64"><title>RequestRoles</title></use>
-        <use href="#outlined" x="548" y="64"><title>RolesEdit</title></use>
-        <use href="#outlined" x="564" y="64"><title>RequestUserLog</title></use>
-        <use href="#outlined" x="580" y="64"><title>AddUserlog</title></use>
-        <use href="#outlined" x="596" y="64"><title>RemoveUserlog</title></use>
-        <use href="#outlined" x="612" y="64"><title>AddWarningPoint</title></use>
-        <use href="#outlined" x="628" y="64"><title>ConstructedZone</title></use>
-        <use href="#outlined" x="644" y="64"><title>RegisterZone</title></use>
-        <use href="#outlined" x="660" y="64"><title>SyncZone</title></use>
-        <use href="#outlined" x="708" y="64"><title>FactionRemoveMember</title></use>
-        <use href="#outlined" x="724" y="64"><title>FactionChangeOwner</title></use>
-        <use href="#outlined" x="756" y="64"><title>FactionChangeTitle</title></use>
-        <use href="#outlined" x="772" y="64"><title>FactionDisband</title></use>
-        <use href="#outlined" x="820" y="64"><title>FactionStats</title></use>
-        <use href="#outlined" x="36" y="80"><title>ViewedTicket</title></use>
-        <use href="#outlined" x="68" y="80"><title>RemoveTicket</title></use>
-        <use href="#outlined" x="84" y="80"><title>ViewBannedIPs</title></use>
-        <use href="#outlined" x="100" y="80"><title>ViewBannedSteamIDs</title></use>
-        <use href="#outlined" x="132" y="80"><title>AcceptTrading</title></use>
-        <use href="#outlined" x="148" y="80"><title>RejectTrading</title></use>
-        <use href="#outlined" x="164" y="80"><title>TradingUIAddItem</title></use>
-        <use href="#outlined" x="180" y="80"><title>TradingUIRemoveItem</title></use>
-        <use href="#outlined" x="212" y="80"><title>WarStateSync</title></use>
-        <use href="#outlined" x="228" y="80"><title>WarSync</title></use>
-        <use href="#outlined" x="276" y="80"><title>PlayerLeaveChat</title></use>
-        <use href="#outlined" x="356" y="80"><title>RemoveChatTab</title></use>
-        <use href="#outlined" x="388" y="80"><title>PlayerNotFound</title></use>
-        <use href="#outlined" x="404" y="80"><title>SafehouseInvite</title></use>
-        <use href="#outlined" x="420" y="80"><title>SafehouseAccept</title></use>
-        <use href="#outlined" x="436" y="80"><title>SafehouseChangeMember</title></use>
-        <use href="#outlined" x="452" y="80"><title>SafehouseChangeOwner</title></use>
-        <use href="#outlined" x="468" y="80"><title>SafehouseChangeRespawn</title></use>
-        <use href="#outlined" x="484" y="80"><title>SafehouseChangeTitle</title></use>
-        <use href="#outlined" x="500" y="80"><title>SafehouseRelease</title></use>
-        <use href="#outlined" x="516" y="80"><title>SafehouseClaim</title></use>
-        <use href="#outlined" x="548" y="80"><title>SafehouseSync</title></use>
-        <use href="#outlined" x="564" y="80"><title>PopmanDebugCommand</title></use>
-        <use href="#outlined" x="580" y="80"><title>ServerDebugInfo</title></use>
-        <use href="#outlined" x="596" y="80"><title>ServerLOS</title></use>
-        <use href="#outlined" x="676" y="80"><title>RadioPostSilenceEvent</title></use>
-        <use href="#outlined" x="708" y="80"><title>BodyPartSync</title></use>
-        <use href="#outlined" x="724" y="80"><title>DebugStory</title></use>
-        <use href="#outlined" x="740" y="80"><title>SendItemListNet</title></use>
-        <use href="#outlined" x="756" y="80"><title>GameEntity</title></use>
-        <use href="#outlined" x="772" y="80"><title>SyncEntityResource</title></use>
-        <use href="#outlined" x="788" y="80"><title>ExtraInfo</title></use>
-        <use href="#outlined" x="820" y="80"><title>DebugRemoveItem</title></use>
+        <use href="#outlined" x="32" y="80"><title>1f Remote disconnection</title></use>
+        <use href="#outlined" x="48" y="80"><title>20 Remote connection lost</title></use>
+        <use href="#outlined" x="64" y="80"><title>21 Remote incoming connection</title></use>
+    </g>
+        </g>
+        <text class="count" x="55" y="105" text-anchor="middle" style="font-size:14px">21 tested</text>
+        <text class="count" x="55" y="122" text-anchor="middle" style="font-size:14px">3 native</text>
+    </g>
+    <path d="M106 -27V124" stroke="#9299a3" stroke-opacity=".42"/>
+    <g id="game" role="group" aria-label="Game packet handlers">
+        <text x="124" y="-12">Game packet handlers</text>
+        <text x="816" y="-12" text-anchor="end" class="count">146/306 (47.7%) · 160 without a handler</text>
+        <g transform="translate(124 4) scale(0.848039)">
+    <g fill="#26a641">
+        <use href="#cell" x="16" y="0"><title>Login</title></use>
+        <use href="#cell" x="32" y="0"><title>LoginQueueRequest</title></use>
+        <use href="#cell" x="48" y="0"><title>LoginQueueDone</title></use>
+        <use href="#cell" x="64" y="0"><title>LoadPlayerProfile</title></use>
+        <use href="#cell" x="80" y="0"><title>CreatePlayer</title></use>
+        <use href="#cell" x="96" y="0"><title>PlayerConnect</title></use>
+        <use href="#cell" x="112" y="0"><title>ConnectedPlayer</title></use>
+        <use href="#cell" x="128" y="0"><title>ConnectCoop</title></use>
+        <use href="#cell" x="144" y="0"><title>ConnectedCoop</title></use>
+        <use href="#cell" x="208" y="0"><title>PlayerUpdateReliable</title></use>
+        <use href="#cell" x="240" y="0"><title>PlayerDataRequest</title></use>
+        <use href="#cell" x="256" y="0"><title>HumanVisual</title></use>
+        <use href="#cell" x="272" y="0"><title>SyncClothing</title></use>
+        <use href="#cell" x="288" y="0"><title>SyncVisuals</title></use>
+        <use href="#cell" x="304" y="0"><title>Equip</title></use>
+        <use href="#cell" x="336" y="0"><title>HaloText</title></use>
+        <use href="#cell" x="368" y="0"><title>ChangeSafety</title></use>
+        <use href="#cell" x="384" y="0"><title>BodyDamageUpdate</title></use>
+        <use href="#cell" x="432" y="0"><title>SyncPlayerStats</title></use>
+        <use href="#cell" x="448" y="0"><title>SyncPlayerFields</title></use>
+        <use href="#cell" x="560" y="0"><title>RequestMedicalCheck</title></use>
+        <use href="#cell" x="576" y="0"><title>AcceptMedicalCheck</title></use>
+        <use href="#cell" x="624" y="0"><title>ServerMap</title></use>
+        <use href="#cell" x="656" y="0"><title>RequestZipList</title></use>
+        <use href="#cell" x="672" y="0"><title>NotRequiredInZip</title></use>
+        <use href="#cell" x="688" y="0"><title>RequestData</title></use>
+        <use href="#cell" x="272" y="16"><title>VehicleRequest</title></use>
+        <use href="#cell" x="288" y="16"><title>VehicleFullUpdate</title></use>
+        <use href="#cell" x="304" y="16"><title>VehicleUpdate</title></use>
+        <use href="#cell" x="320" y="16"><title>VehiclePhysicsReliable</title></use>
+        <use href="#cell" x="336" y="16"><title>VehiclePhysicsUnreliable</title></use>
+        <use href="#cell" x="384" y="16"><title>VehicleTowingState</title></use>
+        <use href="#cell" x="400" y="16"><title>VehicleRemove</title></use>
+        <use href="#cell" x="416" y="16"><title>VehicleCollide</title></use>
+        <use href="#cell" x="432" y="16"><title>VehiclePassengerPosition</title></use>
+        <use href="#cell" x="480" y="16"><title>VehicleEnter</title></use>
+        <use href="#cell" x="496" y="16"><title>VehicleExit</title></use>
+        <use href="#cell" x="512" y="16"><title>VehicleSwitchSeat</title></use>
+        <use href="#cell" x="576" y="16"><title>State</title></use>
+        <use href="#cell" x="608" y="16"><title>SmashWindow</title></use>
+        <use href="#cell" x="688" y="16"><title>AddBlood</title></use>
+        <use href="#cell" x="784" y="16"><title>TimeSync</title></use>
+        <use href="#cell" x="0" y="32"><title>AccessDenied</title></use>
+        <use href="#cell" x="48" y="32"><title>PlayerTimeout</title></use>
+        <use href="#cell" x="64" y="32"><title>SyncClock</title></use>
+        <use href="#cell" x="128" y="32"><title>MetaData</title></use>
+        <use href="#cell" x="176" y="32"><title>ReceiveCommand</title></use>
+        <use href="#cell" x="240" y="32"><title>SpawnRegion</title></use>
+        <use href="#cell" x="256" y="32"><title>WorldMapPlayerPosition</title></use>
+        <use href="#cell" x="288" y="32"><title>ItemTransaction</title></use>
+        <use href="#cell" x="304" y="32"><title>GeneralAction</title></use>
+        <use href="#cell" x="320" y="32"><title>NetTimedAction</title></use>
+        <use href="#cell" x="368" y="32"><title>AddInventoryItemToContainer</title></use>
+        <use href="#cell" x="384" y="32"><title>RemoveInventoryItemFromContainer</title></use>
+        <use href="#cell" x="432" y="32"><title>AddItemToMap</title></use>
+        <use href="#cell" x="480" y="32"><title>RemoveItemFromSquare</title></use>
+        <use href="#cell" x="512" y="32"><title>RequestItemsForContainer</title></use>
+        <use href="#cell" x="560" y="32"><title>AddBrokenGlass</title></use>
+        <use href="#cell" x="704" y="32"><title>ReceiveContainerModData</title></use>
+        <use href="#cell" x="752" y="32"><title>SyncItemFields</title></use>
+        <use href="#cell" x="800" y="32"><title>PlayerHit</title></use>
+        <use href="#cell" x="224" y="48"><title>PlayerDamage</title></use>
+        <use href="#cell" x="240" y="48"><title>PlayerStats</title></use>
+        <use href="#cell" x="256" y="48"><title>PlayerHealth</title></use>
+        <use href="#cell" x="272" y="48"><title>PlayerInjuries</title></use>
+        <use href="#cell" x="288" y="48"><title>PlayerEffects</title></use>
+        <use href="#cell" x="304" y="48"><title>PlayerXp</title></use>
+        <use href="#cell" x="320" y="48"><title>AttackCollisionCheckPacket</title></use>
+        <use href="#cell" x="384" y="48"><title>PlaySound</title></use>
+        <use href="#cell" x="432" y="48"><title>WorldSoundPacket</title></use>
+        <use href="#cell" x="480" y="48"><title>PlayWorldSound</title></use>
+        <use href="#cell" x="496" y="48"><title>StopSound</title></use>
+        <use href="#cell" x="544" y="48"><title>ScoreboardUpdate</title></use>
+        <use href="#cell" x="608" y="48"><title>ClimateManagerPacket</title></use>
+        <use href="#cell" x="624" y="48"><title>SyncPuddles</title></use>
+        <use href="#cell" x="656" y="48"><title>IsoRegionClientRequestFullUpdate</title></use>
+        <use href="#cell" x="704" y="48"><title>SyncIsoObject</title></use>
+        <use href="#cell" x="720" y="48"><title>ClientCommand</title></use>
+        <use href="#cell" x="736" y="48"><title>ObjectModData</title></use>
+        <use href="#cell" x="16" y="64"><title>UpdateItemSprite</title></use>
+        <use href="#cell" x="64" y="64"><title>GetModData</title></use>
+        <use href="#cell" x="80" y="64"><title>SyncPerks</title></use>
+        <use href="#cell" x="96" y="64"><title>SyncEquippedRadioFreq</title></use>
+        <use href="#cell" x="112" y="64"><title>UpdateOverlaySprite</title></use>
+        <use href="#cell" x="160" y="64"><title>SyncCustomLightSettings</title></use>
+        <use href="#cell" x="176" y="64"><title>ChunkObjectStateResponse</title></use>
+        <use href="#cell" x="192" y="64"><title>ChunkObjectStateRequest</title></use>
+        <use href="#cell" x="224" y="64"><title>FishingData</title></use>
+        <use href="#cell" x="656" y="64"><title>FactionInvite</title></use>
+        <use href="#cell" x="672" y="64"><title>FactionAccept</title></use>
+        <use href="#cell" x="720" y="64"><title>FactionChangeTag</title></use>
+        <use href="#cell" x="768" y="64"><title>FactionCreate</title></use>
+        <use href="#cell" x="784" y="64"><title>FactionSync</title></use>
+        <use href="#cell" x="0" y="80"><title>AddTicket</title></use>
+        <use href="#cell" x="32" y="80"><title>ViewTickets</title></use>
+        <use href="#cell" x="96" y="80"><title>RequestTrading</title></use>
+        <use href="#cell" x="176" y="80"><title>TradingUIUpdateState</title></use>
+        <use href="#cell" x="224" y="80"><title>InitPlayerChat</title></use>
+        <use href="#cell" x="240" y="80"><title>PlayerJoinChat</title></use>
+        <use href="#cell" x="272" y="80"><title>ChatMessageFromPlayer</title></use>
+        <use href="#cell" x="288" y="80"><title>ChatMessageToPlayer</title></use>
+        <use href="#cell" x="304" y="80"><title>PlayerStartPMChat</title></use>
+        <use href="#cell" x="320" y="80"><title>AddChatTab</title></use>
+        <use href="#cell" x="352" y="80"><title>PlayerConnectedToChat</title></use>
+        <use href="#cell" x="592" y="80"><title>WaveSignal</title></use>
+        <use href="#cell" x="608" y="80"><title>PlayerListensChannel</title></use>
+        <use href="#cell" x="624" y="80"><title>RadioServerData</title></use>
+        <use href="#cell" x="640" y="80"><title>RadioDeviceDataState</title></use>
+        <use href="#cell" x="672" y="80"><title>SyncRadioData</title></use>
+        <use href="#cell" x="784" y="80"><title>PlayerRole</title></use>
+    </g>
+    <g fill="#4685df">
+        <use href="#cell" x="224" y="0"><title>PlayerUpdateUnreliable</title></use>
+        <use href="#cell" x="528" y="0"><title>PlayerDropHeldItems</title></use>
+        <use href="#cell" x="592" y="0"><title>RejectMedicalCheck</title></use>
+        <use href="#cell" x="608" y="0"><title>HiddenAuthors</title></use>
+        <use href="#cell" x="448" y="16"><title>VehiclePassengerRequest</title></use>
+        <use href="#cell" x="464" y="16"><title>VehiclePassengerResponse</title></use>
+        <use href="#cell" x="528" y="16"><title>VehicleSoundAddVehicle</title></use>
+        <use href="#cell" x="544" y="16"><title>VehicleSoundRemoveVehicle</title></use>
+        <use href="#cell" x="560" y="16"><title>VehicleSoundUpdateVehicle</title></use>
+        <use href="#cell" x="96" y="32"><title>ServerQuit</title></use>
+        <use href="#cell" x="224" y="32"><title>Ping</title></use>
+        <use href="#cell" x="272" y="32"><title>WorldMap</title></use>
+        <use href="#cell" x="336" y="32"><title>BuildAction</title></use>
+        <use href="#cell" x="352" y="32"><title>FishingAction</title></use>
+        <use href="#cell" x="544" y="32"><title>ItemStats</title></use>
+        <use href="#cell" x="608" y="32"><title>SyncPlayerAlarmClock</title></use>
+        <use href="#cell" x="624" y="32"><title>SyncWorldAlarmClock</title></use>
+        <use href="#cell" x="640" y="32"><title>SyncExtendedPlacement</title></use>
+        <use href="#cell" x="656" y="32"><title>SyncItemActivated</title></use>
+        <use href="#cell" x="720" y="32"><title>GlobalModData</title></use>
+        <use href="#cell" x="736" y="32"><title>GlobalModDataRequest</title></use>
+        <use href="#cell" x="352" y="48"><title>PlayerSteppedOnGlass</title></use>
+        <use href="#cell" x="560" y="48"><title>Weather</title></use>
+        <use href="#cell" x="144" y="64"><title>ChangeTextColor</title></use>
+        <use href="#cell" x="688" y="64"><title>FactionRemoveMember</title></use>
+        <use href="#cell" x="704" y="64"><title>FactionChangeOwner</title></use>
+        <use href="#cell" x="736" y="64"><title>FactionChangeTitle</title></use>
+        <use href="#cell" x="752" y="64"><title>FactionDisband</title></use>
+        <use href="#cell" x="800" y="64"><title>FactionStats</title></use>
+        <use href="#cell" x="112" y="80"><title>AcceptTrading</title></use>
+        <use href="#cell" x="128" y="80"><title>RejectTrading</title></use>
+        <use href="#cell" x="144" y="80"><title>TradingUIAddItem</title></use>
+        <use href="#cell" x="160" y="80"><title>TradingUIRemoveItem</title></use>
+        <use href="#cell" x="256" y="80"><title>PlayerLeaveChat</title></use>
+        <use href="#cell" x="368" y="80"><title>PlayerNotFound</title></use>
+        <use href="#cell" x="688" y="80"><title>BodyPartSync</title></use>
     </g>
     <g fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2">
-        <use href="#outlined" x="660" y="0"><title>SentChunk</title></use>
-        <use href="#outlined" x="740" y="0"><title>ZombieList</title></use>
-        <use href="#outlined" x="20" y="16"><title>ZombieRequest</title></use>
-        <use href="#outlined" x="84" y="16"><title>ZombieControl</title></use>
-        <use href="#outlined" x="116" y="16"><title>ZombieFall</title></use>
-        <use href="#outlined" x="372" y="16"><title>VehicleTowingAttach</title></use>
-        <use href="#outlined" x="388" y="16"><title>VehicleTowingDetach</title></use>
-        <use href="#outlined" x="132" y="32"><title>MessageForAdmin</title></use>
-        <use href="#outlined" x="692" y="48"><title>SyncNonPvpZone</title></use>
-        <use href="#outlined" x="788" y="48"><title>BloodSplatter</title></use>
-        <use href="#outlined" x="324" y="64"><title>Teleport</title></use>
-        <use href="#outlined" x="532" y="80"><title>SafezoneClaim</title></use>
+        <use href="#outlined" x="640" y="0"><title>SentChunk</title></use>
+        <use href="#outlined" x="720" y="0"><title>ZombieList</title></use>
+        <use href="#outlined" x="0" y="16"><title>ZombieRequest</title></use>
+        <use href="#outlined" x="64" y="16"><title>ZombieControl</title></use>
+        <use href="#outlined" x="96" y="16"><title>ZombieFall</title></use>
+        <use href="#outlined" x="352" y="16"><title>VehicleTowingAttach</title></use>
+        <use href="#outlined" x="368" y="16"><title>VehicleTowingDetach</title></use>
+        <use href="#outlined" x="112" y="32"><title>MessageForAdmin</title></use>
+        <use href="#outlined" x="672" y="48"><title>SyncNonPvpZone</title></use>
+        <use href="#outlined" x="768" y="48"><title>BloodSplatter</title></use>
+        <use href="#outlined" x="304" y="64"><title>Teleport</title></use>
+        <use href="#outlined" x="512" y="80"><title>SafezoneClaim</title></use>
     </g>
-    <g fill="#26a641">
-        <use href="#cell" x="36" y="0"><title>Login</title></use>
-        <use href="#cell" x="52" y="0"><title>LoginQueueRequest</title></use>
-        <use href="#cell" x="68" y="0"><title>LoginQueueDone</title></use>
-        <use href="#cell" x="84" y="0"><title>LoadPlayerProfile</title></use>
-        <use href="#cell" x="100" y="0"><title>CreatePlayer</title></use>
-        <use href="#cell" x="116" y="0"><title>PlayerConnect</title></use>
-        <use href="#cell" x="132" y="0"><title>ConnectedPlayer</title></use>
-        <use href="#cell" x="148" y="0"><title>ConnectCoop</title></use>
-        <use href="#cell" x="164" y="0"><title>ConnectedCoop</title></use>
-        <use href="#cell" x="228" y="0"><title>PlayerUpdateReliable</title></use>
-        <use href="#cell" x="260" y="0"><title>PlayerDataRequest</title></use>
-        <use href="#cell" x="276" y="0"><title>HumanVisual</title></use>
-        <use href="#cell" x="292" y="0"><title>SyncClothing</title></use>
-        <use href="#cell" x="308" y="0"><title>SyncVisuals</title></use>
-        <use href="#cell" x="324" y="0"><title>Equip</title></use>
-        <use href="#cell" x="356" y="0"><title>HaloText</title></use>
-        <use href="#cell" x="388" y="0"><title>ChangeSafety</title></use>
-        <use href="#cell" x="404" y="0"><title>BodyDamageUpdate</title></use>
-        <use href="#cell" x="452" y="0"><title>SyncPlayerStats</title></use>
-        <use href="#cell" x="468" y="0"><title>SyncPlayerFields</title></use>
-        <use href="#cell" x="580" y="0"><title>RequestMedicalCheck</title></use>
-        <use href="#cell" x="596" y="0"><title>AcceptMedicalCheck</title></use>
-        <use href="#cell" x="644" y="0"><title>ServerMap</title></use>
-        <use href="#cell" x="676" y="0"><title>RequestZipList</title></use>
-        <use href="#cell" x="692" y="0"><title>NotRequiredInZip</title></use>
-        <use href="#cell" x="708" y="0"><title>RequestData</title></use>
-        <use href="#cell" x="292" y="16"><title>VehicleRequest</title></use>
-        <use href="#cell" x="308" y="16"><title>VehicleFullUpdate</title></use>
-        <use href="#cell" x="324" y="16"><title>VehicleUpdate</title></use>
-        <use href="#cell" x="340" y="16"><title>VehiclePhysicsReliable</title></use>
-        <use href="#cell" x="356" y="16"><title>VehiclePhysicsUnreliable</title></use>
-        <use href="#cell" x="404" y="16"><title>VehicleTowingState</title></use>
-        <use href="#cell" x="420" y="16"><title>VehicleRemove</title></use>
-        <use href="#cell" x="436" y="16"><title>VehicleCollide</title></use>
-        <use href="#cell" x="452" y="16"><title>VehiclePassengerPosition</title></use>
-        <use href="#cell" x="500" y="16"><title>VehicleEnter</title></use>
-        <use href="#cell" x="516" y="16"><title>VehicleExit</title></use>
-        <use href="#cell" x="532" y="16"><title>VehicleSwitchSeat</title></use>
-        <use href="#cell" x="596" y="16"><title>State</title></use>
-        <use href="#cell" x="628" y="16"><title>SmashWindow</title></use>
-        <use href="#cell" x="708" y="16"><title>AddBlood</title></use>
-        <use href="#cell" x="804" y="16"><title>TimeSync</title></use>
-        <use href="#cell" x="20" y="32"><title>AccessDenied</title></use>
-        <use href="#cell" x="68" y="32"><title>PlayerTimeout</title></use>
-        <use href="#cell" x="84" y="32"><title>SyncClock</title></use>
-        <use href="#cell" x="148" y="32"><title>MetaData</title></use>
-        <use href="#cell" x="196" y="32"><title>ReceiveCommand</title></use>
-        <use href="#cell" x="260" y="32"><title>SpawnRegion</title></use>
-        <use href="#cell" x="276" y="32"><title>WorldMapPlayerPosition</title></use>
-        <use href="#cell" x="308" y="32"><title>ItemTransaction</title></use>
-        <use href="#cell" x="324" y="32"><title>GeneralAction</title></use>
-        <use href="#cell" x="340" y="32"><title>NetTimedAction</title></use>
-        <use href="#cell" x="388" y="32"><title>AddInventoryItemToContainer</title></use>
-        <use href="#cell" x="404" y="32"><title>RemoveInventoryItemFromContainer</title></use>
-        <use href="#cell" x="452" y="32"><title>AddItemToMap</title></use>
-        <use href="#cell" x="500" y="32"><title>RemoveItemFromSquare</title></use>
-        <use href="#cell" x="532" y="32"><title>RequestItemsForContainer</title></use>
-        <use href="#cell" x="580" y="32"><title>AddBrokenGlass</title></use>
-        <use href="#cell" x="724" y="32"><title>ReceiveContainerModData</title></use>
-        <use href="#cell" x="772" y="32"><title>SyncItemFields</title></use>
-        <use href="#cell" x="820" y="32"><title>PlayerHit</title></use>
-        <use href="#cell" x="244" y="48"><title>PlayerDamage</title></use>
-        <use href="#cell" x="260" y="48"><title>PlayerStats</title></use>
-        <use href="#cell" x="276" y="48"><title>PlayerHealth</title></use>
-        <use href="#cell" x="292" y="48"><title>PlayerInjuries</title></use>
-        <use href="#cell" x="308" y="48"><title>PlayerEffects</title></use>
-        <use href="#cell" x="324" y="48"><title>PlayerXp</title></use>
-        <use href="#cell" x="340" y="48"><title>AttackCollisionCheckPacket</title></use>
-        <use href="#cell" x="404" y="48"><title>PlaySound</title></use>
-        <use href="#cell" x="452" y="48"><title>WorldSoundPacket</title></use>
-        <use href="#cell" x="500" y="48"><title>PlayWorldSound</title></use>
-        <use href="#cell" x="516" y="48"><title>StopSound</title></use>
-        <use href="#cell" x="564" y="48"><title>ScoreboardUpdate</title></use>
-        <use href="#cell" x="628" y="48"><title>ClimateManagerPacket</title></use>
-        <use href="#cell" x="644" y="48"><title>SyncPuddles</title></use>
-        <use href="#cell" x="676" y="48"><title>IsoRegionClientRequestFullUpdate</title></use>
-        <use href="#cell" x="724" y="48"><title>SyncIsoObject</title></use>
-        <use href="#cell" x="740" y="48"><title>ClientCommand</title></use>
-        <use href="#cell" x="756" y="48"><title>ObjectModData</title></use>
-        <use href="#cell" x="36" y="64"><title>UpdateItemSprite</title></use>
-        <use href="#cell" x="84" y="64"><title>GetModData</title></use>
-        <use href="#cell" x="100" y="64"><title>SyncPerks</title></use>
-        <use href="#cell" x="116" y="64"><title>SyncEquippedRadioFreq</title></use>
-        <use href="#cell" x="132" y="64"><title>UpdateOverlaySprite</title></use>
-        <use href="#cell" x="180" y="64"><title>SyncCustomLightSettings</title></use>
-        <use href="#cell" x="196" y="64"><title>ChunkObjectStateResponse</title></use>
-        <use href="#cell" x="212" y="64"><title>ChunkObjectStateRequest</title></use>
-        <use href="#cell" x="244" y="64"><title>FishingData</title></use>
-        <use href="#cell" x="676" y="64"><title>FactionInvite</title></use>
-        <use href="#cell" x="692" y="64"><title>FactionAccept</title></use>
-        <use href="#cell" x="740" y="64"><title>FactionChangeTag</title></use>
-        <use href="#cell" x="788" y="64"><title>FactionCreate</title></use>
-        <use href="#cell" x="804" y="64"><title>FactionSync</title></use>
-        <use href="#cell" x="20" y="80"><title>AddTicket</title></use>
-        <use href="#cell" x="52" y="80"><title>ViewTickets</title></use>
-        <use href="#cell" x="116" y="80"><title>RequestTrading</title></use>
-        <use href="#cell" x="196" y="80"><title>TradingUIUpdateState</title></use>
-        <use href="#cell" x="244" y="80"><title>InitPlayerChat</title></use>
-        <use href="#cell" x="260" y="80"><title>PlayerJoinChat</title></use>
-        <use href="#cell" x="292" y="80"><title>ChatMessageFromPlayer</title></use>
-        <use href="#cell" x="308" y="80"><title>ChatMessageToPlayer</title></use>
-        <use href="#cell" x="324" y="80"><title>PlayerStartPMChat</title></use>
-        <use href="#cell" x="340" y="80"><title>AddChatTab</title></use>
-        <use href="#cell" x="372" y="80"><title>PlayerConnectedToChat</title></use>
-        <use href="#cell" x="612" y="80"><title>WaveSignal</title></use>
-        <use href="#cell" x="628" y="80"><title>PlayerListensChannel</title></use>
-        <use href="#cell" x="644" y="80"><title>RadioServerData</title></use>
-        <use href="#cell" x="660" y="80"><title>RadioDeviceDataState</title></use>
-        <use href="#cell" x="692" y="80"><title>SyncRadioData</title></use>
-        <use href="#cell" x="804" y="80"><title>PlayerRole</title></use>
+    <g fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2">
+        <use href="#outlined" x="0" y="0"><title>Checksum</title></use>
+        <use href="#outlined" x="160" y="0"><title>GoogleAuthKey</title></use>
+        <use href="#outlined" x="176" y="0"><title>GoogleAuth</title></use>
+        <use href="#outlined" x="192" y="0"><title>GoogleAuthRequest</title></use>
+        <use href="#outlined" x="320" y="0"><title>AddXPMultiplier</title></use>
+        <use href="#outlined" x="352" y="0"><title>PlayerDeath</title></use>
+        <use href="#outlined" x="400" y="0"><title>GameCharacterAttachedItem</title></use>
+        <use href="#outlined" x="416" y="0"><title>VariableSync</title></use>
+        <use href="#outlined" x="464" y="0"><title>ForageItemFound</title></use>
+        <use href="#outlined" x="480" y="0"><title>ForageRequestZone</title></use>
+        <use href="#outlined" x="496" y="0"><title>ForagePool</title></use>
+        <use href="#outlined" x="512" y="0"><title>ForageSpot</title></use>
+        <use href="#outlined" x="544" y="0"><title>ClothingWetness</title></use>
+        <use href="#outlined" x="704" y="0"><title>ChunkNotReady</title></use>
+        <use href="#outlined" x="736" y="0"><title>ZombieSimulationUnreliable</title></use>
+        <use href="#outlined" x="752" y="0"><title>ZombieSimulationReliable</title></use>
+        <use href="#outlined" x="768" y="0"><title>ZombieSynchronizationUnreliable</title></use>
+        <use href="#outlined" x="784" y="0"><title>ZombieSynchronizationReliable</title></use>
+        <use href="#outlined" x="800" y="0"><title>ZombieDeleteOnClient</title></use>
+        <use href="#outlined" x="16" y="16"><title>ZombieStagger</title></use>
+        <use href="#outlined" x="32" y="16"><title>ZombieDeath</title></use>
+        <use href="#outlined" x="48" y="16"><title>SlowFactor</title></use>
+        <use href="#outlined" x="80" y="16"><title>Thump</title></use>
+        <use href="#outlined" x="112" y="16"><title>AnimalCommand</title></use>
+        <use href="#outlined" x="128" y="16"><title>AnimalOwnership</title></use>
+        <use href="#outlined" x="144" y="16"><title>AnimalPacket</title></use>
+        <use href="#outlined" x="160" y="16"><title>AnimalUpdateReliable</title></use>
+        <use href="#outlined" x="176" y="16"><title>AnimalUpdateUnreliable</title></use>
+        <use href="#outlined" x="192" y="16"><title>AnimalEvent</title></use>
+        <use href="#outlined" x="208" y="16"><title>AnimalDeath</title></use>
+        <use href="#outlined" x="224" y="16"><title>AnimalTracks</title></use>
+        <use href="#outlined" x="240" y="16"><title>AddTrack</title></use>
+        <use href="#outlined" x="256" y="16"><title>ManageAnimalTrackOnWorldMap</title></use>
+        <use href="#outlined" x="592" y="16"><title>Helicopter</title></use>
+        <use href="#outlined" x="624" y="16"><title>EatFood</title></use>
+        <use href="#outlined" x="640" y="16"><title>Drink</title></use>
+        <use href="#outlined" x="656" y="16"><title>BurnCorpse</title></use>
+        <use href="#outlined" x="672" y="16"><title>SneezeCough</title></use>
+        <use href="#outlined" x="704" y="16"><title>RemoveBlood</title></use>
+        <use href="#outlined" x="720" y="16"><title>WakeUpPlayer</title></use>
+        <use href="#outlined" x="736" y="16"><title>EatBody</title></use>
+        <use href="#outlined" x="752" y="16"><title>ReadAnnotedMap</title></use>
+        <use href="#outlined" x="768" y="16"><title>ZombieHelmetFalling</title></use>
+        <use href="#outlined" x="800" y="16"><title>SetMultiplier</title></use>
+        <use href="#outlined" x="16" y="32"><title>StartPause</title></use>
+        <use href="#outlined" x="32" y="32"><title>StopPause</title></use>
+        <use href="#outlined" x="80" y="32"><title>SandboxOptions</title></use>
+        <use href="#outlined" x="144" y="32"><title>MetaGrid</title></use>
+        <use href="#outlined" x="160" y="32"><title>WorldMessage</title></use>
+        <use href="#outlined" x="192" y="32"><title>ReloadOptions</title></use>
+        <use href="#outlined" x="208" y="32"><title>Kicked</title></use>
+        <use href="#outlined" x="400" y="32"><title>ReplaceInventoryItemInContainer</title></use>
+        <use href="#outlined" x="416" y="32"><title>SyncItemDelete</title></use>
+        <use href="#outlined" x="448" y="32"><title>AddObjectToMap</title></use>
+        <use href="#outlined" x="464" y="32"><title>AddCorpseToMap</title></use>
+        <use href="#outlined" x="496" y="32"><title>RemoveCorpseFromMap</title></use>
+        <use href="#outlined" x="528" y="32"><title>RemoveContestedItemsFromInventory</title></use>
+        <use href="#outlined" x="576" y="32"><title>AddExplosiveTrap</title></use>
+        <use href="#outlined" x="592" y="32"><title>SledgehammerDestroy</title></use>
+        <use href="#outlined" x="672" y="32"><title>GlobalObjects</title></use>
+        <use href="#outlined" x="688" y="32"><title>ReceiveModData</title></use>
+        <use href="#outlined" x="768" y="32"><title>SyncItemModData</title></use>
+        <use href="#outlined" x="784" y="32"><title>SyncHandWeaponFields</title></use>
+        <use href="#outlined" x="0" y="48"><title>PlayerHitSquare</title></use>
+        <use href="#outlined" x="16" y="48"><title>PlayerHitObject</title></use>
+        <use href="#outlined" x="32" y="48"><title>PlayerHitVehicle</title></use>
+        <use href="#outlined" x="48" y="48"><title>PlayerHitZombie</title></use>
+        <use href="#outlined" x="64" y="48"><title>PlayerHitPlayer</title></use>
+        <use href="#outlined" x="80" y="48"><title>PlayerHitAnimal</title></use>
+        <use href="#outlined" x="96" y="48"><title>ZombieHitPlayer</title></use>
+        <use href="#outlined" x="112" y="48"><title>AnimalHitPlayer</title></use>
+        <use href="#outlined" x="128" y="48"><title>AnimalHitAnimal</title></use>
+        <use href="#outlined" x="144" y="48"><title>AnimalHitThumpable</title></use>
+        <use href="#outlined" x="160" y="48"><title>ZombieHitThumpable</title></use>
+        <use href="#outlined" x="176" y="48"><title>VehicleHitZombie</title></use>
+        <use href="#outlined" x="192" y="48"><title>VehicleHitPlayer</title></use>
+        <use href="#outlined" x="208" y="48"><title>VehicleHitAnimal</title></use>
+        <use href="#outlined" x="336" y="48"><title>PlayerEmptyShot</title></use>
+        <use href="#outlined" x="368" y="48"><title>HitStatistic</title></use>
+        <use href="#outlined" x="400" y="48"><title>RangedWeaponSound</title></use>
+        <use href="#outlined" x="416" y="48"><title>LoopedRangedWeaponSound</title></use>
+        <use href="#outlined" x="448" y="48"><title>AddAmbient</title></use>
+        <use href="#outlined" x="464" y="48"><title>ZombieSound</title></use>
+        <use href="#outlined" x="512" y="48"><title>PlaySoundEveryPlayer</title></use>
+        <use href="#outlined" x="528" y="48"><title>Statistics</title></use>
+        <use href="#outlined" x="576" y="48"><title>StartRain</title></use>
+        <use href="#outlined" x="592" y="48"><title>StopRain</title></use>
+        <use href="#outlined" x="640" y="48"><title>IsoRegionServerPacket</title></use>
+        <use href="#outlined" x="688" y="48"><title>SyncThumpable</title></use>
+        <use href="#outlined" x="752" y="48"><title>ObjectChange</title></use>
+        <use href="#outlined" x="784" y="48"><title>ZombieDescriptors</title></use>
+        <use href="#outlined" x="800" y="48"><title>StartFire</title></use>
+        <use href="#outlined" x="0" y="64"><title>StopFire</title></use>
+        <use href="#outlined" x="32" y="64"><title>SendCustomColor</title></use>
+        <use href="#outlined" x="48" y="64"><title>SyncCompost</title></use>
+        <use href="#outlined" x="128" y="64"><title>AddAlarm</title></use>
+        <use href="#outlined" x="208" y="64"><title>StartFishSplash</title></use>
+        <use href="#outlined" x="240" y="64"><title>ToxicBuilding</title></use>
+        <use href="#outlined" x="256" y="64"><title>AddItemInInventory</title></use>
+        <use href="#outlined" x="272" y="64"><title>PlayerInventory</title></use>
+        <use href="#outlined" x="288" y="64"><title>Cheats</title></use>
+        <use href="#outlined" x="320" y="64"><title>InventoryRequestItem</title></use>
+        <use href="#outlined" x="336" y="64"><title>InventoryRemoveItem</title></use>
+        <use href="#outlined" x="352" y="64"><title>InventoryUpdateItem</title></use>
+        <use href="#outlined" x="368" y="64"><title>ChangePlayerStats</title></use>
+        <use href="#outlined" x="384" y="64"><title>NetworkUsers</title></use>
+        <use href="#outlined" x="400" y="64"><title>PVPEvents</title></use>
+        <use href="#outlined" x="416" y="64"><title>RequestNetworkUsers</title></use>
+        <use href="#outlined" x="432" y="64"><title>NetworkUserAction</title></use>
+        <use href="#outlined" x="448" y="64"><title>BanUnbanUserAction</title></use>
+        <use href="#outlined" x="464" y="64"><title>TeleportUserAction</title></use>
+        <use href="#outlined" x="480" y="64"><title>TeleportToHimUserAction</title></use>
+        <use href="#outlined" x="496" y="64"><title>Roles</title></use>
+        <use href="#outlined" x="512" y="64"><title>RequestRoles</title></use>
+        <use href="#outlined" x="528" y="64"><title>RolesEdit</title></use>
+        <use href="#outlined" x="544" y="64"><title>RequestUserLog</title></use>
+        <use href="#outlined" x="560" y="64"><title>AddUserlog</title></use>
+        <use href="#outlined" x="576" y="64"><title>RemoveUserlog</title></use>
+        <use href="#outlined" x="592" y="64"><title>AddWarningPoint</title></use>
+        <use href="#outlined" x="608" y="64"><title>ConstructedZone</title></use>
+        <use href="#outlined" x="624" y="64"><title>RegisterZone</title></use>
+        <use href="#outlined" x="640" y="64"><title>SyncZone</title></use>
+        <use href="#outlined" x="16" y="80"><title>ViewedTicket</title></use>
+        <use href="#outlined" x="48" y="80"><title>RemoveTicket</title></use>
+        <use href="#outlined" x="64" y="80"><title>ViewBannedIPs</title></use>
+        <use href="#outlined" x="80" y="80"><title>ViewBannedSteamIDs</title></use>
+        <use href="#outlined" x="192" y="80"><title>WarStateSync</title></use>
+        <use href="#outlined" x="208" y="80"><title>WarSync</title></use>
+        <use href="#outlined" x="336" y="80"><title>RemoveChatTab</title></use>
+        <use href="#outlined" x="384" y="80"><title>SafehouseInvite</title></use>
+        <use href="#outlined" x="400" y="80"><title>SafehouseAccept</title></use>
+        <use href="#outlined" x="416" y="80"><title>SafehouseChangeMember</title></use>
+        <use href="#outlined" x="432" y="80"><title>SafehouseChangeOwner</title></use>
+        <use href="#outlined" x="448" y="80"><title>SafehouseChangeRespawn</title></use>
+        <use href="#outlined" x="464" y="80"><title>SafehouseChangeTitle</title></use>
+        <use href="#outlined" x="480" y="80"><title>SafehouseRelease</title></use>
+        <use href="#outlined" x="496" y="80"><title>SafehouseClaim</title></use>
+        <use href="#outlined" x="528" y="80"><title>SafehouseSync</title></use>
+        <use href="#outlined" x="544" y="80"><title>PopmanDebugCommand</title></use>
+        <use href="#outlined" x="560" y="80"><title>ServerDebugInfo</title></use>
+        <use href="#outlined" x="576" y="80"><title>ServerLOS</title></use>
+        <use href="#outlined" x="656" y="80"><title>RadioPostSilenceEvent</title></use>
+        <use href="#outlined" x="704" y="80"><title>DebugStory</title></use>
+        <use href="#outlined" x="720" y="80"><title>SendItemListNet</title></use>
+        <use href="#outlined" x="736" y="80"><title>GameEntity</title></use>
+        <use href="#outlined" x="752" y="80"><title>SyncEntityResource</title></use>
+        <use href="#outlined" x="768" y="80"><title>ExtraInfo</title></use>
+        <use href="#outlined" x="800" y="80"><title>DebugRemoveItem</title></use>
     </g>
-    <use href="#cell" x="20" y="108" fill="#9299a3" fill-opacity=".4"/>
-    <text class="count" x="42" y="122">Not implemented · 0</text>
-    <use href="#outlined" x="244" y="108" fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2"/>
-    <text class="count" x="266" y="122">Source only · 184</text>
-    <use href="#outlined" x="432" y="108" fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2"/>
-    <text class="count" x="454" y="122">Tested, unused · 12</text>
-    <use href="#cell" x="636" y="108" fill="#26a641"/>
-    <text class="count" x="658" y="122">Tested and used · 110</text>
+        </g>
+    <use href="#cell" x="124" y="108" fill="#26a641"/>
+    <text class="count" x="144" y="122" style="font-size:14px">Routed + fixture · 110</text>
+    <use href="#cell" x="297" y="108" fill="#4685df"/>
+    <text class="count" x="317" y="122" style="font-size:14px">Routed + source · 36</text>
+    <use href="#outlined" x="470" y="108" fill="#9299a3" fill-opacity=".4" stroke="#26a641" stroke-width="2"/>
+    <text class="count" x="490" y="122" style="font-size:14px">Fixture only · 12</text>
+    <use href="#outlined" x="643" y="108" fill="#9299a3" fill-opacity=".4" stroke="#43a6ed" stroke-width="2"/>
+    <text class="count" x="663" y="122" style="font-size:14px">Source only · 148</text>
+    </g>
 </svg>

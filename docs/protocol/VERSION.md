@@ -70,7 +70,12 @@ directions and all verified variants on that page before extending coverage.
 
 Run `python .github/scripts/packet_coverage.py` from the repository root
 with Python 3.11+ and stable Rust. The script runs the protocol integration
-tests and updates both SVGs and the marked README section on success.
+tests and the Ruzoid binary's server tests. It updates the SVGs and marked
+README section only after both suites and all evidence checks succeed.
+The [readiness checklist](../READINESS.md) links stock-client observations
+and named server tests. Only successful client scenarios contribute to
+the headline. A test alone cannot promote a row to Live. Keep the table
+and its build version under review when changing the supported behavior.
 Pull requests produce a preview artifact when the charts change. Pushes
 and manual runs on `main` also commit changed output with the GitHub token.
 Branch rules must permit the bot to push for automatic publication.
@@ -81,17 +86,24 @@ complete game envelope, an offline RakNet packet or a connected control
 body. Record both directions when they use different IDs. Exclude synthetic
 packets, fragments and negative cases. The collector stores only IDs and
 counts each once, even when multiple variants pass. This measures codec
-tests. The generated grids use one square per ID. A plain gray square
-means no implemented form with a passing test. A blue border marks a
-source-only codec. A green border marks a tested codec without a server
-path. Solid green requires both a passing fixture and server use. Game IDs
-run from 0 to 305 in row order, including the six nested PlayerHit types.
-The generator intersects the two test sets with the reviewed
-`Server` column of [REGISTRY.md](REGISTRY.md#all-registry-entries).
-Update that column alongside each new send or receive path. The generator
-requires exactly one row for every ID. It counts even partial handling and
-does not measure the percentage of working gameplay. Running the stock
-client is reported separately for each tested scenario.
+tests. The lower panel shows RakNet on the left and game handlers on
+the right. Both RakNet views use the same test markers and cells.
+Transport IDs and local prefixes never count toward game handling
+or the stock-client scenario percentage.
+
+The game grid uses one square per ID, from 0 to 305 in row
+order including six nested PlayerHit types. Gray means no passing codec
+test. Green indicates fixture evidence and blue indicates a source-derived
+layout. Solid squares have an audited server path. Outlines have no such
+path. The handler count includes partial forms and explicit refusals.
+
+The generator reads the [Server column](REGISTRY.md#all-registry-entries)
+and the first column of the [runtime table](REGISTRY.md#runtime-routing).
+Keep one row per ID in the registry and link each source-derived route
+once in the runtime table. When a captured fixture becomes available,
+update its registry status and the runtime notes. The union counts one
+route per ID even if both kinds of evidence exist. The separate RakNet
+chart measures transport evidence.
 
 For layouts derived from Build 42.23.0 field writers and receiving logic,
 import `mod reference_support;` in the separate synthetic test. Call

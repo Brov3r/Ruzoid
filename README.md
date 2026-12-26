@@ -42,18 +42,20 @@ and liquid components still need stock client tests.
 The [one-client check](./docs/protocol/SOLO.md) also covered ripping a shirt,
 moving two rags, breaking a window, saving an injury and changing a dressing.
 The [autonomy plan](./docs/AUTONOMY.md#delivery-order) separates client
-observations from offline checks. The [vehicle session](./docs/VEHICLES.md#driving-session)
-verified packet layouts. Ruzoid can publish explicitly saved wrecks.
-Driving and item exchange are still unavailable.
+observations from offline checks. The [road session](./docs/protocol/SOLO.md#stock-client-road-session)
+confirmed driving the sedan across map grids. Cargo handling and
+two-player trade still need a live check after the latest changes.
 
-### 📊 Packet coverage
+### 📊 Server readiness
 
 [Registry audit](./docs/protocol/REGISTRY.md) · [Game packets](./docs/protocol/packets/README.md#game-packets) · [RakNet messages](./docs/protocol/packets/README.md#raknet-messages) · [Transport framing](./docs/protocol/packets/README.md#framing)
 
 <!-- packet-coverage:start -->
-<p><img width="12%" src="./assets/raknet_coverage.svg" alt="RakNet — 21 transport-tested IDs, 3 native-only prefixes"><img width="88%" src="./assets/packet_coverage.svg" alt="Game packets — 122 of 306 fixture-tested (39.9%), 184 source-only, 0 remaining. 110 tested and used, 12 tested but unused."></p>
+<img width="100%" src="./assets/packet_coverage.svg" alt="11/46 confirmed in game (23.9%), 16 test only, 6 partial, 13 missing. RakNet · 21 transport-tested IDs, 3 native-only prefixes. Game packet handlers 146/306 (47.7%) · 160 without a handler. 122 of 306 fixture-tested (39.9%), 184 source-only. 110 tested and used, 12 tested but unused.">
 
-<sub>One square per ID. **110/306 (35.9%)** game IDs have both [captured tests](./docs/protocol/VERSION.md#readme-packet-coverage) and a [server path](./docs/protocol/REGISTRY.md#all-registry-entries), including partial handling. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
+[Scenario evidence](./docs/READINESS.md) · [Packet audit](./docs/protocol/REGISTRY.md#runtime-routing) · [RakNet chart](./assets/raknet_coverage.svg "21 transport-tested IDs, 3 native-only prefixes")
+
+<sub>Only observed stock-client results count toward the scenario percentage. The [packet grid](./docs/protocol/VERSION.md#readme-packet-coverage) includes partial handlers and explicit refusals. [RakNet](./docs/protocol/packets/README.md#message-coverage) · 21 transport-tested IDs, 3 native-only prefixes. Blue outlines in the RakNet grid indicate offline prefix tests only.</sub>
 <!-- packet-coverage:end -->
 
 ## ✨ Features

@@ -28,7 +28,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Check chart generation
         run: python3 -m unittest discover -s .github/scripts/tests
-      - name: Test packet codecs and render coverage
+      - name: Test the server and packet codecs and render readiness
         env:
           RUSTUP_TOOLCHAIN: stable
         run: python3 .github/scripts/packet_coverage.py
