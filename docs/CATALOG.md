@@ -56,7 +56,7 @@ transfer, select an editor trait, place an object or run an animation.
 | Tiles | 60,779 names with numeric IDs | 61,276 declarations across six layers, 498 replacements retaining the first ID and one generated tree. A separate patch has 11,728 existing targets and 304 absent targets. The latter allocate no IDs. |
 | Characters | 47 perk slots including 35 skills, 7 categories, 3 inactive slots and 2 sentinels | Uses PerkFactory declaration slots, parent categories, passive flags and per-level XP after the multiplier. Also includes 97 traits, 25 professions, costs, conflicts, boosts, grants, 24 character stats, 17 body parts and 26 moodles. |
 | Appearance and animals | 239 male and 170 female outfit keys, 1,795 clothing keys, 91 hair styles, 9 beards, 8 voices, 30 animal and 21 breed keys | XML names and explicit shared definition identifiers. Outfit gender and breed family are part of the lookup scope. |
-| Vehicles | 241 scripts including trailers and damaged variants, 55 zone names | Scalar fields, template references, parts, wheels, seats, attachments and areas. Component lists are declared names expanded through template references. Wildcard mutations and runtime assembly remain **UNVERIFIED**. |
+| Vehicles | 241 scripts including trailers and damaged variants, 55 zone names | Scalar fields, template references, parts, wheels, seats, attachments and areas. The existing `part` and `passenger` arrays preserve [declaration order](#vehicle-declaration-order). |
 | Animation | 2,236 clip paths, 400 legacy paths, 28 sets, 493 state keys and 2,965 node files | Keys are relative paths without extensions. Four XML files sit outside state directories. Node fields link names, clip references, event names and target names. The 28 action groups have 485 state directories. Links omit conditions, timing and executable behavior. |
 | Other registries | 965 craft recipes, 63 evolved recipes, 29 repairs, 61 fluids, 464 item tags and more | Script headers and registered resource keys include sound, model and print identifiers. Only selected metadata is retained. Recipe execution, localization and asset payloads are outside the catalog. |
 
@@ -64,6 +64,39 @@ The tile reader follows `IsoWorld` load order and `IsoSpriteManager` duplicate
 handling. Properties are the merged declarations, including empty-string
 flags. Open, smashed and glass-removed links resolve by sheet-relative
 offset. This is separate from the world dictionary's sprite register.
+
+### Vehicle declaration order
+
+The 241 vehicle definitions contain 7,990 explicit part memberships
+and 380 passenger places. Both arrays retain their own first-declaration
+order in the model and in each of the 69 vehicle templates. The global
+`vehicle_part` and `vehicle_passenger` groups remain name dictionaries
+with 56 and 6 keys. Wheels, areas and attachments keep their sorted
+catalog representation.
+
+The extractor follows `ScriptParser.Block.elements`, `VehicleScript.Load`,
+`LoadTemplate`, `LoadPart`, `LoadPassenger` and the part and passenger
+copy methods. Direct declarations, inline `template!` bodies and copied
+`template` members take effect where encountered. An exact selector
+copies an existing name. A whole-list selector copies the source order.
+Redefining or copying an existing name updates that slot in place.
+Wildcard child patterns modify existing components without creating a
+new name. The catalog retains names only, so it does not reconstruct
+these property changes.
+
+For example, `CarNormal` starts with `TrunkDoor`, `TruckBed`, then the
+two front and two rear seats. In `VanSeats` the rear passenger pair
+precedes the middle pair. Alphabetical sorting would change both layouts.
+
+`VehicleParts.setScript` rebuilds its collection in script order and can
+reuse existing parts by name. Runtime assembly can also create a part
+that has no explicit part declaration. A populated lightbar block on
+`PickUpTruckLightsAirport` and `PickUpTruckLightsAirportSecurity`
+introduces `lightbar` before the 34 declared parts in each model.
+The catalog deliberately preserves only the 34 explicit names in
+those two arrays. **UNVERIFIED** — correspondence between declaration
+positions and wire indices, saved instances and runtime modifications.
+
 ### Texture and clip audit
 
 The audit scanned 4,065 Muldraugh cell header dictionaries and matched
@@ -106,8 +139,9 @@ shipped. Whether those branches are reached in live play is **UNVERIFIED**.
 defaults and post-processing, full animation binding, loaded sprite hashes,
 all variant behaviors and general map placement beyond the targeted audit.
 The catalog has no map geometry, rendered assets, audio, scripts or Java
-code. It does not implement movement, crafting, character creation rules,
-vehicle simulation or zombie AI.
+code. The [editor](../crates/server/src/registry/editor.rs) consumes its
+profession and trait rules during profile creation and recovery. The table
+alone does not implement movement, crafting, vehicle simulation or zombie AI.
 
 ## Data contract
 

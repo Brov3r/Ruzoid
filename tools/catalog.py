@@ -59,11 +59,20 @@ def version(client, reference):
 
 @dataclass
 class Block:
-    """A temporary declaration with its direct scalar fields and nested blocks."""
+    """Direct assignments and child declarations in one source-ordered sequence."""
 
     label: str
-    values: list = field(default_factory=list)
-    children: list = field(default_factory=list)
+    elements: list = field(default_factory=list)
+
+    @property
+    def values(self):
+        """Return the direct assignments in source order without any nested fields."""
+        return [v for v in self.elements if isinstance(v, tuple)]
+
+    @property
+    def children(self):
+        """Return the nested blocks without changing their relative positions."""
+        return [v for v in self.elements if isinstance(v, Block)]
 
     def fields(self):
         """Return the last assignment to each direct key."""
@@ -76,8 +85,15 @@ class Block:
 
 def parse(source):
     """Separate balanced declarations after removing block comments."""
-    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
-    check("/*" not in source, "unterminated comment")
+    # A template selector ending in slash-star before its comma is a value.
+    selector = r"\btemplate\s*=\s*[\w.]+\s*/\s*(?:area|part|passenger|wheel)\s*/\*(?=\s*,)"
+
+    def uncomment(match):
+        """Keep a whole-list selector and reject a comment missing its terminator."""
+        check(match[2] is None, "unterminated comment")
+        return match[1] or ""
+
+    source = re.sub(fr"({selector})|/\*.*?\*/|(/\*)", uncomment, source, flags=re.S)
     stack = [Block("")]
     for part in re.finditer(r"([^{}]*)([{}])", source):
         data, mark = part.groups()
@@ -86,11 +102,11 @@ def parse(source):
         for entry in data.split(","):
             key, eq, value = entry.partition("=")
             if eq:
-                stack[-1].values.append((key.strip(), value.strip()))
+                stack[-1].elements.append((key.strip(), value.strip()))
         if mark == "{":
             check(len(stack) < 64, "excessive block depth")
             child = Block(" ".join(label.split()))
-            stack[-1].children.append(child)
+            stack[-1].elements.append(child)
             stack.append(child)
         else:
             check(len(stack) > 1, "unexpected closing brace")
@@ -127,6 +143,36 @@ def attributes(block, keys):
     return result
 
 
+def plain_weight(block, props):
+    """Return integral thousandths only for reviewed, pristine ComboItem layouts.
+
+    Check the full declaration before dropping unexported strings. Even a
+    callback or model choice absent from the compact catalog can require
+    additional saved state. New properties therefore require another review.
+    """
+    if (props.get("ItemType") != "base:normal" or block.children
+            or block.label == "item Animal_Item_Dummy"
+            or props.get("DisplayCategory") not in {
+                "Material", "Tool", "Junk", "Cooking", "Gardening", "Electronics",
+                "Ammo", "FirstAid", "Household", "Camping", "Fishing", "Sports", "Instrument"}):
+        return None
+    fields = block.fields()
+    if not fields.keys() <= {
+            "DisplayCategory", "ItemType", "Weight", "Tags", "ConditionMax", "MetalValue",
+            "FireFuelRatio", "ConditionLowerChanceOneIn", "AlwaysWelcomeGift", "SurvivalGear",
+            "Medical", "count", "Packaged", "BandagePower", "CanBandage", "ReplaceOnUse",
+            "FabricType", "FishingLure", "PlaceOneSound", "WorldStaticModel", "ItemAfterCleaning",
+            "BreakSound", "DigType", "Tooltip", "Researchablerecipes", "PlaceMultipleSound",
+            "DoubleClickRecipe", "StaticModel", "Icon"}:
+        return None
+    raw = fields.get("Weight", "")
+    if not re.fullmatch(r"\d+(?:\.\d{1,3})?", raw):
+        return None
+    units, _, fraction = raw.partition(".")
+    weight = int(units) * 1000 + int(fraction.ljust(3, "0"))
+    return weight if 0 < weight <= 15000 else None
+
+
 def item(block):
     """Keep gameplay scalars, type links, tags and nested fluid capacity."""
     props = attributes(block, {
@@ -142,6 +188,9 @@ def item(block):
         if child.label == "component FluidContainer":
             props["FluidContainer"] = attributes(child, set())
     check("ItemType" in props and not props.get("Obsolete"), f"review {block.label}")
+    check("plainWeightMilli" not in props, f"reserved property on {block.label}")
+    if (weight := plain_weight(block, props)) is not None:
+        props["plainWeightMilli"] = weight
     return props
 
 
@@ -214,25 +263,39 @@ def sprite(block, name, overlay):
 
 
 def transport(blocks, rows):
-    """Expand named template references into scalar and component name indexes."""
+    """Preserve first declaration order for parts and seats in existing component arrays."""
     def resolve(name, visited):
+        """Expand template inclusions where they occur, retaining each named slot once."""
         check(name not in visited, f"recursive vehicle template {name}")
+        check(name in blocks, f"missing vehicle template {name}")
         block = blocks[name]
         props = {}
-        groups = defaultdict(set)
+        # Dictionary updates retain the first position of a repeated component.
+        groups = defaultdict(dict)
         templates = []
-        for key, value in block.values:
+        for element in block.elements:
+            if isinstance(element, Block):
+                kind, _, key = element.label.partition(" ")
+                if kind in ("part", "passenger", "wheel", "attachment", "area") and key and "*" not in key:
+                    groups[kind][key] = None
+                    rows["vehicle_" + kind][key] = {}
+                continue
+            key, value = element
             if key not in ("template!", "template"):
                 continue
-            reference, *selector = value.split("/")
+            reference, *selector = [s.strip() for s in value.split("/")]
             templates.append(value)
             inherited, components = resolve("template vehicle " + reference, visited | {name})
             if key == "template!":
+                check(not selector, f"unexpected inline template selector {value}")
                 props.update(inherited)
             if selector:
+                check(len(selector) == 2 and selector[0] in ("part", "passenger", "area", "wheel"),
+                      f"invalid vehicle template selector {value}")
                 kind, target = selector
                 if target != "*":
-                    groups[kind].add(target)
+                    check(target in components[kind], f"unresolved vehicle template selector {value}")
+                    groups[kind][target] = None
                     continue
                 groups[kind].update(components[kind])
             else:
@@ -241,17 +304,13 @@ def transport(blocks, rows):
         props.update(attributes(block, {"engineRPMType", "engineSound"}))
         if templates:
             props["templates"] = templates
-        for child in block.children:
-            kind, _, key = child.label.partition(" ")
-            if kind in ("part", "passenger", "wheel", "attachment", "area") and key and "*" not in key:
-                groups[kind].add(key)
-                rows["vehicle_" + kind][key] = {}
         return props, groups
 
     for name in sorted(blocks):
         props, groups = resolve(name, set())
         kind, key = name.split(" ", 1)
-        props.update({group: sorted(values) for group, values in groups.items()})
+        for group, values in groups.items():
+            props[group] = list(values) if group in ("part", "passenger") else sorted(values)
         rows[kind][key] = props
 
 

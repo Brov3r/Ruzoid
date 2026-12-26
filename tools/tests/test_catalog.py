@@ -46,6 +46,61 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.parse(source[:-1])
 
+    def test_vehicle_component_order(self):
+        """Expand mixed template forms at their declaration positions without moving replacements."""
+        source = """
+            template vehicle Stock {
+                part Motor {} passenger Right {} part Axle {} passenger Left {}
+                wheel Right {} wheel Left {}
+            }
+            template vehicle Cabin {
+                part Trim {} passenger Driver {}
+                template = Stock/part/Axle,
+                part Gear {} template = Stock/passenger/*,
+                /* part Hidden {} */
+            }
+            vehicle Model {
+                part Trim {} passenger Rear {} part Bumper {}
+                template! = Cabin,
+                passenger Driver {} part Trim {} part G* {} passenger * {}
+                template = Stock,
+                part Tail {} template = Stock/passenger/Right,
+                template = Stock/part/*,
+            }
+        """
+        rows = defaultdict(dict)
+        catalog.transport({block.label: block for block in catalog.parse(source)}, rows)
+        model = rows["vehicle"]["Model"]
+        self.assertEqual(model["part"], ["Trim", "Bumper", "Axle", "Gear", "Motor", "Tail"])
+        self.assertEqual(model["passenger"], ["Rear", "Driver", "Right", "Left"])
+        self.assertEqual(model["templates"], ["Cabin", "Stock", "Stock/passenger/Right",
+                                             "Stock/part/*"])
+        self.assertEqual(model["wheel"], ["Left", "Right"])
+        self.assertEqual(rows["template"]["vehicle Cabin"]["part"], ["Trim", "Axle", "Gear"])
+        self.assertEqual(set(rows["vehicle_part"]), set(model["part"]))
+        self.assertEqual(set(rows["vehicle_passenger"]), set(model["passenger"]))
+
+    def test_vehicle_declaration_limits(self):
+        """Ignore implicit or pattern-only components and reject malformed expansion."""
+        blocks = catalog.parse("vehicle Beacon { lightbar { soundSiren = Example, } "
+                               "part Lamp* {} passenger * {} part Hood {} part Hood {} }")
+        rows = defaultdict(dict)
+        catalog.transport({block.label: block for block in blocks}, rows)
+        self.assertEqual(rows["vehicle"]["Beacon"], {"part": ["Hood"]})
+        with self.assertRaisesRegex(ValueError, "unterminated comment"):
+            catalog.parse("vehicle Car { template = Stock/part/*, /* missing end }")
+        loop, = catalog.parse("template vehicle Loop { template! = Loop, }")
+        with self.assertRaisesRegex(ValueError, "recursive vehicle template"):
+            catalog.transport({loop.label: loop}, defaultdict(dict))
+
+    def test_vehicle_unresolved_selectors(self):
+        """Unknown selectors must never create a component or passenger name."""
+        for selector in ("part/Extra", "passenger/Absent"):
+            blocks = catalog.parse("template vehicle Stock { part Axle {} passenger Driver {} }"
+                                   "vehicle Model { template = Stock/" + selector + ", }")
+            with self.assertRaisesRegex(ValueError, "selector"):
+                catalog.transport({block.label: block for block in blocks}, defaultdict(dict))
+
     def test_tampering(self):
         """Refuse an invalid baseline before assigning any new numbers."""
         data = catalog.encode({"item": {"Base.Test": {}}}, {("item", "Base.Test"): 0},
@@ -57,6 +112,22 @@ class CatalogTests(unittest.TestCase):
             path.write_bytes(data.replace("Base.Test", "Base.Other").encode())
             with self.assertRaisesRegex(ValueError, "digest"):
                 catalog.snapshot(path)
+
+    def test_plain_items(self):
+        """Find eligible records before callbacks or unknown strings can disappear."""
+        base = "ItemType = base:normal, DisplayCategory = Material, Weight = 0.015,"
+        def item(extra):
+            """Normalize a synthetic item with an optional extra field or component."""
+            block, = catalog.parse("item Example {" + base + extra + "}")
+            return catalog.item(block)
+
+        self.assertEqual(item("")["plainWeightMilli"], 15)
+        for extra in ("OnCreate = CreateExample,", "IconsForTexture = example,",
+                      "component Durability { }", "NewField = text,", "Weight = 0.0001,",
+                      "Weight = 0,", "ItemType = base:drainable,"):
+            self.assertNotIn("plainWeightMilli", item(extra))
+        with self.assertRaisesRegex(ValueError, "reserved property"):
+            item("plainWeightMilli = 50,")
 
     def test_cross_references(self):
         """Validate all checked-in trait, perk, clothing and item references offline."""
@@ -83,6 +154,21 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(rows["character_stat"]), 24)
         self.assertEqual(rows["body_part"]["Hand_L"]["bandages"], ["Base.Bandage_LeftHand"])
         self.assertIn("Base.Bandage_LeftHand", rows["item"])
+        models = rows["vehicle"]
+        self.assertEqual(len(models), 241)
+        for field, total in [("part", 7990), ("passenger", 380)]:
+            arrays = [model.get(field, []) for model in models.values()]
+            self.assertEqual(sum(map(len, arrays)), total)
+            for members in arrays:
+                self.assertEqual(len(members), len(set(members)))
+                self.assertTrue(set(members) <= rows["vehicle_" + field].keys())
+        self.assertEqual(models["CarNormal"]["part"][:6], [
+            "TrunkDoor", "TruckBed", "SeatFrontLeft", "SeatFrontRight", "SeatRearLeft", "SeatRearRight"])
+        self.assertEqual(models["VanSeats"]["passenger"], [
+            "FrontLeft", "FrontRight", "RearLeft", "RearRight", "MiddleLeft", "MiddleRight"])
+        for name in ("PickUpTruckLightsAirport", "PickUpTruckLightsAirportSecurity"):
+            self.assertEqual(len(models[name]["part"]), 34)
+            self.assertNotIn("lightbar", models[name]["part"])
 
     def test_denied_rename(self):
         """Publish verified bytes if a Windows host permits writes but denies replacement."""
