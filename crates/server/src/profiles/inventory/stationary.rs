@@ -25,7 +25,7 @@ const MAX_INSTANCES: u8 = 32;
 ///
 /// # Errors
 ///
-/// Rejects invalid fields, unknown loot, collisions with floor placements,
+/// Rejects invalid fields, unknown loot, reserved troughs, collisions with floor placements,
 /// duplicate registrations, exhausted slot capacity and SQLite errors.
 pub(crate) fn register_station(
     db: &Connection,
@@ -50,6 +50,10 @@ pub(crate) fn register_station(
         contents: Vec::new(),
     };
     let [reset, x, y, z, object, index] = slot.key(reset_id)?;
+    ensure!(
+        !slot.passive(),
+        "a passive trough cannot be registered as stationary storage"
+    );
     ensure!(
         world::storage::lookup([x, y, z], i16::try_from(object)?, i16::try_from(index)?).is_none(),
         "this map container is discovered automatically"
@@ -159,6 +163,32 @@ pub(super) fn initialize(db: &Connection) -> anyhow::Result<()> {
 
 /// Validates an operator-selected target and its bounded ownership changes.
 impl Stationary {
+    /// Checks the physical destination's restrictions on an incoming root `item`.
+    ///
+    /// In the validated Build 42.23.0 subset, a nonempty wearable slot on
+    /// a non-bag identifies a Clothing instance. The complete base catalog
+    /// has no item assigned the FitsClothingRack tag. Withdrawals of
+    /// previously stored roots do not depend on these deposit restrictions.
+    pub(crate) fn accepts(&self, item: &Clothing) -> bool {
+        let Container::Object {
+            square,
+            object,
+            index,
+        } = self.target
+        else {
+            return false;
+        };
+        !self.passive()
+            && ((!item.is_bag() && !item.garment().location.is_empty())
+                || !world::storage::clothing_rack(square, object, index))
+    }
+
+    /// Identifies a passive trough at this exact object, regardless of slot.
+    fn passive(&self) -> bool {
+        matches!(self.target, Container::Object { square, object, .. }
+            if world::storage::trough(square, object).is_some())
+    }
+
     /// Returns the map policy for this exact endpoint, absent for local extensions.
     fn mapped(&self) -> Option<world::storage::Slot> {
         let Container::Object {
@@ -257,6 +287,11 @@ impl Stationary {
         let current = self.contents.iter().find(|item| item.id() == moved.id());
         if let Some(item) = current {
             ensure!(item.record() == moved.record(), "stationary child changed");
+        } else {
+            ensure!(
+                self.accepts(moved),
+                "item rejected by stationary destination"
+            );
         }
         self.validate(current.is_none().then_some(moved))?;
         Ok(current.is_none())
@@ -437,6 +472,10 @@ impl Stationary {
         reset_id: i32,
         moved: &Clothing,
     ) -> anyhow::Result<()> {
+        ensure!(
+            !self.passive(),
+            "cannot transfer items through a passive trough"
+        );
         let key = self.key(reset_id)?;
         let capacity: u8 = db
             .prepare_cached(
@@ -467,6 +506,10 @@ impl Stationary {
                 .execute(params![reset_id, moved.id().0, moved.record()])?;
             ensure!(changed == 1, "stationary withdrawal conflict");
         } else {
+            ensure!(
+                self.accepts(moved),
+                "item rejected by stationary destination"
+            );
             insert(db, key, moved)?;
         }
         Ok(())
@@ -533,15 +576,22 @@ fn scan(
         let initialized: u8 = row.get(6)?;
         ensure!(initialized <= 1, "invalid stationary initialization flag");
         let requested: bool = row.get(7).context("unsupported stationary loot")?;
-        if entry.mapped().is_none() {
+        let manual_slot = entry.mapped().is_none();
+        let passive = manual_slot && entry.passive();
+        if manual_slot {
             manual += 1;
             ensure!(manual <= MAX_CONTAINERS, "too many stationary containers");
-        } else if extensions_only {
+        }
+        if extensions_only && (!manual_slot || passive) {
             continue;
         }
         entry.read_contents(db, reset_id, definitions)?;
         roots += i64::try_from(entry.contents.len())?;
-        let seed = requested && initialized == 0 && entry.contents.is_empty();
+        if passive {
+            tracing::warn!(reset_id, target=?entry.target, items=entry.contents.len(),
+                "preserved registered trough contents without publishing a storage endpoint");
+        }
+        let seed = requested && initialized == 0 && !passive && entry.contents.is_empty();
         visit(entry, seed)?;
         count += 1;
     }
@@ -558,10 +608,11 @@ fn scan(
     Ok(count)
 }
 
-/// Returns only local extension slots for eager publication in `reset_id`.
+/// Returns public local extension slots for eager publication in `reset_id`.
 ///
 /// Reads `db` using `definitions` after the startup inventory scan has reserved
-/// identities. Returns an empty list when the operator registered no containers.
+/// identities. Passive troughs remain unpublished. Returns an empty list
+/// when the operator registered no public containers.
 ///
 /// # Errors
 ///

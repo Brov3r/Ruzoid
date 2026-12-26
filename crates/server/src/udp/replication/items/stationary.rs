@@ -282,7 +282,7 @@ impl Child {
     ) -> Result<Self, Error> {
         let deposit = incoming.is_some();
         let moved = if let Some(moved) = incoming {
-            if item != moved.id() {
+            if item != moved.id() || !candidate.accepts(&moved) {
                 return Err(Error::Index);
             }
             let mut ids = HashSet::with_capacity(usize::from(candidate.capacity));

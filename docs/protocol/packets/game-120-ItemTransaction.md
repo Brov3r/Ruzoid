@@ -296,6 +296,24 @@ to every ancestor before the modified path replaces the original. A bag can
 contain a second bag, but no third bag may appear on the same path. This is a
 local safety policy. Nested transfers on a stock client remain **UNVERIFIED**.
 
+### Clothing rack deposits
+
+The Build 42.23.0 `ItemContainer.isInvalidClothingRackItem` check applies
+to the physical `clothingrack` container. It accepts a `Clothing` object or
+an item with the `FITS_CLOTHING_RACK` tag. The checked catalog registers
+`base:fitsclothingrack` with no item assignments. The supported wearable
+schoolbag is a container. Its back slot does not make it clothing.
+
+The server checks a deposit against the destination's exact persistent
+map slot before the transfer decision and again on the SQLite worker.
+It uses the original item type even for floor, bag, pair and slot-to-slot
+transfers. An ineligible item follows the existing rejected transaction
+path. It creates no slot update or partial transfer. Withdrawals of old
+contents remain possible. A clothing shop can have ordinary counters,
+so room names and loot profiles cannot authorize this restriction.
+The request layout is unchanged. **UNVERIFIED** — live rejection at a
+clothing rack and any tag overrides outside the supported catalog.
+
 ### Direct transfers involving stationary storage
 
 Ruzoid checks [interaction range](game-134-RequestItemsForContainer.md#interaction-range)

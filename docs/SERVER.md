@@ -453,7 +453,7 @@ a subset of the base map. The server checks for occupancy at action time.
 The transfer of filled furniture, stacked boxes and rotation are unsupported.
 
 Normal operation requires no registration. The executable contains a
-564,266-byte compressed [catalog](../tools/map-discovery.md) of 266,875 candidate
+596,664-byte compressed [catalog](../tools/map-discovery.md) of 284,929 candidate
 slot addresses for Build 42.23.0. Cargo packs and verifies the supplied index. No extraction
 step, game installation, Java, Lua or separate data files are needed to
 build or run Ruzoid. Only regenerating the catalog for a new build needs
@@ -461,14 +461,19 @@ access to local client media. Startup reports the catalog size, distribution
 version and persistent inventory counts.
 
 The server checks an exact address and generates the [initial inventory](INVENTORY.md#stationary-containers-and-initial-loot)
-at the first authorized request. The 46,615 slots without a verified loot
+at the first authorized request. The 64,670 slots without a verified loot
 policy start empty. Unopened map slots use no database rows.
 Empty or looted slots stay empty across restarts. The catalog describes
 base-map storage only. The client supplies terrain from its local map.
 
 The optional local command can extend the catalog for the next startup
 at a verified tile with known zero-based object and container indices.
-It cannot override a catalog entry or create furniture.
+It cannot override a catalog entry or create furniture. The separate
+22,992-byte [passive trough index](protocol/packets/game-134-RequestItemsForContainer.md#passive-trough-references)
+reserves 2,874 object addresses. Earlier manual registrations on those
+objects generate a startup warning with the address and stored root count.
+The server validates the saved records and reserves their IDs. It neither
+publishes those slots nor grants a requested initial schoolbag.
 
 ```text
 .\Ruzoid.exe container register X Y Z OBJECT INDEX CAPACITY [Base.Bag_Schoolbag]

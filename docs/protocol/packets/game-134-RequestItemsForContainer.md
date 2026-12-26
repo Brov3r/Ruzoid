@@ -142,6 +142,11 @@ and event checks apply. No new fields or response types are involved.
 
 **UNVERIFIED** — live object ordinals across all new sites and the game's
 original contents and capacity rules for these additional containers.
+Address coverage does not establish item compatibility. In particular,
+`ItemContainer.isInvalidClothingRackItem` limits clothing racks to clothing
+and items tagged `FITS_CLOTHING_RACK`. The [deposit check](game-120-ItemTransaction.md#clothing-rack-deposits)
+uses a separate physical index because shop loot profiles also apply to
+other fixtures.
 
 ## Appliance storage and nearby devices
 
@@ -164,3 +169,54 @@ transactional transfers and private contents response described above.
 This only models storage. Turning appliances on, heating, fuel, cooking,
 power consumption and live confirmation of every placement remain
 **UNVERIFIED**. No activation or cooking response accompanies this request.
+
+## Shared object order
+
+`ContainerID.setObject` takes the index of the actual parent in the
+square's object list, then `IsoObject.getContainerIndex` identifies the
+compartment of that parent. A door, pane or other storage object can
+therefore share the square. A different ordinal or slot cannot authorize
+the request. The stationary request, private ID 125 response and existing
+transfer checks remain unchanged.
+
+Build 42.23.0 `IsoCell.PlaceLot` constructs objects before
+`IsoGridSquare.FixStackableObjects` changes the rendering sprite in place.
+`CellLoader.DoTileObjectCreation` creates a fireplace before checking
+ordinary wall attachments. Attached decoration and a merged floor do
+not confer a separate storage identity. `GameEntityFactory.CreateIsoEntityFromCellLoading`
+handles components of a custom movable item before normal sprite
+container creation. A custom item label alone does not add a second
+object or suppress a declared slot.
+
+Ruzoid resolves the parent ordinal with the same object ordering as
+doors and glass. A primary compartment takes slot 0. A freezer takes
+slot 1 after a primary or slot 0 on its own. Additional slots from
+this pass are explicitly excluded from automatic loot, including
+refrigerated compartments. The saved slot, floor placement, player
+rights and range checks still take precedence over a candidate.
+
+**UNVERIFIED** — runtime replacements and attached components can
+change the loaded state. A feeding trough may lack a container on
+a linked piece or when its fluid tank is occupied. See
+`IsoFeedingTrough.checkContainer`, `getMasterTrough` and
+`isItemAllowedInContainer`. A sprite declaration alone does not
+authorize a general-purpose storage slot on these objects.
+
+## Passive trough references
+
+`IsoWorld.LoadTileDefinitions` groups movable sprite grids by sheet,
+group, custom name and facing. The `IsoFeedingTrough` constructor selects
+the last grid tile as owner when no explicit link is supplied.
+`getMasterTrough` looks for that object on the same floor. Ruzoid checks
+the exact layer ordinal, complete rectangular grid definition and unique
+matching owner. A declaration without that object type or an unresolved
+link is recorded separately. This is passive geometry only. There is no
+generic ID 134 endpoint, implicit grant of items or automatic alias to
+the owner. Explicit links and the fluid state remain **UNVERIFIED**.
+
+If a wall-mounted fireplace precedes shelving, the independent fireplace
+retains its own ordinal. The shelves occupy the next one.
+`IsoFireplace` inherits normal item acceptance from `IsoObject`.
+Fresh discoveries start empty at both addresses. Already saved contents
+and their saved limits stay at the original address. Storage access does
+not implement heating, burning or cooking.

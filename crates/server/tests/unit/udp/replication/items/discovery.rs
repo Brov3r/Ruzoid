@@ -273,6 +273,316 @@ fn unstocked_map_storage_preserves_manual_slot() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A fireplace retains the old address while independent shelves start empty.
+///
+/// # Errors
+///
+/// Propagates fixture, definition, database, startup and discovery errors.
+///
+/// # Panics
+///
+/// Fails if loading an earlier save resizes the slot, changes an ID or
+/// creates a second copy of the item in the newly identified shelves.
+#[test]
+fn unstocked_map_storage_preserves_fireplace_contents() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let square = [10750, 9919, 0];
+    let target = |object| Container::Object {
+        square,
+        object,
+        index: 0,
+    };
+    let (slot, eligible) = world::storage::lookup_with_policy(square, 2, 0).unwrap();
+    assert_eq!((slot.capacity, eligible), (20, false));
+    let garment = Clothing::loot(ItemId(71005), "Belt2", &scene.definitions)?;
+    scene.db.execute(
+        "INSERT INTO stationary_containers(reset_id,x,y,z,object_index,container_index,capacity,initialized)
+         VALUES(17,10750,9919,0,2,0,10,1)", [],
+    )?;
+    scene.db.execute(
+        "INSERT INTO stationary_items(reset_id,x,y,z,object_index,container_index,item_id,record)
+         VALUES(17,10750,9919,0,2,0,71005,?1)",
+        [garment.record()],
+    )?;
+    for _ in 0..2 {
+        profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+        let saved = profiles::discover(&mut scene.db, 17, target(2), &scene.definitions)?;
+        assert_eq!(saved.capacity, 10);
+        assert_eq!(saved.contents.len(), 1);
+        assert_eq!(saved.contents[0].record(), garment.record());
+        let shelves = profiles::discover(&mut scene.db, 17, target(3), &scene.definitions)?;
+        assert_eq!(shelves.capacity, 10);
+        assert!(shelves.contents.is_empty());
+    }
+    Ok(())
+}
+
+/// Passive map objects neither mint items nor expose old manual registrations.
+///
+/// # Errors
+///
+/// Propagates fixture, item, database, startup and saved record query errors.
+///
+/// # Panics
+///
+/// Fails if a passive link, owner or untyped declaration becomes general
+/// storage or a previously held ID is lost or reissued during restoration.
+#[test]
+fn unstocked_map_storage_reserves_passive_declarations() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    for fields in [
+        ["32", "9439", "0", "1", "0", "8"],
+        ["38", "9356", "0", "2", "1", "8"],
+        ["755", "11622", "0", "1", "0", "8"],
+        ["15051", "429", "0", "1", "0", "8"],
+    ] {
+        assert!(profiles::register_station(&scene.db, 17, &fields).is_err());
+    }
+    let garment = Clothing::loot(ItemId(71006), "Belt2", &scene.definitions)?;
+    scene.db.execute(
+        "INSERT INTO stationary_containers(reset_id,x,y,z,object_index,container_index,capacity,initialized,initial_item)
+         VALUES(17,32,9439,0,1,0,8,1,NULL),(17,755,11622,0,1,0,8,0,'Base.Bag_Schoolbag')", [],
+    )?;
+    scene.db.execute(
+        "INSERT INTO stationary_items(reset_id,x,y,z,object_index,container_index,item_id,record)
+         VALUES(17,32,9439,0,1,0,71006,?1)",
+        [garment.record()],
+    )?;
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    assert!(profiles::stationary_containers(&scene.db, 17, &scene.definitions)?.is_empty());
+    let owner = Container::Object {
+        square: [32, 9439, 0],
+        object: 1,
+        index: 0,
+    };
+    assert!(profiles::discover(&mut scene.db, 17, owner, &scene.definitions).is_err());
+    let count: i64 = scene.db.query_row(
+        "SELECT count(*) FROM stationary_items WHERE reset_id=17",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 1);
+    let saved: Vec<u8> = scene.db.query_row(
+        "SELECT record FROM stationary_items JOIN temp.inventory_ids USING(reset_id,item_id)
+         WHERE reset_id=17 AND item_id=71006",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(saved, garment.record());
+    Ok(())
+}
+
+/// A supported elevated object can be the first object on its floor.
+///
+/// # Errors
+///
+/// Propagates setup, action, storage, serialization and delivery errors.
+///
+/// # Panics
+///
+/// Fails if a zero object index is rejected, remapped or given automatic loot.
+#[test]
+fn unstocked_map_storage_accepts_zero_ordinal() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let target = Container::Object {
+        square: [8123, 11588, 1],
+        object: 0,
+        index: 0,
+    };
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [8123.5, 11588.5, 1.0];
+    let mut request = OPEN.to_vec();
+    request[6..10].copy_from_slice(&8123_i32.to_be_bytes());
+    request[10..14].copy_from_slice(&11588_i32.to_be_bytes());
+    request[16] = 0;
+    scene.hub.dispatch(OWNER, &request)?;
+    resolve(&mut scene)?;
+    let empty = Packet::Add {
+        target,
+        groups: Vec::new(),
+    }
+    .encode()?;
+    assert_eq!(drain(&mut scene.viewer, &mut transport()?)?, [(1, empty)]);
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    let saved = profiles::discover(&mut scene.db, 17, target, &scene.definitions)?;
+    assert_eq!(saved.target, target);
+    assert!(saved.contents.is_empty());
+    Ok(())
+}
+
+/// Checks rack acceptance against the independent catalog and tag declarations.
+///
+/// # Errors
+///
+/// Propagates catalog input, SQL, registration and item construction failures.
+///
+/// # Panics
+///
+/// Fails if a supported non-garment gains the rack tag or an article's
+/// wearable location starts disagreeing with its actual ItemType.
+#[test]
+fn clothing_rack_catalog_contract() -> anyhow::Result<()> {
+    let catalog = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog.tsv"),
+    )?;
+    let mut types = std::collections::HashMap::new();
+    let db = rusqlite::Connection::open_in_memory()?;
+    let mut query = db.prepare(
+        "SELECT json_extract(?1,'$.ItemType'),EXISTS(
+        SELECT 1 FROM json_each(?1,'$.Tags') WHERE lower(value)='base:fitsclothingrack')",
+    )?;
+    for line in catalog.lines().filter_map(|s| s.strip_prefix("item\t")) {
+        let mut fields = line.splitn(3, '\t');
+        let key = fields.next().unwrap();
+        let json = fields.nth(1).unwrap();
+        let (kind, tag): (String, bool) =
+            query.query_row([json], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert!(!tag, "review rack tag on {key}");
+        types.insert(key, kind);
+    }
+    assert_eq!(types.len(), 5093);
+    let defs = &crate::test_registry::registry().definitions;
+    let rack = profiles::Stationary {
+        target: Container::Object {
+            square: [10628, 9911, 0],
+            object: 2,
+            index: 0,
+        },
+        capacity: 16,
+        contents: Vec::new(),
+    };
+    let mut clothing = 0;
+    for key in defs.clothing.keys().chain(defs.plain.keys()) {
+        if matches!(key.as_str(), "Moveable" | "AlarmClock2") {
+            continue;
+        }
+        let item = Clothing::loot(FIRST, key, defs)?;
+        let actual = types[item.garment().kind] == "base:clothing";
+        assert_eq!(rack.accepts(&item), actual, "{key}");
+        clothing += usize::from(actual);
+    }
+    assert_eq!(clothing, 43);
+    Ok(())
+}
+
+/// A physical rack rejects an owned schoolbag before policy but takes a garment.
+///
+/// # Errors
+///
+/// Propagates fixture, request, database and delivery errors.
+///
+/// # Panics
+///
+/// Fails if a bag enters the rack, if policy runs for a forbidden item or
+/// if a valid garment cannot be deposited and retrieved after that refusal.
+#[test]
+fn clothing_rack_transfer_is_checked_before_policy() -> anyhow::Result<()> {
+    let mut scene = issued()?;
+    crate::bootstrap::restore(&scene.db)?;
+    scene.db.execute("UPDATE world_state SET seed=17", [])?;
+    let rack = StationKey {
+        square: Square {
+            x: 10604,
+            y: 10382,
+            z: 0,
+        },
+        object: 2,
+        index: 0,
+    };
+    scene.hub.members.get_mut(&OWNER).unwrap().position = [10604.5, 10382.5, 0.0];
+    let mut open = REQUEST.to_vec();
+    open[6..10].copy_from_slice(&rack.square.x.to_be_bytes());
+    open[10..14].copy_from_slice(&rack.square.y.to_be_bytes());
+    scene.hub.dispatch(OWNER, &open)?;
+    resolve(&mut scene)?;
+    let mut wire = transport()?;
+    assert_eq!(drain(&mut scene.viewer, &mut wire)?.len(), 1);
+    TIMELINE.with_borrow_mut(Vec::clear);
+    let endpoint = Location::Stationary(rack);
+    let invalid = request(1, FIRST, Root, endpoint);
+    assert!(scene.hub.dispatch(OWNER, &invalid).is_err());
+    // The game loop owns the correlated refusal after dispatch fails.
+    scene.hub.decline_request(OWNER, &invalid);
+    assert!(scene.hub.items.pending.is_empty());
+    assert!(scene.saved()?.get(FIRST).unwrap().is_bag());
+    assert!(scene.hub.items.stations[&rack].state.contents.is_empty());
+    TIMELINE.with_borrow(|events| assert!(events.is_empty()));
+    assert_eq!(
+        drain(&mut scene.viewer, &mut wire)?,
+        [(1, reject_transfer(ActionId(1))?.to_vec())]
+    );
+    let belt = scene.item;
+    scene
+        .hub
+        .dispatch(OWNER, &request(2, belt, Root, endpoint))?;
+    scene.commit()?;
+    let at_rack = profiles::discover(&mut scene.db, 17, target(rack), &scene.definitions)?;
+    assert_eq!(at_rack.contents.len(), 1);
+    assert_eq!(at_rack.contents[0].id(), belt);
+    assert!(scene.saved()?.get(belt).is_none());
+    scene
+        .hub
+        .dispatch(OWNER, &request(3, belt, endpoint, Root))?;
+    scene.commit()?;
+    assert!(scene.saved()?.get(belt).is_some());
+    assert!(
+        profiles::discover(&mut scene.db, 17, target(rack), &scene.definitions)?
+            .contents
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// Checks worker-side direct deposits and withdrawal of incompatible legacy contents.
+///
+/// # Errors
+///
+/// Propagates database, fixture, restoration and direct transfer errors.
+///
+/// # Panics
+///
+/// Fails on an unauthorized direct move, stale ownership, lost schoolbag
+/// or failure to recover a schoolbag placed before rack restrictions.
+#[test]
+fn clothing_rack_worker_preserves_incompatible_legacy_items() -> anyhow::Result<()> {
+    let (mut scene, _peer) = populated()?;
+    let a = Container::Object {
+        square: [10604, 10382, 0],
+        object: 2,
+        index: 0,
+    };
+    let b = Container::Object {
+        square: [10609, 9953, 1],
+        object: 2,
+        index: 0,
+    };
+    scene.db.execute(
+        "INSERT INTO stationary_containers(reset_id,x,y,z,object_index,container_index,capacity,initialized)
+         VALUES(17,10604,10382,0,2,0,16,1)", [],
+    )?;
+    let bag = Clothing::schoolbag(ItemId(71234), &scene.definitions)?;
+    scene.db.execute(
+        "INSERT INTO stationary_items(reset_id,x,y,z,object_index,container_index,item_id,record)
+         VALUES(17,10604,10382,0,2,0,71234,?1)",
+        [bag.record()],
+    )?;
+    profiles::restore_inventory(&scene.db, 17, &scene.definitions)?;
+    let rack = profiles::discover(&mut scene.db, 17, a, &scene.definitions)?;
+    let other = profiles::discover(&mut scene.db, 17, b, &scene.definitions)?;
+    rack.send_to(&mut scene.db, 17, &bag, &other)?;
+    let rack = profiles::discover(&mut scene.db, 17, a, &scene.definitions)?;
+    let other = profiles::discover(&mut scene.db, 17, b, &scene.definitions)?;
+    assert!(other.send_to(&mut scene.db, 17, &bag, &rack).is_err());
+    assert!(
+        profiles::discover(&mut scene.db, 17, a, &scene.definitions)?
+            .contents
+            .is_empty()
+    );
+    let saved = profiles::discover(&mut scene.db, 17, b, &scene.definitions)?;
+    assert_eq!(saved.contents.len(), 1);
+    assert_eq!(saved.contents[0].record(), bag.record());
+    Ok(())
+}
+
 /// Two object ordinals on one appliance square have separate private views.
 ///
 /// # Errors

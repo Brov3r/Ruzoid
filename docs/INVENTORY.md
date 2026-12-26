@@ -226,9 +226,9 @@ and reload, and the official action duration are **UNVERIFIED**.
 
 ## Stationary containers and initial loot
 
-An [embedded address set](../tools/map-discovery.md) identifies 266,875
-candidate slots on 243,055 distinct tiles in the Build 42.23.0 base world.
-There are 256,276 primary and 10,599 secondary slots. The server searches
+An [embedded address set](../tools/map-discovery.md) identifies 284,929
+candidate slots on 259,681 distinct tiles in the Build 42.23.0 base world.
+There are 274,160 primary and 10,769 secondary slots. The server searches
 read-only records by X, Y, Z, object index and container index. No item
 instances, room names, assets or original chunk data are in the records.
 The executable needs no external catalog, map reader or game installation.
@@ -236,10 +236,12 @@ The stock client still loads its own terrain. The [furniture layout](CARTONS.md)
 resolves changes to supported boxes, crates and small chests before base lookup. A known
 stack can have multiple independent storage keys on one tile. The server
 can authorize access to each slot but never moves a stacked object.
-Ambiguous tiles and unsupported objects are skipped.
+Doors, panes and storage on the same square have different object indices.
+Eleven upper-floor placements have a storage object at index zero.
 
 The [additional storage](protocol/packets/game-134-RequestItemsForContainer.md#additional-stationary-storage)
-index marks 46,615 primary slots without a loot rule. They begin
+index marks 64,670 slots without a loot rule, including 220 primary
+and 170 secondary refrigerated compartments. They begin
 empty even in rooms that specialize other Storage slots. A player can
 deposit items and retrieve them through the usual transfers. Existing
 saved capacities and contents take priority. If an older save has loose
@@ -247,6 +249,20 @@ items on the same square, collect them before opening the container.
 The [appliance subset](protocol/packets/game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices)
 supports storage in ovens, microwaves, wood stoves and barbecues.
 Opening these compartments does not activate the appliance or cook food.
+The [shared order](protocol/packets/game-134-RequestItemsForContainer.md#shared-object-order)
+preserves every previous address. One wall-mounted fireplace now resolves
+independently of its shelves. A previously saved slot keeps its original
+contents and limit of 10. First access on a fresh world gives the fireplace
+20 places and the shelves 10, both empty.
+
+The [passive index](protocol/packets/game-134-RequestItemsForContainer.md#passive-trough-references)
+classifies 2,874 more declarations, bringing the census to 287,803.
+Of these, 2,223 are typed owner candidates, 231 link to a unique owner,
+four lack a matching owner and 416 have no explicit feeding trough class.
+These addresses grant no ordinary storage. Saved registrations there retain
+their contents and item identities without automatic publication or seeding.
+The map cannot establish live fluid state or prove that a trough has an
+item compartment at a specific time.
 
 The [static reach index](../tools/map-discovery.md#interaction-masks) checks
 confirmed walls in addition to distance and floor, including both ends of a
@@ -310,6 +326,13 @@ request it. Client cache behavior and rendering are **UNVERIFIED**.
 For liquids see [source and item balances](FLUIDS.md).
 
 ### Direct storage moves
+
+The [rack filter](protocol/packets/game-120-ItemTransaction.md#clothing-rack-deposits)
+identifies 3,689 physical clothing racks, including 64 initially empty ones.
+They accept clothing from the supported catalog. A wearable schoolbag is
+a container. Its contents cannot be deposited there as a single bag.
+The same condition applies to a transfer from another slot or the floor.
+Existing contents remain visible and removable. Initial loot is unchanged.
 
 The [stock requests](protocol/packets/game-120-ItemTransaction.md#direct-transfers-involving-stationary-storage)
 in V236 and V386 transfer a child from a carried bag or a whole loose item
