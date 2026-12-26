@@ -47,6 +47,83 @@ are parsed but do not bypass their respective simulation requirements.
 
 [Sanitized fixture tests](../../../crates/protocol/tests/services.rs)
 
+## Single-edge climb entries
+
+Two client-to-server enters carry the geometry of a proposed crossing.
+The [sanitized M9890 window](../../../crates/protocol/tests/fixtures/services/87-m9890.bin)
+goes east from (100,100,0) to (101,100,0) through object 2. The
+[M10063 fence](../../../crates/protocol/tests/fixtures/services/87-m10063.bin)
+goes south from (102,106,0) to (102,107,0). The common envelope position
+was sanitized independently, so it cannot establish the true starting
+square of M10063. A live receiver must authenticate the player, check both
+the reported position and the actual starting square, then verify the
+specific obstacle and landing against the current world.
+
+Both use stage 0, outer state, exactly one named event with an empty UTF
+value, UTF `outcome=success` and false `zombie_on_floor`. `prev_state`
+uses tag 33 and a qualified UTF class name. Table keys may arrive in any
+order. The common integer fields are big-endian.
+
+* `ClimbThroughWindowState` has `EventClimbWindow`, false `scratched`
+  and previous `zombie.ai.states.IdleState`. Its `params` (tag 34)
+  carries start X/Y and end X/Y in whole tiles (four i32), signed i8
+  floor, opposite X/Y (two i32), u8 direction and the climbing player's
+  i16 online ID and u8 character type 1, which must match the envelope.
+  A present NetObject has u8 marker 1, i16 zero-based ordinal, host X/Y
+  (two i32) and signed i8 floor. The final u8 flags assign 1 to a permitted
+  climb, 2 to scratching, 4 to a counter, 8 to a floor and 16 to a rope.
+  Only flags 9, opposite equal to end, and an object on the north or west
+  edge owner at the larger coordinate on the crossed axis qualify.
+* `ClimbOverFenceState` has `EventClimbFence` and previous
+  `zombie.ai.states.player.PlayerMovementState`. The i32 fields
+  `start_x`, `start_y`, `end_x`, `end_y` and `z` use tag 0. The i32
+  `dir` uses tag 32. In M10063 only the boolean fields `run` and
+  `solid_floor` are true. `sheet_rope`, `scratch`, `collidable`, `sprint`
+  and `counter` are false.
+
+`IsoDirections` and both states' positioning methods confirm cardinal
+ordinals 0 north, 2 west, 4 south and 6 east. Their `isIgnoreCollide`
+methods restrict displacement to the declared endpoints' rectangle on
+the same floor. Ruzoid exposes only a one-tile cardinal segment, map
+coordinates 0–65535, levels −32 through 31 and object ordinals 0–127.
+The limits are local policy. Unsupported combinations still pass through
+the existing structural decoder when well formed. Neither climb qualifies
+as a standalone visual relay. No health effect follows from the accessor.
+
+### Ruzoid movement
+
+A matching [one-edge crossing](../../COLLISION.md#a-single-controlled-crossing)
+can grant a short permission to the current session. It cannot change
+coordinates. Only a later authorized player report moves the actor.
+A duplicate cannot renew the permission. Blocked movement uses the
+[private correction](game-223-Teleport.md#blocked-step).
+
+### Lifetime and receiver
+
+`StateManager.enterState` queues the transition in `NetworkState`. Both
+climb constructors enable enter and square synchronization and disable
+exit synchronization. `StateManager.exitState` therefore supplies no
+matching stage 2 for either climb. `StatePacket.write` carries no start
+timestamp or duration. On an observing client `processEnterState` queues
+the event until `StatePacket.isAway` clears, using the same floor and
+`State.awayCheckDistance` of 0.2 tiles in Manhattan distance. This observer
+test does not authorize movement. The entry outcome can change during
+animation. **UNVERIFIED** exact duration, successful completion, other
+run or previous-state combinations, and server relay of these two forms.
+
+Sources for the nested fields are `ClimbThroughWindowPositioningParams`,
+`PZNetKahluaTableImpl`, `CharacterID`, `NetObject`,
+`ClimbThroughWindowState` and `ClimbOverFenceState` in Build 42.23.0.
+The calls in `IsoGameCharacter.climbThroughWindow` and
+`climbThroughWindowFrame` can emit the same window event. The event alone
+cannot identify glass. `climbOverFence` checks both
+`IsoWindow.canClimbThroughHelper` and `IsoGridSquare.isPlayerAbleToHopWallTo`.
+The latter excludes a crossing over a same-axis pane even if a hoppable
+sprite shares the square. A request involving a damaged window can have
+a randomized scratch, as shown by
+`ClimbThroughWindowState.getClimbThroughWindowPositioningParams`. The
+reported absence of an injury does not prove a landing is safe.
+
 ## Live action samples
 
 Run S is the two-client Ruzoid session with stock Build 42.23.0.

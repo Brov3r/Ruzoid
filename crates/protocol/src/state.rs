@@ -22,6 +22,115 @@ use crate::{
     login::{Error, take},
 };
 
+/// One proposed same-floor crossing. See [Transition::climb].
+///
+/// The two squares differ by exactly one cardinal step. Verify the actor,
+/// terrain, obstacle state and landing before allowing any displacement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Climb {
+    /// Origin in whole tiles, including the signed floor.
+    pub start: [i32; 3],
+    /// Claimed landing in whole tiles on the same floor.
+    pub end: [i32; 3],
+    /// Window ordinal at the edge owner, or absence for a fence.
+    pub window: Option<i16>,
+}
+
+/// Collects a possible climb while visiting the unordered parameter table.
+///
+/// The schema guarantees all required keys occur once. Only the previous
+/// state name borrows from the packet for lifetime `'a`.
+#[derive(Default)]
+struct ClimbFields<'a> {
+    /// Starting tile coordinates, in X/Y order.
+    start: [i32; 2],
+    /// Landing tile coordinates, in X/Y order.
+    end: [i32; 2],
+    /// Shared signed floor.
+    z: i32,
+    /// Direction ordinal in the client's eight-direction enumeration.
+    direction: i32,
+    /// Class from the state reference in the parameter table.
+    previous: &'a str,
+    /// Object index supplied by a present window reference.
+    window: Option<i16>,
+    /// A valid field outside the two supported climb variants was encountered.
+    unsupported: bool,
+}
+
+/// Separates structural field validity from the narrower gameplay subset.
+impl ClimbFields<'_> {
+    /// Consumes the window positioning block from `r` for the outer `player`.
+    ///
+    /// # Errors
+    ///
+    /// Only truncation or a malformed object-presence flag fails decoding.
+    /// An absent or inconsistent reference prevents a typed crossing.
+    fn positioning(&mut self, r: &mut Reader<'_>, player: OnlineId) -> Result<(), Error> {
+        self.start = [r.int()?, r.int()?];
+        self.end = [r.int()?, r.int()?];
+        self.z = i32::from(i8::from_be_bytes(take(&mut r.0)?));
+        let opposite = [r.int()?, r.int()?];
+        let [direction] = take(&mut r.0)?;
+        self.direction = i32::from(direction);
+        let actor = OnlineId(i16::from_be_bytes(take(&mut r.0)?));
+        let [kind] = take(&mut r.0)?;
+        self.unsupported |= actor != player || kind != 1 || opposite != self.end;
+        if flag(r)? {
+            let index = i16::from_be_bytes(take(&mut r.0)?);
+            let host = [r.int()?, r.int()?];
+            let floor = i8::from_be_bytes(take(&mut r.0)?);
+            self.window = Some(index);
+            self.unsupported |= !(0..=127).contains(&index)
+                || i32::from(floor) != self.z
+                || host
+                    != [
+                        self.start[0].max(self.end[0]),
+                        self.start[1].max(self.end[1]),
+                    ];
+        }
+        let [flags] = take(&mut r.0)?;
+        self.unsupported |= flags != 9;
+        Ok(())
+    }
+
+    /// Resolves the typed entry when `name`, the sole empty-valued `event`
+    /// and the complete movement parameters describe a supported crossing.
+    fn resolve(self, name: &str, event: Option<&str>) -> Option<Climb> {
+        let known = matches!(
+            (name, event, self.previous, self.window),
+            (
+                "ClimbThroughWindowState",
+                Some("EventClimbWindow"),
+                "zombie.ai.states.IdleState",
+                Some(_)
+            ) | (
+                "ClimbOverFenceState",
+                Some("EventClimbFence"),
+                "zombie.ai.states.player.PlayerMovementState",
+                None
+            )
+        );
+        if !known || self.unsupported || !(-32..=31).contains(&self.z) {
+            return None;
+        }
+        let [x, y] = self.start;
+        let [u, v] = self.end;
+        if ![x, y, u, v].into_iter().all(|n| u16::try_from(n).is_ok()) {
+            return None;
+        }
+        // All coordinates fit u16, so signed differences cannot overflow.
+        match (self.direction, u - x, v - y) {
+            (0, 0, -1) | (2, -1, 0) | (4, 0, 1) | (6, 1, 0) => Some(Climb {
+                start: [x, y, self.z],
+                end: [u, v, self.z],
+                window: self.window,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// One structurally valid animation, borrowing the checked state fields from
 /// the input for lifetime `'a`. See [the example](crate::state).
 #[derive(Clone, Copy)]
@@ -40,6 +149,8 @@ pub struct Transition<'a> {
     suffix: &'a [u8],
     /// Set only after validating all fields for visual delivery.
     visual: bool,
+    /// A recognized enter proposal, independent of visual delivery.
+    climb: Option<Climb>,
 }
 
 /// Fixed schemas for the observed state variants, indexed solely by checked
@@ -164,16 +275,19 @@ fn float(r: &mut Reader<'_>) -> Result<f32, Error> {
     v.is_finite().then_some(v).ok_or(Error::Field)
 }
 
-/// Reads at most eight named variables from `r`, returning whether all are
-/// recognized empty-valued visual events for the supported substates.
+/// Reads at most eight named variables from `r`.
+///
+/// Returns visual eligibility and, for exactly one empty-valued event,
+/// its name borrowed from the input for lifetime `'a`.
 ///
 /// # Errors
 ///
 /// Rejects invalid counts, repeated keys or malformed strings.
-fn variables(r: &mut Reader<'_>) -> Result<bool, Error> {
+fn variables<'a>(r: &mut Reader<'a>) -> Result<(bool, Option<&'a str>), Error> {
     let n = usize::try_from(r.int()?).map_err(|_| Error::Length)?;
     let mut keys = [""; 8];
     let mut visual = true;
+    let mut sole = None;
     for i in 0..n {
         let key = r.text()?;
         if key.is_empty() || keys.contains(&key) {
@@ -181,6 +295,9 @@ fn variables(r: &mut Reader<'_>) -> Result<bool, Error> {
         }
         *keys.get_mut(i).ok_or(Error::Length)? = key;
         let value = r.text()?;
+        if n == 1 && value.is_empty() {
+            sole = Some(key);
+        }
         visual &= value.is_empty()
             && matches!(
                 key,
@@ -193,21 +310,39 @@ fn variables(r: &mut Reader<'_>) -> Result<bool, Error> {
                     | "EventUpdateFitness"
             );
     }
-    Ok(visual)
+    Ok((visual, sole))
 }
 
 /// Checks the value of `key` using its schema `tag` and advances `r`.
 ///
+/// Collects possible `climb` fields for `player` during that same pass.
+/// The previous state reference borrows from the input for lifetime `'a`.
+///
 /// # Errors
 ///
 /// Rejects invalid lengths, flags, animation literals or numeric ranges.
-fn value(r: &mut Reader<'_>, key: &str, tag: u8) -> Result<(), Error> {
+fn value<'a>(
+    r: &mut Reader<'a>,
+    key: &str,
+    tag: u8,
+    player: OnlineId,
+    climb: &mut ClimbFields<'a>,
+) -> Result<(), Error> {
     match tag {
         0 => {
-            r.int()?;
+            let number = r.int()?;
+            match key {
+                "start_x" => climb.start[0] = number,
+                "start_y" => climb.start[1] = number,
+                "end_x" => climb.end[0] = number,
+                "end_y" => climb.end[1] = number,
+                "z" => climb.z = number,
+                _ => {}
+            }
         }
         1 => {
             let s = r.text()?;
+            climb.unsupported |= key == "outcome" && s != "success";
             let valid = match key {
                 "sitgroundanim" => matches!(s, "" | "Idle"),
                 "exercise_type" => matches!(s, "squats" | "burpees"),
@@ -221,17 +356,11 @@ fn value(r: &mut Reader<'_>, key: &str, tag: u8) -> Result<(), Error> {
             }
         }
         5 => {
-            flag(r)?;
+            climb.unsupported |= flag(r)? != matches!(key, "run" | "solid_floor");
         }
-        7 | 34 => {
-            if tag == 34 {
-                r.bytes(29)?;
-            }
+        7 => {
             if flag(r)? {
                 r.bytes(11)?;
-            }
-            if tag == 34 {
-                r.bytes(1)?;
             }
         }
         28 => {
@@ -243,13 +372,15 @@ fn value(r: &mut Reader<'_>, key: &str, tag: u8) -> Result<(), Error> {
             r.bytes(8)?;
         }
         32 => {
-            if !(0..=7).contains(&r.int()?) {
+            climb.direction = r.int()?;
+            if !(0..=7).contains(&climb.direction) {
                 return Err(Error::Field);
             }
         }
         33 => {
-            r.text()?;
+            climb.previous = r.text()?;
         }
+        34 => climb.positioning(r, player)?,
         35 => {
             r.bytes(2)?;
         }
@@ -294,6 +425,7 @@ impl<'a> Transition<'a> {
         let substate = flag(&mut r)?;
         let n = usize::try_from(r.int()?).map_err(|_| Error::Length)?;
         let fields = schema(name, n)?;
+        let mut candidate = ClimbFields::default();
         let mut seen = 0_u32;
         for _ in fields {
             if take::<1>(&mut r.0)? != [1] {
@@ -310,9 +442,9 @@ impl<'a> Transition<'a> {
                 return Err(Error::Field);
             }
             seen |= mask;
-            value(&mut r, key, tag)?;
+            value(&mut r, key, tag, player, &mut candidate)?;
         }
-        let events = variables(&mut r)?;
+        let (events, sole) = variables(&mut r)?;
         let stage = r.int()?;
         if !r.0.is_empty() || !(0..=2).contains(&stage) {
             return Err(Error::Length);
@@ -332,6 +464,11 @@ impl<'a> Transition<'a> {
                     | "FitnessState"
             );
         Ok(Self {
+            climb: if stage == 0 && !substate {
+                candidate.resolve(name, sole)
+            } else {
+                None
+            },
             position,
             player,
             name,
@@ -346,6 +483,25 @@ impl<'a> Transition<'a> {
     /// transition suitable for a known neighbor. See [the example](crate::state).
     pub fn visual(&self) -> bool {
         self.visual
+    }
+
+    /// Returns a simple window or running fence entry, if fully recognized.
+    ///
+    /// The result describes the claim at decode time. It does not check
+    /// [the reported position](Self::position), establish permission to
+    /// cross, or confirm that the actor completed the animation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::state::Transition;
+    /// let body = include_bytes!("../tests/fixtures/services/87-m9890.bin");
+    /// let entry = Transition::decode(body)?;
+    /// assert_eq!(entry.climb().and_then(|c| c.window), Some(2));
+    /// # Ok::<(), protocol::login::Error>(())
+    /// ```
+    pub fn climb(&self) -> Option<Climb> {
+        self.climb
     }
 
     /// Rebuilds the transition at the accepted `position` for `player`.
