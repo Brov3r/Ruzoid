@@ -80,3 +80,25 @@ limits. Ruzoid does not run the game's physics engine. **UNVERIFIED** —
 live interpolation, client clock convergence, terrain and multi-vehicle
 collision response. Only the ground position and normalized heading
 survive restart. Velocity, passenger and control grants do not.
+
+## Swept ground checks
+
+The reliable and [unreliable](game-072-VehiclePhysicsUnreliable.md#active-driver)
+paths validate the same requested move before `CarMotion`. A blocked
+sample cannot update the pose, spend travel credit, move a rider, advance
+the sample clock or reach observers. No new reply or collision event is
+inferred from a refusal. A predicted drive through a wall leaves the
+server at the last accepted pose. No forced driver correction has been
+verified. Client convergence after this refusal remains **UNVERIFIED**.
+
+Build 42.23.0 `VehicleScript.Loaded` scales extents and center of mass.
+`VehiclePoly.init` projects these onto the map. `BaseVehicle.isIntersectingSquare`
+uses the body polygon and `IsoChunk.calcPhysics` distinguishes solid
+objects, stairs, floors, closed doors, window and collision edges.
+`IsoWorld` sets the corresponding collision edge on each north or west
+hoppable. The driving check includes those edges even when climbable on foot.
+Ruzoid tests an oriented ground rectangle against checked map surfaces,
+live movable furniture and restored [wrecks](../../VEHICLES.md#static-wrecks).
+The [motion policy](../../VEHICLES.md#ground-collision-checks) interpolates
+between reports. Airborne motion, exact mesh contact, crash forces, damage
+and stock-client recovery from a rejected report remain **UNVERIFIED**.

@@ -41,7 +41,7 @@ refer to the [two reference joins](#evidence-and-units).
 | 5 | [CreatePlayer](game-005-CreatePlayer.md) | Both directions | Validate profession, trait budget and grants. Preserve supported injuries, first aid awards and [craft history](game-005-CreatePlayer.md#survival-and-craft-history) on reload. |
 | 6 | [PlayerConnect](game-006-PlayerConnect.md) | Client → server | Request entry with a saved character and the client’s chunk grid width. |
 | 7 | [ConnectedPlayer](game-007-ConnectedPlayer.md) | Server → client | Initialize the local character or introduce a survivor with [survival time](game-007-ConnectedPlayer.md#survival-time), safety, verified XP, speech color and faction flags. |
-| 13 | [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) | Both directions | Report position and running state, interrupt self-treatment and relay validated motion. |
+| 13 | [PlayerUpdateReliable](game-013-PlayerUpdateReliable.md) · [Movement collision](game-013-PlayerUpdateReliable.md#movement-collision) | Both directions | Report position and running state, interrupt self-treatment and relay validated motion. |
 | 15 | [PlayerDataRequest](game-015-PlayerDataRequest.md) | Client → server | Request a visible survivor's current appearance. |
 | 41 | [RequestZipList](game-041-RequestZipList.md) | Client → server | Request terrain chunks and report checksums for cached copies. |
 | 42 | [NotRequiredInZip](game-042-NotRequiredInZip.md) | Server → client | Resolve pending chunk requests without transferring chunk contents. |
@@ -110,7 +110,7 @@ at S3006. Both positions in the final character records matched the SQLite
 columns. The database integrity check returned `ok`.
 
 The [timed unequip](game-122-NetTimedAction.md) and
-[floor transfer](game-120-ItemTransaction.md) changes followed S. The
+[floor transfer](game-120-ItemTransaction.md) · [Physical access](game-120-ItemTransaction.md#physical-access) changes followed S. The
 [server tests](../../../crates/server/tests/unit/udp/replication/items.rs)
 exercise storage, replies, cancellation, competing claims and reload.
 Two simulated UDP peers also completed a belt transfer and restart. Stock client rendering
@@ -189,14 +189,14 @@ and [server policies](../../SERVER.md#player-services).
 | 113 | [ReceiveCommand](game-113-ReceiveCommand.md) | Client → server | N |
 | 114 | [ReloadOptions](game-114-ReloadOptions.md) | Server → client | N |
 | 118 | [WorldMapPlayerPosition](game-118-WorldMapPlayerPosition.md) | Both directions | N · [faction markers](game-118-WorldMapPlayerPosition.md#faction-markers) |
-| 120 | [ItemTransaction](game-120-ItemTransaction.md) · [Simple item pairs](game-120-ItemTransaction.md#two-rags-in-one-transaction) · [Clothing rack deposits](game-120-ItemTransaction.md#clothing-rack-deposits) | Both directions | M, N, T, U, [V and W transfers](game-120-ItemTransaction.md#direct-transfers-involving-stationary-storage), solo rag deposit and withdrawal · [vehicle cargo](game-120-ItemTransaction.md#carnormal-cargo), [settlement](game-120-ItemTransaction.md#vehicle-access-and-settlement) |
+| 120 | [ItemTransaction](game-120-ItemTransaction.md) · [Simple item pairs](game-120-ItemTransaction.md#two-rags-in-one-transaction) · [Clothing rack deposits](game-120-ItemTransaction.md#clothing-rack-deposits) | Both directions | M, N, T, U, [V and W transfers](game-120-ItemTransaction.md#direct-transfers-involving-stationary-storage), solo rag deposit and withdrawal · [vehicle cargo](game-120-ItemTransaction.md#carnormal-cargo), [exterior access and settlement](game-120-ItemTransaction.md#vehicle-access-and-settlement) |
 | 121 | [GeneralAction](game-121-GeneralAction.md) | Client → server | N, R, S, T, U · timed window cancellation |
-| 122 | [NetTimedAction](game-122-NetTimedAction.md) · [One-input crafting](game-122-NetTimedAction.md#one-input-handcraft-requests) | Both directions | L, M, N, R, S, T, U, [V furniture](game-122-NetTimedAction.md#moving-stationary-furniture), [solo cotton](game-122-NetTimedAction.md#ripping-clean-cotton), [solo window](game-122-NetTimedAction.md#building-window-request), [pane over a bed](game-122-NetTimedAction.md#window-above-a-bed), [solo dressing](game-122-NetTimedAction.md#applying-a-rag-to-oneself), [curtain, pane and radio](game-122-NetTimedAction.md#curtain-pane-and-radio-requests), [exercise and rest](game-122-NetTimedAction.md#exercise-and-rest-requests), [drinking, appliances and plowing](game-122-NetTimedAction.md#drinking-appliances-and-plowing), [vehicle doors](game-122-NetTimedAction.md#vehicle-door-actions) · [window and curtain completion](game-122-NetTimedAction.md#window-and-curtain-completion) · [passenger door names](game-122-NetTimedAction.md#passenger-door-names) · [hood and trunk](game-122-NetTimedAction.md#hood-and-trunk-requests) · [Active sedan doors](game-122-NetTimedAction.md#active-sedan-doors) · [hood and trunk](game-122-NetTimedAction.md#body-panel-handling) · [engine requests](game-122-NetTimedAction.md#driver-engine-requests) · [first indoor opening](game-122-NetTimedAction.md#first-indoor-opening) · [trunk lock](game-122-NetTimedAction.md#trunk-lock-requests) · [commercial glass](game-122-NetTimedAction.md#commercial-glass-and-wall-mounted-objects), [door presentation](game-122-NetTimedAction.md#carnormal-door-presentation) · [multilevel windows](game-122-NetTimedAction.md#multilevel-windows) |
+| 122 | [NetTimedAction](game-122-NetTimedAction.md) · [One-input crafting](game-122-NetTimedAction.md#one-input-handcraft-requests) | Both directions | L, M, N, R, S, T, U, [V furniture](game-122-NetTimedAction.md#moving-stationary-furniture), [solo cotton](game-122-NetTimedAction.md#ripping-clean-cotton), [solo window](game-122-NetTimedAction.md#building-window-request), [pane over a bed](game-122-NetTimedAction.md#window-above-a-bed), [solo dressing](game-122-NetTimedAction.md#applying-a-rag-to-oneself), [curtain, pane and radio](game-122-NetTimedAction.md#curtain-pane-and-radio-requests), [exercise and rest](game-122-NetTimedAction.md#exercise-and-rest-requests), [drinking, appliances and plowing](game-122-NetTimedAction.md#drinking-appliances-and-plowing), [vehicle doors](game-122-NetTimedAction.md#vehicle-door-actions) · [window and curtain completion](game-122-NetTimedAction.md#window-and-curtain-completion) · [passenger door names](game-122-NetTimedAction.md#passenger-door-names) · [hood and trunk](game-122-NetTimedAction.md#hood-and-trunk-requests) · [Active sedan doors](game-122-NetTimedAction.md#active-sedan-doors) · [hood and trunk](game-122-NetTimedAction.md#body-panel-handling) · [Door and panel approach](game-122-NetTimedAction.md#panel-approach) · [engine requests](game-122-NetTimedAction.md#driver-engine-requests) · [first indoor opening](game-122-NetTimedAction.md#first-indoor-opening) · [trunk lock](game-122-NetTimedAction.md#trunk-lock-requests) · [commercial glass](game-122-NetTimedAction.md#commercial-glass-and-wall-mounted-objects), [door presentation](game-122-NetTimedAction.md#carnormal-door-presentation) · [multilevel windows](game-122-NetTimedAction.md#multilevel-windows) |
 | 125 | [AddInventoryItemToContainer](game-125-AddInventoryItemToContainer.md) · [Catalog supplies](game-125-AddInventoryItemToContainer.md#catalog-materials-and-supplies) · [Pairs](game-125-AddInventoryItemToContainer.md#paired-transfers) | Server → client | M, N, T, U, [returning a dressing](game-122-NetTimedAction.md#removing-a-rag) · trade settlement · [vehicle cargo](game-125-AddInventoryItemToContainer.md#vehicle-cargo) |
 | 126 | [RemoveInventoryItemFromContainer](game-126-RemoveInventoryItemFromContainer.md) · [Craft input](game-126-RemoveInventoryItemFromContainer.md#craft-input) · [Pairs](game-126-RemoveInventoryItemFromContainer.md#paired-transfers) | Server → client | M, N, T, U · [consumed rag](game-126-RemoveInventoryItemFromContainer.md#self-treatment) · trade settlement · [vehicle cargo](game-126-RemoveInventoryItemFromContainer.md#vehicle-cargo) |
 | 129 | [AddItemToMap](game-129-AddItemToMap.md) | Server → client | M, N, T, U |
 | 132 | [RemoveItemFromSquare](game-132-RemoveItemFromSquare.md) | Server → client | N, T |
-| 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) · [Additional storage](game-134-RequestItemsForContainer.md#additional-stationary-storage) · [Appliances](game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices) · [Shared object order](game-134-RequestItemsForContainer.md#shared-object-order) · [Passive trough references](game-134-RequestItemsForContainer.md#passive-trough-references) · [Catalog loot](game-134-RequestItemsForContainer.md#catalog-loot) | Client → server | N, [V and W stationary access](game-134-RequestItemsForContainer.md#stationary-object-contents) |
+| 134 | [RequestItemsForContainer](game-134-RequestItemsForContainer.md) · [Physical access](game-134-RequestItemsForContainer.md#physical-access) · [Additional storage](game-134-RequestItemsForContainer.md#additional-stationary-storage) · [Appliances](game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices) · [Shared object order](game-134-RequestItemsForContainer.md#shared-object-order) · [Passive trough references](game-134-RequestItemsForContainer.md#passive-trough-references) · [Catalog loot](game-134-RequestItemsForContainer.md#catalog-loot) | Client → server | N, [V and W stationary access](game-134-RequestItemsForContainer.md#stationary-object-contents) |
 | 136 | [ItemStats](game-136-ItemStats.md) | Server → client observed, client → server source | M, N · [held light reports](game-136-ItemStats.md#held-light-reports) |
 | 137 | [AddBrokenGlass](game-137-AddBrokenGlass.md) | Both directions | M, N [paired glass placement](game-137-AddBrokenGlass.md#placement), [direction and occupancy](game-137-AddBrokenGlass.md#direction-and-occupancy) · [facades](game-137-AddBrokenGlass.md#facade-panes) · [multilevel windows](game-137-AddBrokenGlass.md#multilevel-windows) · [movable furniture](game-137-AddBrokenGlass.md#movable-furniture) |
 | 144 | [GlobalObjects](game-144-GlobalObjects.md) | Both directions | M, N |
@@ -235,7 +235,7 @@ and [server policies](../../SERVER.md#player-services).
 | 216 | [ChunkObjectStateRequest](game-216-ChunkObjectStateRequest.md) | Client → server | L, M, N, R, T, U, [V and W chunk grids](game-216-ChunkObjectStateRequest.md#interpretation), lock query · door and window query · [multilevel windows](game-216-ChunkObjectStateRequest.md#multilevel-windows), [garage groups](game-216-ChunkObjectStateRequest.md#garage-groups), [linked double doors](game-216-ChunkObjectStateRequest.md#linked-double-doors) |
 | 220 | [AddItemInInventory](game-220-AddItemInInventory.md) | Server → client | N |
 | 222 | [Cheats](game-222-Cheats.md) | Both directions | N |
-| 223 | [Teleport](game-223-Teleport.md) | Server → client | N |
+| 223 | [Teleport](game-223-Teleport.md) · [Blocked step](game-223-Teleport.md#blocked-step) | Server → client | N |
 | 229 | [PVPEvents](game-229-PVPEvents.md) | Both directions | N |
 | 245 | [FactionInvite](game-245-FactionInvite.md) | Both directions | N · targeted owner invitation |
 | 246 | [FactionAccept](game-246-FactionAccept.md) | Both directions | N · durable acceptance |
@@ -273,7 +273,7 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 10 | [GoogleAuthKey](game-010-GoogleAuthKey.md) | Both |
 | 11 | [GoogleAuth](game-011-GoogleAuth.md) | Client to server |
 | 12 | [GoogleAuthRequest](game-012-GoogleAuthRequest.md) | Server to loading client |
-| 14 | [PlayerUpdateUnreliable](game-014-PlayerUpdateUnreliable.md) | Both · admitted primary movement |
+| 14 | [PlayerUpdateUnreliable](game-014-PlayerUpdateUnreliable.md) · [Movement collision](game-014-PlayerUpdateUnreliable.md#movement-collision) | Both · admitted primary movement |
 | 20 | [AddXPMultiplier](game-020-AddXPMultiplier.md) | Server to client |
 | 25 | [GameCharacterAttachedItem](game-025-GameCharacterAttachedItem.md) | Both |
 | 26 | [VariableSync](game-026-VariableSync.md) | Both |
@@ -295,16 +295,16 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 64 | [AnimalDeath](game-064-AnimalDeath.md) | Server to client |
 | 65 | [AnimalTracks](game-065-AnimalTracks.md) | Both |
 | 66 | [AddTrack](game-066-AddTrack.md) | Server to client |
-| 71 | [VehiclePhysicsReliable](game-071-VehiclePhysicsReliable.md) | Both · client driving samples · [Driver validation](game-071-VehiclePhysicsReliable.md#driver-validation) |
-| 72 | [VehiclePhysicsUnreliable](game-072-VehiclePhysicsUnreliable.md) | Both · driving and [zero wheels](game-072-VehiclePhysicsUnreliable.md#zero-wheels) · [Active driver](game-072-VehiclePhysicsUnreliable.md#active-driver) |
+| 71 | [VehiclePhysicsReliable](game-071-VehiclePhysicsReliable.md) | Both · client driving samples · [Driver validation](game-071-VehiclePhysicsReliable.md#driver-validation) · [Swept ground checks](game-071-VehiclePhysicsReliable.md#swept-ground-checks) |
+| 72 | [VehiclePhysicsUnreliable](game-072-VehiclePhysicsUnreliable.md) | Both · driving and [zero wheels](game-072-VehiclePhysicsUnreliable.md#zero-wheels) · [Active driver](game-072-VehiclePhysicsUnreliable.md#active-driver) · [Ground checks](game-071-VehiclePhysicsReliable.md#swept-ground-checks) |
 | 73 | [VehicleTowingAttach](game-073-VehicleTowingAttach.md) | Server to client · new towing link |
 | 74 | [VehicleTowingDetach](game-074-VehicleTowingDetach.md) | Server to client · remove an existing towing link |
 | 77 | [VehicleCollide](game-077-VehicleCollide.md) | Client to server · collision authority · [stationary wrecks](game-077-VehicleCollide.md#stationary-wrecks) |
 | 78 | [VehiclePassengerPosition](game-078-VehiclePassengerPosition.md#build-42230-capture) | Both · client placement in frame 3848 · [Seated placement](game-078-VehiclePassengerPosition.md#seated-placement) · [CarNormal placement](game-078-VehiclePassengerPosition.md#carnormal-placement) |
 | 79 | [VehiclePassengerRequest](game-079-VehiclePassengerRequest.md) | Passenger to server, local chunk availability |
 | 80 | [VehiclePassengerResponse](game-080-VehiclePassengerResponse.md) | Server to the current driver only |
-| 81 | [VehicleEnter](game-081-VehicleEnter.md#build-42230-capture) | Both · entry in frames 3840–3841 · [occupied seats](game-081-VehicleEnter.md#occupied-seats) · [Live sedan entry](game-081-VehicleEnter.md#live-sedan-entry) · [CarNormal geometry](game-081-VehicleEnter.md#carnormal-geometry) |
-| 82 | [VehicleExit](game-082-VehicleExit.md#build-42230-capture) | Both · exit in frames 4677 and 4679 · [conflict correction](game-082-VehicleExit.md#conflict-correction) · [Live sedan exit](game-082-VehicleExit.md#live-sedan-exit) · [CarNormal exit](game-082-VehicleExit.md#carnormal-exit) |
+| 81 | [VehicleEnter](game-081-VehicleEnter.md#build-42230-capture) | Both · entry in frames 3840–3841 · [occupied seats](game-081-VehicleEnter.md#occupied-seats) · [Live sedan entry](game-081-VehicleEnter.md#live-sedan-entry) · [Exterior approach](game-081-VehicleEnter.md#exterior-approach) · [CarNormal geometry](game-081-VehicleEnter.md#carnormal-geometry) |
+| 82 | [VehicleExit](game-082-VehicleExit.md#build-42230-capture) | Both · exit in frames 4677 and 4679 · [conflict correction](game-082-VehicleExit.md#conflict-correction) · [Live sedan exit](game-082-VehicleExit.md#live-sedan-exit) · [Obstructed exit](game-082-VehicleExit.md#obstructed-exit) · [CarNormal exit](game-082-VehicleExit.md#carnormal-exit) |
 | 83 | [VehicleSwitchSeat](game-083-VehicleSwitchSeat.md#build-42230-capture) | Both · switch in frames 3889 and 3891 · [contested destination](game-083-VehicleSwitchSeat.md#contested-destination) · [Live sedan switch](game-083-VehicleSwitchSeat.md#live-sedan-switch) · [CarNormal transitions](game-083-VehicleSwitchSeat.md#carnormal-transitions) |
 | 84 | [VehicleSoundAddVehicle](game-084-VehicleSoundAddVehicle.md) | Server to client. Introduce an audible sedan |
 | 85 | [VehicleSoundRemoveVehicle](game-085-VehicleSoundRemoveVehicle.md) | Server to client. Remove a silent or distant vehicle sound |
@@ -337,11 +337,11 @@ A synthetic example leaves compatibility with stock traffic **UNVERIFIED**.
 | 138 | [AddExplosiveTrap](game-138-AddExplosiveTrap.md) | Server to client |
 | 139 | [SledgehammerDestroy](game-139-SledgehammerDestroy.md) | Both |
 | 140 | [SyncPlayerAlarmClock](game-140-SyncPlayerAlarmClock.md) | Both · owned clock |
-| 141 | [SyncWorldAlarmClock](game-141-SyncWorldAlarmClock.md) | Both · ground clock |
-| 142 | [SyncExtendedPlacement](game-142-SyncExtendedPlacement.md) | Both · loose item placement |
+| 141 | [SyncWorldAlarmClock](game-141-SyncWorldAlarmClock.md) · [Physical access](game-141-SyncWorldAlarmClock.md#physical-access) | Both · ground clock |
+| 142 | [SyncExtendedPlacement](game-142-SyncExtendedPlacement.md) · [Physical access](game-142-SyncExtendedPlacement.md#physical-access) | Both · loose item placement |
 | 143 | [SyncItemActivated](game-143-SyncItemActivated.md) | Both · [held flashlight](game-143-SyncItemActivated.md#held-lights) |
 | 145 | [ReceiveModData](game-145-ReceiveModData.md) | Both |
-| 146 | [ReceiveContainerModData](game-146-ReceiveContainerModData.md) | Both |
+| 146 | [ReceiveContainerModData](game-146-ReceiveContainerModData.md) · [Physical access](game-146-ReceiveContainerModData.md#physical-access) | Both |
 | 147 | [GlobalModData](game-147-GlobalModData.md) | Both · private missing-table response |
 | 148 | [GlobalModDataRequest](game-148-GlobalModDataRequest.md) | Client to server · named lookup |
 | 150 | [SyncItemModData](game-150-SyncItemModData.md) | Server to client |

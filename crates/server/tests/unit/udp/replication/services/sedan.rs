@@ -150,6 +150,195 @@ fn start_drive_stop_and_leave() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A parked wreck blocks walking and both motion modes before event dispatch.
+///
+/// # Errors
+///
+/// Propagates fixture, event registration, ignition or routing failures.
+///
+/// # Panics
+///
+/// Fails if a denied motion changes the driver's timestamp, pose or checkpoint.
+#[test]
+fn collision_precedes_motion_decision() -> anyhow::Result<()> {
+    /// Validated samples observed in this isolated hub.
+    static SAMPLES: AtomicUsize = AtomicUsize::new(0);
+    let mut hub = road()?;
+    let (a, _viewer) = member(&mut hub, "Alice", 4, 100.5)?;
+    board(&mut hub, a)?;
+    hub.dispatch(a, car_sample!("engine-start"))?;
+    let tick = Instant::now() + Duration::from_millis(10);
+    hub.publish_sedan(tick);
+    hub.publish_sedan(tick + Duration::from_millis(1500));
+    hub.publish_sedan(tick + Duration::from_millis(1501));
+    assert!(hub.take_sedan_save().is_some());
+    hub.vehicles = world::vehicles::Fleet::new(crate::test_registry::registry().vehicles.clone());
+    hub.vehicles.restore(253, "SUVBurnt", [101.9, 100., 0.])?;
+    hub.vehicles.restore_wreck(
+        253,
+        world::vehicles::Wreck {
+            rotation: [0., 1.],
+            color: [0.2, 0.5, 0.6],
+            key_id: 17,
+            mechanical_id: 23,
+        },
+    )?;
+    assert!(hub.vehicle_blocks([101.9, 97., 0.], [101.9, 103., 0.]));
+    assert!(hub.vehicle_blocks([100., 97., 0.], [100., 103., 0.]));
+    assert!(!hub.vehicle_blocks([100., 97., 1.], [100., 103., 1.]));
+    Arc::get_mut(&mut hub.events)
+        .unwrap()
+        .before(0, |event, _| {
+            if matches!(event.action, Action::CarMotion { .. }) {
+                SAMPLES.fetch_add(1, Ordering::Relaxed);
+            }
+            Decision::Allow
+        });
+    let mut report = Motion::decode(car_sample!("motion-drive"))?;
+    report.vehicle = VehicleId(254);
+    report.time_ms = 620000;
+    report.position = [100.5, 100., 0.31];
+    report.rotation = [0., 0., 0., 1.];
+    let start = hub.members[&a].position;
+    for mode in [Delivery::Reliable, Delivery::Unreliable] {
+        report.delivery = mode;
+        assert!(hub.dispatch(a, &report.encode()?).is_err());
+        assert_eq!(hub.members[&a].position, start);
+        assert!(!hub.sedan_dirty());
+        assert_eq!(SAMPLES.load(Ordering::Relaxed), 0);
+    }
+    report.position[0] = 99.5;
+    hub.dispatch(a, &report.encode()?)?;
+    assert_eq!(hub.take_sedan_save().unwrap().pose.position(), [99.5, 100.]);
+    assert_eq!(SAMPLES.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+/// Finds a mapped west wall with three clear floor columns for a parked car.
+///
+/// # Errors
+///
+/// Rejects an embedded map without this geometry near the starting road.
+fn wall_site() -> anyhow::Result<[f32; 2]> {
+    use world::geometry::terrain::{Tile, tile};
+    let [a, b, _] = world::vehicles::geometry::MULDRAUGH_POSITION.map(|p| p.floor() as i32);
+    let clear = Tile {
+        floor: true,
+        ..Tile::default()
+    };
+    for x in a - 96..=a + 96 {
+        for y in b - 96..=b + 96 {
+            if tile([x, y, 0]).is_some_and(|t| t.west && t.floor)
+                && (x - 3..x).all(|i| (y - 2..=y + 3).all(|j| tile([i, j, 0]) == Some(clear)))
+            {
+                return Ok([
+                    f32::from(u16::try_from(x)?),
+                    f32::from(u16::try_from(y)?) + 0.75,
+                ]);
+            }
+        }
+    }
+    anyhow::bail!("no clear space against a west wall")
+}
+
+/// Installs a mapped sedan at `center` and an introduced on-foot player at `position`.
+///
+/// # Errors
+///
+/// Propagates an invalid pose, missing account, invalid car bindings or failed admission.
+fn mapped_sedan(
+    center: [f32; 2],
+    position: [f32; 3],
+) -> anyhow::Result<(Hub, SessionId, super::super::super::Viewer)> {
+    let mut hub = Hub::default();
+    hub.windows.mapped = true;
+    let saved = Saved {
+        id: VehicleId(254),
+        first: ItemId(1000),
+        charge: 1.0,
+        pose: Drive::parked(center, [0., 1.]).ok_or(Error::Field)?,
+    };
+    hub.sedan = Some(sedan::Sedan::new(
+        saved,
+        bindings(crate::test_registry::registry().dictionary().items)?,
+        Instant::now() - Duration::from_secs(620),
+    ));
+    let (a, viewer) = member(&mut hub, "Alice", 4, position[0])?;
+    hub.members.get_mut(&a).ok_or(Error::Field)?.position = position;
+    hub.index.upsert(a, position, 13);
+    hub.publish_sedan(Instant::now());
+    Ok((hub, a, viewer))
+}
+
+/// Blocks both drive modes at an embedded wall but accepts motion on its clear side.
+///
+/// # Errors
+///
+/// Propagates setup, seat, ignition or routing failures.
+///
+/// # Panics
+///
+/// Fails if a blocked drive changes the accepted pose or consumes the legal timestamp.
+#[test]
+fn collision_rejects_mapped_wall() -> anyhow::Result<()> {
+    let [wall, y] = wall_site()?;
+    let x = wall - 1.35;
+    let (mut hub, a, _viewer) = mapped_sedan([x, y], [wall - 0.22, y - 0.61, 0.])?;
+    board(&mut hub, a)?;
+    hub.dispatch(a, car_sample!("engine-start"))?;
+    let tick = Instant::now() + Duration::from_millis(10);
+    hub.publish_sedan(tick);
+    hub.publish_sedan(tick + Duration::from_millis(1500));
+    hub.publish_sedan(tick + Duration::from_millis(1501));
+    assert!(hub.take_sedan_save().is_some());
+    let mut report = Motion::decode(car_sample!("motion-drive"))?;
+    report.vehicle = VehicleId(254);
+    report.time_ms = 620000;
+    report.position = [x + 0.65, y, 0.31];
+    report.rotation = [0., 0., 0., 1.];
+    for mode in [Delivery::Reliable, Delivery::Unreliable] {
+        report.delivery = mode;
+        assert!(hub.dispatch(a, &report.encode()?).is_err());
+        assert!(!hub.sedan_dirty());
+        assert_eq!(hub.sedan.as_ref().unwrap().position(), [x, y]);
+    }
+    report.position[0] = x + 0.2;
+    hub.dispatch(a, &report.encode()?)?;
+    assert_eq!(hub.take_sedan_save().unwrap().pose.position(), [x + 0.2, y]);
+    Ok(())
+}
+
+/// Checks both sides of a door and distinguishes exterior cargo from cabin travel.
+///
+/// # Errors
+///
+/// Propagates fixture admission, decoding and door failures.
+///
+/// # Panics
+///
+/// Fails if a reachable radius alone authorizes a seat, compartment or door.
+#[test]
+fn collision_rejects_seat_through_wall() -> anyhow::Result<()> {
+    let [wall, y] = wall_site()?;
+    let (mut hub, a, _viewer) = mapped_sedan([wall - 1.35, y], [wall + 0.1, y - 0.61, 0.])?;
+    assert!(hub.dispatch(a, car_sample!("door-open-rear")).is_err());
+    let car = hub.sedan.as_ref().unwrap();
+    let mut request = protocol::objects::VehicleTransfer::decode(car_sample!("cargo-trunk"))?;
+    request.part = 4;
+    assert!(!car.cargo_clear(a, &hub.windows, &hub.members[&a], request));
+    let (mut hub, a, _viewer) = mapped_sedan([wall - 0.9, y], [wall + 0.23, y - 0.61, 0.])?;
+    hub.dispatch(a, car_sample!("door-open-rear"))?;
+    hub.dispatch(a, car_sample!("seat-enter"))?;
+    assert!(!hub.riding(a));
+    assert!(
+        hub.sedan
+            .as_ref()
+            .unwrap()
+            .cargo_clear(a, &hub.windows, &hub.members[&a], request)
+    );
+    Ok(())
+}
+
 /// Exercises cancellation, replay and the authoritative release of a seat.
 ///
 /// # Errors
@@ -810,5 +999,52 @@ fn climate_control_requires_running_car() -> anyhow::Result<()> {
         }
     }
     assert_eq!(released, 1);
+    Ok(())
+}
+
+/// A blocked exit must release the driver without projecting a character through a wall.
+///
+/// # Errors
+///
+/// Propagates fixture, placement, admission and exit failures.
+///
+/// # Panics
+///
+/// Fails on a retained seat, a blocked displacement or an omitted private correction.
+#[test]
+fn collision_exit_preserves_wall() -> anyhow::Result<()> {
+    let [wall, y] = wall_site()?;
+    for leaving in [false, true] {
+        let (mut hub, a, mut viewer) =
+            mapped_sedan([wall - 0.9, y - 0.2], [wall + 0.23, y - 0.81, 0.])?;
+        // Simulate an obstruction appearing only after the driver boarded.
+        hub.windows.mapped = false;
+        board(&mut hub, a)?;
+        hub.windows.mapped = true;
+        let inside = hub.members[&a].position;
+        while viewer.delivery.rx.try_recv().is_ok() {}
+        if leaving {
+            hub.depart_sedan(a);
+        } else {
+            hub.dispatch(a, car_sample!("seat-exit"))?;
+        }
+        assert!(!hub.riding(a));
+        let position = hub.members[&a].position;
+        assert!(
+            position[0] < wall - 1.5 && position[0] > wall - 2.0,
+            "{position:?}"
+        );
+        assert!(hub.windows.clear_reach(inside, position));
+        let mut corrections = 0;
+        while let Ok(message) = viewer.delivery.rx.try_recv() {
+            if message.body.starts_with(&[0x86, 0, 223]) {
+                let update = protocol::environment::Teleport::decode(&message.body)?;
+                assert_eq!(update.position, position);
+                assert_eq!(update.player, OnlineId(4));
+                corrections += 1;
+            }
+        }
+        assert_eq!(corrections, usize::from(!leaving));
+    }
     Ok(())
 }

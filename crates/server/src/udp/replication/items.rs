@@ -19,7 +19,7 @@ mod stationary;
 /// One database worker request for a cold, validated object address.
 pub(in crate::udp) use stationary::Explore;
 
-use super::{Body, Hub, Presence};
+use super::{Body, Hub, Presence, windows};
 use crate::{
     events::{Action, Edit, Event, Location, Notice, StationKey},
     profiles::{self, FloorDrop, MAX_SQUARE_DROPS, MAX_WORLD_DROPS},
@@ -589,9 +589,16 @@ pub(super) fn in_floor_window(member: &Presence, square: Square) -> bool {
     (x - cx).abs() <= radius && (y - cy).abs() <= radius
 }
 
-/// Tests distance, floor and static walls from the last accepted `position` to `square`.
-fn reachable(position: [f32; 3], square: Square) -> bool {
+/// Checks distance, floor and committed `map` boundaries between `position` and `square`.
+fn reachable(map: &windows::Changes, position: [f32; 3], square: Square) -> bool {
+    let (Ok(x), Ok(y)) = (u16::try_from(square.x), u16::try_from(square.y)) else {
+        return false;
+    };
     world::geometry::reachable(position, [square.x, square.y, i32::from(square.z)])
+        && map.clear_reach(
+            position,
+            [f32::from(x) + 0.5, f32::from(y) + 0.5, f32::from(square.z)],
+        )
 }
 
 /// Converts a validated equipment `packet` to an immutable ordered envelope.
@@ -734,12 +741,17 @@ struct Proposal {
 
 /// Stages a complete proposal before sending an acceptance.
 impl Proposal {
-    /// Checks `body` against the live `actor` in session `from`.
+    /// Checks `body` against the live `actor` and `map` in session `from`.
     ///
     /// # Errors
     ///
     /// Rejects a forged actor, unknown instance, wrong equipment state or distant drop.
-    fn read(from: SessionId, actor: &Presence, body: &[u8]) -> Result<Self, Error> {
+    fn read(
+        from: SessionId,
+        actor: &Presence,
+        map: &windows::Changes,
+        body: &[u8],
+    ) -> Result<Self, Error> {
         let id = actor.id;
         let (_, inventory) = actor.inventory.as_ref().ok_or(Error::Field)?;
         let (kind, reference, item, action) = if let Ok(request) = Wear::decode(body, id) {
@@ -900,7 +912,7 @@ impl Proposal {
                 ),
                 StationPeer::Floor(request) => {
                     if !actor.known_items.contains(&request.item)
-                        || !reachable(actor.position, request.square)
+                        || !reachable(map, actor.position, request.square)
                     {
                         return Err(Error::Index);
                     }
@@ -1035,7 +1047,7 @@ impl Proposal {
                     }),
                     _ => Destination::Slot(stationary::key(destination)?),
                 };
-                if !reachable(actor.position, destination.square()) {
+                if !reachable(map, actor.position, destination.square()) {
                     return Err(Error::Index);
                 }
                 (
@@ -1094,7 +1106,7 @@ impl Proposal {
         }
         if kind
             .square()
-            .is_some_and(|square| !reachable(actor.position, square))
+            .is_some_and(|square| !reachable(map, actor.position, square))
             || (matches!(kind, Operation::Pickup { .. }) && !actor.known_items.contains(&item))
         {
             return Err(Error::Field);
@@ -2133,15 +2145,14 @@ impl Hub {
         if body.get(7..26) == Some(b"\x00\x11ISHandcraftAction") {
             return self.handcraft(from, body);
         }
-        let request = Proposal::read(from, actor, body)?;
+        let request = Proposal::read(from, actor, &self.windows, body)?;
         let cargo = if let Operation::Cargo(route) = request.kind {
-            if !self
-                .sedan
-                .as_ref()
-                .is_some_and(|car| car.cargo_access(from, actor, route))
-                || !self
-                    .index
-                    .contains_point(from, self.sedan.as_ref().ok_or(Error::Index)?.position())
+            if !self.sedan.as_ref().is_some_and(|car| {
+                car.cargo_access(from, actor, route)
+                    && car.cargo_clear(from, &self.windows, actor, route)
+            }) || !self
+                .index
+                .contains_point(from, self.sedan.as_ref().ok_or(Error::Index)?.position())
             {
                 return Err(Error::Field);
             }
@@ -2357,10 +2368,10 @@ impl Hub {
                 .transfer
                 .as_ref()
                 .is_some_and(|d| if let Transfer::Cargo(edit) = d {
-                    !self.sedan.as_ref().is_some_and(|car| car.cargo_access(session, actor, edit.request)
+                    !self.sedan.as_ref().is_some_and(|car| car.cargo_access(session, actor, edit.request) && car.cargo_clear(session, &self.windows, actor, edit.request)
                         && self.index.contains_point(session, car.position()))
-                } else { !reachable(actor.position, d.reservation().0)
-                || matches!(d,Transfer::Stationary(edit) if !edit.current(&self.items.stations,session,actor))
+                } else { !reachable(&self.windows,actor.position, d.reservation().0)
+                || matches!(d,Transfer::Stationary(edit) if !edit.current(&self.items.stations,session,actor,&self.windows))
                 || matches!(d,Transfer::Carton(edit) if self.windows.reserves_landing(edit.square)
                     || (matches!(edit.after.location,world::furniture::Location::Placed(_))
                     && (self.windows.has_glass(edit.square) || cartons::blocked(&self.index,&self.members,edit.square)))) })

@@ -712,6 +712,12 @@ impl Hub {
                 if event.player != id {
                     return Err(Error::Index);
                 }
+                if let Some(climb) = event.climb() {
+                    return self.begin_climb(from, event.position, climb);
+                }
+                if !event.substate && event.stage == 0 {
+                    actor.climb = None;
+                }
                 if matches!(event.name, "PlayerAimState" | "PlayerStrafeState") {
                     actor.mailbox.aimed = true;
                 }

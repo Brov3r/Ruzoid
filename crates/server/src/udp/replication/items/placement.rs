@@ -98,7 +98,7 @@ impl Hub {
         let item = ItemId(*id);
         if !actor.known_items.contains(&item)
             || !in_floor_window(actor, square)
-            || !reachable(actor.position, square)
+            || !reachable(&self.windows, actor.position, square)
         {
             return Err(Error::Index);
         }

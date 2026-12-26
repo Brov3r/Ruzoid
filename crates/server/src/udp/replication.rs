@@ -4,6 +4,7 @@
 //! coalesces movement independently of lifecycle messages and other observers.
 
 use super::game::Game;
+mod collision;
 pub(super) mod items;
 mod services;
 use net::{Mode, ReceiptId, Session, SessionError};
@@ -71,6 +72,10 @@ pub(super) struct Presence {
     introduced: Duration,
     /// Last committed or policy-vetoed timed and transfer references, independently.
     completed: [Option<protocol::equipment::ActionId>; 2],
+    /// A single authenticated state entry, scoped to this generation.
+    climb: Option<collision::Crossing>,
+    /// Last private blocked-step correction on the owner's elapsed clock.
+    corrected: Option<Duration>,
     /// Last accepted movement indicated running or sprinting.
     running: bool,
     /// One unconsumed entry onto committed glass by this barefoot generation.
@@ -138,6 +143,8 @@ impl Presence {
             initial_hours: 0.0,
             introduced: Duration::ZERO,
             completed: [None; 2],
+            climb: None,
+            corrected: None,
             running: false,
             glass_step: None,
             known_items: Default::default(),

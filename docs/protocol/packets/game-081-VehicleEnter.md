@@ -131,3 +131,16 @@ receives authority only with the engine running. Missing prerequisites
 do not synthesize entry. Conflicts use the private correction above.
 Occupied seats and driver grants are session state and expire on departure.
 **UNVERIFIED** — stock presentation, cargo-filled seats and entry during motion.
+
+## Exterior approach
+
+The Build 42.23.0 `BaseVehicle.isEnterBlocked` check uses
+`isExitBlocked`, which tests the segment between the seat and the adjusted
+door approach, excluding the car itself. Before admitting a driver or
+passenger Ruzoid checks the character's reach to the named outside point,
+then tests the segment from inside to the [exit](game-082-VehicleExit.md#carnormal-exit)
+against the walking surface and nearby wrecks. A blocked entrance follows
+the private correction path and cannot grant a seat. A cabin switch does
+not involve the exterior. **UNVERIFIED** — exact client polygon clearance
+for seats near a corner, and denial of a predicted exit. Departure still
+releases the seat unconditionally.

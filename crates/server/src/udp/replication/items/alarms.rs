@@ -161,7 +161,7 @@ impl Hub {
             Some(tile) => {
                 if !actor.known_items.contains(&item)
                     || !in_floor_window(actor, tile)
-                    || !reachable(actor.position, tile)
+                    || !reachable(&self.windows, actor.position, tile)
                 {
                     return Err(Error::Index);
                 }

@@ -43,3 +43,10 @@ new setting only after the write succeeds and only to known nearby
 viewers. New introductions and pickups then use the committed save.
 The exact floor UI, the short stop request from a client, timing of
 ringing and stock wire compatibility are **UNVERIFIED**.
+
+## Physical access
+
+The tick checks intervening edges before authorizing a change to a floor alarm.
+A blocked target cannot be modified. The [access rules](game-134-RequestItemsForContainer.md#physical-access)
+use the last approved position. The wire layout is unchanged. Live
+client feedback when access is blocked is **UNVERIFIED**.

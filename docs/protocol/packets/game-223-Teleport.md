@@ -30,3 +30,18 @@ authoritative position before checking subsequent movement.
 
 **UNVERIFIED** — A client request on the wire, privileged authorization
 in Ruzoid and live reconciliation after teleporting.
+
+## Blocked step
+
+Ruzoid uses the captured reliable server form for the active on-foot
+generation only. When the [movement check](game-013-PlayerUpdateReliable.md#movement-collision)
+finds a barrier, the tick sends the actor's current server online ID and
+last approved XYZ. It bounds repeated replies per session. No observer
+receives a correction and no client teleport request is enabled. A queue
+failure leaves the previous position authoritative. N5825 and
+`TeleportPacket.processClient` establish the layout and receiving behavior.
+Using it for a collision is Ruzoid policy. A connected player whose
+[exit path is blocked](game-082-VehicleExit.md#obstructed-exit) can receive
+the same correction after mandatory detachment, using the checked exit
+position. Client convergence under latency,
+reordering and repeated blocked steps is **UNVERIFIED**.

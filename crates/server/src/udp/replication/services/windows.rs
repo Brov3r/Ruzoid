@@ -24,6 +24,7 @@ use world::{
     simulation::PlayerId,
 };
 
+mod barriers;
 pub(in crate::udp) mod doors;
 mod landing;
 mod levels;
@@ -338,6 +339,8 @@ struct Playback {
 /// Sparse edits for the active reset with bounded report assembly and delivery.
 #[derive(Default)]
 pub(in crate::udp) struct Changes {
+    /// The owner installed this reset's complete map before opening admission.
+    pub(in crate::udp) mapped: bool,
     /// A committed pane can never be smashed again in this reset.
     broken: HashSet<(Square, i16)>,
     /// Two adjacent windows can share the same glass landing.
@@ -490,6 +493,11 @@ impl Changes {
         changes.locks = locks::load(db, reset, verified, &mut changes.doors)?;
         changes.restore_map_doors(db, reset)?;
         Ok(changes)
+    }
+
+    /// Checks the current reservation for the window on `square`.
+    pub(in crate::udp::replication) fn reserved_pane(&self, square: Square) -> bool {
+        self.openings.reserved(square)
     }
 
     /// Returns whether `square` contains loose glass committed in this reset.

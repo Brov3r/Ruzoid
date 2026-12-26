@@ -59,9 +59,10 @@ hotwired so the driver needs no generated key. The car starts parked,
 with a full tank and a charged battery.
 
 The [tick](../crates/server/src/udp/replication/services/sedan.rs)
-publishes the full car on approach. It validates proximity and timed
-actions for each passenger door. Entry requires a free seat and an
-open door on a stopped car. A passenger may complete inside placement
+publishes the full car on approach. It validates proximity, an unobstructed
+approach and timed actions for each passenger door. Entry requires a
+[clear route to a free seat](protocol/packets/game-081-VehicleEnter.md#exterior-approach)
+and an open door on a stopped car. A passenger may complete inside placement
 and switch to another free seat. Exits and disconnects release ownership.
 Pending on-foot movement and loose-glass contact cannot move or damage
 a seated passenger. While seated, positions come from the approved pose.
@@ -72,7 +73,8 @@ An accepted start subtracts 0.025 of full charge once. A healthy start
 grants [physics ownership](protocol/packets/game-071-VehiclePhysicsReliable.md#driver-validation)
 on Running. Manual shutdown retains an existing driver's grant.
 Both delivery modes share one ordered time history. The server bounds
-elapsed travel, rotation, speed, height and wheel values, then updates
+elapsed travel, rotation, speed, height and wheel values. It checks
+[ground collisions](#ground-collision-checks) before updating
 positions, visibility and observers. Passengers report chunk availability
 privately to the current driver. The engine is [audible](protocol/packets/game-084-VehicleSoundAddVehicle.md)
 within 200 tiles on each axis. A visual introduction is independent of audio.
@@ -111,6 +113,57 @@ visible pose. The client starts a character action and sound in
 corresponding part model and clip. No independent panel clip was
 verified for stock `CarNormal`. A visible change of pose on this model
 remains **UNVERIFIED**. No invented animation packet is sent.
+
+An [obstructed exit](protocol/packets/game-082-VehicleExit.md#obstructed-exit)
+still releases the seat. A checked alternate projection is local server
+policy. If no exit is clear, the actor remains at the inside position and
+may need to board again or wait until the obstruction is cleared.
+
+## Ground collision checks
+
+Ruzoid uses horizontal model extents in tiles. See Build 42.23.0
+`VehicleScript.Loaded`, `VehiclePoly.init` and `BaseVehicle.getPoly`.
+The five supported ground profiles share a scale of 1.82 and zero
+horizontal center-of-mass offset. The initial axes come from the saved
+rotation. Accepted driver samples replace both center and yaw.
+
+| Model | Half-width | Half-length |
+| --- | ---: | ---: |
+| CarNormal | 0.809991 | 2.370004 |
+| SUVBurnt | 0.820001 | 1.989988 |
+| PickUpVanBurnt | 0.740012 | 1.989988 |
+| PickupSpecialBurnt | 0.730002 | 1.989988 |
+| CarNormalBurnt | 0.730002 | 2.370004 |
+
+On foot, a segment must stay outside the oriented footprint of the
+live sedan and restored wrecks. `CollideWithObstaclesPoly` uses
+`BaseVehicle.getPolyPlusRadius`. The two horizontal half-extents
+increase by 0.15 tile except in a room whose name contains
+`garagestorage`, where both decrease by 0.15. An unresolved room
+uses the smaller bound. Touching a side without crossing it is legal.
+A character already inside can move out toward a nearest side.
+The ground rectangle does not obstruct movement on higher floors.
+
+For [driver reports](protocol/packets/game-071-VehiclePhysicsReliable.md#swept-ground-checks)
+the body has no walking margin. The server checks linear translation
+and the shorter rotation between accepted and proposed headings. The
+separating-axis test clips the full translation interval for a fixed
+heading. Turns use bounded subdivision with inner and outer rectangles.
+Only confirmed overlap blocks movement. The check covers nearby wrecks,
+solid cells, live furniture, and individual west and north barriers,
+including static fences and window frames. Tree trunks use the center
+of the tile. A body already intersecting an obstacle after a restart
+or a door closure can translate along or away from its nearest separating
+axis without turning. Only the last accepted pose is published. A blocked
+sample causes no new reply, so the driver's local prediction can diverge.
+The ground-only policy also requires a known floor without water or
+stairs. These restrictions approximate terrain for Ruzoid. They do
+not reproduce suspension, tire forces or a native physics engine.
+
+**UNVERIFIED** — near-tangent contacts during rotation, detailed tree
+and mesh shapes, dynamic replacement of a garage room, vehicle roll,
+ramming, towing, crash damage and the response of the stock client to
+a refused trajectory.
 
 ## Persistence
 

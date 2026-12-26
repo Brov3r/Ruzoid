@@ -30,3 +30,10 @@ position validation and observer publication. Publication still uses the
 verified reliable form. A dropped or invalid report cannot trigger an ACK
 at the application layer. The new receive path is source-derived. Tests
 substituting an ordinal do not count as a captured 14.
+
+## Movement collision
+
+The same [segment check](game-013-PlayerUpdateReliable.md#movement-collision)
+uses the last approved XYZ even after lost reports. A blocked position never
+becomes an observer update. A [private correction](game-223-Teleport.md#blocked-step)
+is independent of delivery acknowledgement. Live ID 14 remains **UNVERIFIED**.

@@ -56,3 +56,7 @@ unordered delivery. Both IDs share a timestamp per control grant, so
 reordering across them cannot undo a later accepted sample. A wheel-less
 report cannot move the four-wheel CarNormal. **UNVERIFIED** — observer
 interpolation during packet loss and zero-wheel authority.
+
+The tick applies the same [swept ground checks](game-071-VehiclePhysicsReliable.md#swept-ground-checks)
+from the last accepted pose even when intermediate unreliable samples
+were lost. A blocked move leaves the shared timestamp unchanged.

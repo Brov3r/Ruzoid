@@ -489,12 +489,15 @@ fn carton_cursor_exchange() -> anyhow::Result<()> {
     let (mut scene, mut peer) = ready(true)?;
     let pickup = cursor(5, None);
     scene.hub.dispatch(OWNER, &pickup)?;
+    assert!(scene.hub.surface(BOX.square).unwrap().tile.solid_trans);
+    assert!(!scene.hub.surface(DEST.square).unwrap().tile.solid_trans);
     assert!(scene.hub.dispatch(OWNER, &pickup).is_err());
     let mut contested = pickup.clone();
     contested[46] = 8;
     scene.hub.dispatch(PEER, &contested)?;
     assert_eq!(drain(&mut peer, &mut transport()?)?.len(), 1);
     scene.commit()?;
+    assert!(!scene.hub.surface(BOX.square).unwrap().tile.solid_trans);
     let owner = drain(&mut scene.viewer, &mut transport()?)?;
     assert_eq!(
         owner.iter().map(|(_, b)| b[2]).collect::<Vec<_>>(),
@@ -521,7 +524,9 @@ fn carton_cursor_exchange() -> anyhow::Result<()> {
     assert_eq!(layout.carried_count(), 1);
     let place = cursor(6, Some(id));
     scene.hub.dispatch(OWNER, &place)?;
+    assert!(!scene.hub.surface(DEST.square).unwrap().tile.solid_trans);
     scene.commit()?;
+    assert!(scene.hub.surface(DEST.square).unwrap().tile.solid_trans);
     let owner = drain(&mut scene.viewer, &mut transport()?)?;
     assert_eq!(
         owner.iter().map(|(_, b)| b[2]).collect::<Vec<_>>(),
@@ -559,6 +564,8 @@ fn carton_cursor_exchange() -> anyhow::Result<()> {
     scene
         .hub
         .restore_cartons(layout, Arc::new(crate::wardrobe::world_dictionary()?.1))?;
+    assert!(!scene.hub.surface(BOX.square).unwrap().tile.solid_trans);
+    assert!(scene.hub.surface(DEST.square).unwrap().tile.solid_trans);
     let saved = scene.saved()?;
     let (mut presence, viewer) = Presence::pair(OnlineId(4), "Owner", 13, saved.appearance()?, 16);
     presence.inventory = Some((PlayerId(1), saved));

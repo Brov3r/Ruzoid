@@ -79,9 +79,31 @@ client including any equipment update.
 `VehicleExitPacket.processServer` releases the passenger, revokes a
 departing driver's authority, includes the owner in the exit update and
 refreshes equipment for nearby peers. Ruzoid checks vehicle, original
-seat and generation before exit. A successful exit moves the character
+seat and generation before exit. A clear exit moves the character
 to the model's door exit point. Disconnect also vacates the seat.
 The car remains at its last accepted pose under server control when a
 driver leaves. **UNVERIFIED** — ejection, moving exits, and collision
 with objects blocking the exit. A closed-door cancellation can occur
 before the initial placement.
+
+## Obstructed exit
+
+`BaseVehicle.isExitBlocked` checks the path between the model's inside
+and exterior interaction points while excluding the occupied vehicle.
+`VehicleExitPacket.processServer` releases the matching seat. On Ruzoid
+both voluntary exit and disconnect still revoke ownership. The tick now
+checks the segment to the model's exit with committed terrain, furniture
+and other vehicles. A clear path keeps the normal projection.
+
+A new obstacle may arrive after boarding. As a local safety policy, when
+the direct exit is blocked, the tick tries other reachable model exits in
+seat order. An alternate route requires a switchable vacant seat with no
+blocking load and a clear path from the occupied position. No synthetic
+seat switch is sent. If no path exists, retain the last inside position
+on release. The prior pose cannot give authority to cross the wall.
+
+After a changed projection a connected owner can receive a bounded
+[private position correction](game-223-Teleport.md#blocked-step). There is
+no correction to a departing connection. Alternate placement and the
+relative arrival of the exit and correction are **UNVERIFIED** on a stock
+client. Neither packet carries an alternate seat claim.

@@ -48,6 +48,19 @@ server can attach additional thumpable data on subsequent pickups.
 No client-supplied mod data, health, custom label or lock is imported.
 Support for those attributes requires a separate save variant.
 
+## Collision after placement
+
+The placement index marks all 17,122 origins and destinations for a live
+lookup. The tick checks the committed furniture layout at that square.
+A carried object has no footprint, including at the former address that
+is still reserved for inventory purposes. Placing it restores the original
+sprite's collision role at its new location. The same rule applies after
+restart. Cardboard boxes and the supported crates block passage. Small
+chests lack the solid and solid-transparency flags and remain passable.
+These roles follow the same checked sprite properties as the glass
+landing test and the `IsoChunk.calcPhysics` square classification.
+Pending and cancelled changes never publish a new obstacle.
+
 ## Storage and recovery
 
 The SQLite worker adds a sparse `cartons` table. An untouched object has

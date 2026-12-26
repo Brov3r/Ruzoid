@@ -64,7 +64,7 @@ impl Changes {
             ensure!(
                 value <= 1
                     && revision > 0
-                    && !self.doors.explicit.contains(&square)
+                    && !self.doors.explicit.contains_key(&square)
                     && !self.doors.mapped.contains_key(&(square, object.index)),
                 "invalid indexed door at {object:?}"
             );
@@ -135,7 +135,7 @@ impl Change {
         };
         let door = site.edge;
         let square = self.object.square;
-        if known.explicit.contains(&square) {
+        if known.explicit.contains_key(&square) {
             return false;
         }
         let current = known.mapped.get(&(square, self.object.index));

@@ -55,3 +55,10 @@ in a 142, so the first rejected edit has no invented correction.
 **UNVERIFIED** on the wire, including stock rendering and the UI after
 a first rejected adjustment. Mixed saves with other optional fields,
 rotated stacks and grouped transfers are outside this subset.
+
+## Physical access
+
+The tick checks intervening edges before authorizing a change to a loose item.
+A blocked target cannot be modified. The [access rules](game-134-RequestItemsForContainer.md#physical-access)
+use the last approved position. The wire layout is unchanged. Live
+client feedback when access is blocked is **UNVERIFIED**.

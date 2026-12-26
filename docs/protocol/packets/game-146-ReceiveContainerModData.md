@@ -37,3 +37,10 @@ or underscores. The server rebuilds the table without accepting other
 keys, notifies authorized viewers and remembers the name by original
 carton address until server shutdown. There is no verified rollback
 packet for a client's local edit.
+
+## Physical access
+
+The tick checks intervening edges before authorizing a change to a placed carton.
+A blocked target cannot be modified. The [access rules](game-134-RequestItemsForContainer.md#physical-access)
+use the last approved position. The wire layout is unchanged. Live
+client feedback when access is blocked is **UNVERIFIED**.

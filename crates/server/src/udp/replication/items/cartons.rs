@@ -112,6 +112,11 @@ impl Changes {
 
 /// Staging, rollback and visibility for eligible storage furniture.
 impl Hub {
+    /// Resolves the live furniture layer on a map-marked movable `square`.
+    pub(in crate::udp::replication) fn furniture_blocks(&self, square: [i32; 3]) -> bool {
+        self.items.furniture.blocks_movement(square)
+    }
+
     /// Installs validated `layout` and shared `definitions` before first admission.
     ///
     /// # Errors
@@ -181,8 +186,8 @@ impl Hub {
             for y in cy - 1..=cy + 1 {
                 if let Some(rows) = self.items.cartons.chunks.get(&[x, y]) {
                     for &square in rows.keys() {
-                        if reachable(position, square)
-                            && old.is_none_or(|p| !reachable(p, square))
+                        if reachable(&self.windows, position, square)
+                            && old.is_none_or(|p| !reachable(&self.windows, p, square))
                             && self.items.furniture.at(address(square)).is_some()
                         {
                             nearby.push(square);
@@ -228,7 +233,7 @@ impl Hub {
         let duration = Duration::from_secs(2);
         let prepared = self
             .items
-            .prepare_carton(session, actor, request, duration)
+            .prepare_carton(session, actor, &self.windows, request, duration)
             .and_then(|proposal| {
                 if let Some(Transfer::Carton(edit)) = &proposal.1.transfer
                     && (self.windows.reserves_landing(edit.square)
@@ -295,7 +300,7 @@ impl Hub {
             if id != session && in_floor_window(actor, square) {
                 Store::enqueue(&mut self.items.loading, id, actor, edit.update.clone());
             }
-            if !pickup && reachable(actor.position, square) {
+            if !pickup && reachable(&self.windows, actor.position, square) {
                 open.push(id);
             }
         }
@@ -341,7 +346,7 @@ impl Store {
         Ok(self.furniture.at(address(square)))
     }
 
-    /// Builds private and public replies for `request` by `actor` in `session`.
+    /// Checks `map` and builds replies for `request` by `actor` in `session`.
     ///
     /// # Errors
     ///
@@ -351,6 +356,7 @@ impl Store {
         &self,
         session: SessionId,
         actor: &Presence,
+        map: &windows::Changes,
         request: Furniture<'_>,
         duration: Duration,
     ) -> Result<(Body, Pending), Error> {
@@ -361,7 +367,7 @@ impl Store {
             y,
             z: i8::try_from(z).map_err(|_| Error::Index)?,
         };
-        if !reachable(actor.position, square)
+        if !reachable(map, actor.position, square)
             || self.occupied.contains(&square)
             || self.square(square).next().is_some()
             || self.loading.contains_key(&session)

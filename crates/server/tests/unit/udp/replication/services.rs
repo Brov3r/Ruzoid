@@ -1144,3 +1144,153 @@ fn occupied_cooperative_request() -> anyhow::Result<()> {
     assert!(hub.dispatch(a, body).is_err());
     Ok(())
 }
+
+/// Rebinds M9890 to a known removed pane at an eastward crossing with `ordinal`.
+///
+/// # Panics
+///
+/// Requires the captured positioning block and world object offsets.
+fn climb_entry(ordinal: i16) -> Vec<u8> {
+    let mut body = stock!("87-m9890").to_vec();
+    body[3..7].copy_from_slice(&405.5_f32.to_be_bytes());
+    body[7..11].copy_from_slice(&9649.5_f32.to_be_bytes());
+    for (offset, n) in [
+        (75, 405_i32),
+        (79, 9649),
+        (83, 406),
+        (87, 9649),
+        (92, 406),
+        (96, 9649),
+        (107, 406),
+        (111, 9649),
+    ] {
+        body[offset..offset + 4].copy_from_slice(&n.to_be_bytes());
+    }
+    body[105..107].copy_from_slice(&ordinal.to_be_bytes());
+    body
+}
+
+/// A state entry permits one directed crossing and cannot authorize other geometry.
+///
+/// # Errors
+///
+/// Propagates fixture setup, admission and validated state errors.
+///
+/// # Panics
+///
+/// Fails on duplicated decisions, incorrect object matching or surviving vetoes.
+#[test]
+fn climb_one_edge_per_generation() -> anyhow::Result<()> {
+    use crate::events::Decision;
+    thread_local! {
+        /// Approved and cancelled observations for this test worker.
+        static COUNTS:std::cell::Cell<(usize,usize)>=const {std::cell::Cell::new((0,0))};
+    }
+    for veto in [false, true] {
+        COUNTS.set((0, 0));
+        let mut hub = Hub::default();
+        hub.windows.mapped = true;
+        let (who, _viewer) = member(&mut hub, "Climber", 0, 405.5)?;
+        let from = [405.5, 9649.5, 0.];
+        let to = [406.5, 9649.5, 0.];
+        hub.members.get_mut(&who).unwrap().position = from;
+        let events = Arc::get_mut(&mut hub.events).unwrap();
+        if veto {
+            events.before(0, |event, edit| {
+                assert!(matches!(
+                    event.action,
+                    Action::AllowClimb {
+                        window: Some(1),
+                        ..
+                    }
+                ));
+                assert!(matches!(edit, Edit::None));
+                Decision::Cancel
+            });
+        }
+        events.observe(|outcome| {
+            let (ok, veto) = COUNTS.get();
+            match outcome {
+                Outcome::Applied(_) => COUNTS.set((ok + 1, veto)),
+                Outcome::Cancelled(_) => COUNTS.set((ok, veto + 1)),
+                _ => (),
+            }
+        });
+        assert!(!hub.clear_step(who, from, to));
+        assert!(hub.dispatch(who, &climb_entry(2)).is_err());
+        assert!(hub.dispatch(SessionId(500), &climb_entry(1)).is_err());
+        assert_eq!(COUNTS.get(), (0, 0));
+        hub.dispatch(who, &climb_entry(1))?;
+        hub.dispatch(who, &climb_entry(1))?;
+        assert_eq!(hub.clear_step(who, from, to), !veto);
+        assert!(!hub.clear_step(who, from, to));
+        assert!(!hub.clear_step(who, to, from));
+        assert_eq!(COUNTS.get(), if veto { (0, 1) } else { (1, 0) });
+    }
+    Ok(())
+}
+
+/// A captured running fence state cannot turn into a permanent collision exception.
+///
+/// # Errors
+///
+/// Propagates admission or fixture errors.
+///
+/// # Panics
+///
+/// Fails if crossing succeeds without permission, after expiry or after changing state.
+#[test]
+fn fence_climb_expiry_and_interruption() -> anyhow::Result<()> {
+    let mut body = stock!("87-m10063").to_vec();
+    let from = [10766.5_f32, 10258.5, 0.];
+    let to = [10766.5, 10259.5, 0.];
+    body[3..7].copy_from_slice(&from[0].to_be_bytes());
+    body[7..11].copy_from_slice(&from[1].to_be_bytes());
+    for (offset, n) in [(72, 10258_i32), (226, 10766), (308, 10766), (321, 10259)] {
+        body[offset..offset + 4].copy_from_slice(&n.to_be_bytes());
+    }
+    let mut hub = Hub::default();
+    hub.windows.mapped = true;
+    let (who, _viewer) = member(&mut hub, "Runner", 0, from[0])?;
+    hub.members.get_mut(&who).unwrap().position = from;
+    assert!(!hub.clear_step(who, from, to));
+    hub.dispatch(who, &body)?;
+    hub.elapsed = Duration::from_secs(2);
+    hub.dispatch(who, &body)?;
+    hub.elapsed = Duration::from_secs(3);
+    assert!(!hub.clear_step(who, from, to));
+    hub.dispatch(who, &body)?;
+    let walking = Transition::decode(stock!("87-n6183"))?.encode(OnlineId(0), from)?;
+    hub.dispatch(who, &walking)?;
+    assert!(!hub.clear_step(who, from, to));
+    hub.dispatch(who, &body)?;
+    assert!(hub.clear_step(who, from, to));
+    assert!(!hub.clear_step(who, to, from));
+    Ok(())
+}
+
+/// Every bundled start has support and at least one unobstructed cardinal exit.
+///
+/// # Panics
+///
+/// Fails if the embedded spawn catalog puts a new player in an impassable square.
+#[test]
+fn collision_default_regions() {
+    let mut hub = Hub::default();
+    hub.windows.mapped = true;
+    let regions = world::regions();
+    for (name, _) in &regions {
+        let start = world::spawn(&regions, name, "base:unemployed", 0).unwrap();
+        let [x, y, z] = start;
+        assert!(
+            hub.clear_step(SessionId(0), start, start),
+            "{name} {start:?}"
+        );
+        assert!(
+            [[1., 0.], [-1., 0.], [0., 1.], [0., -1.]]
+                .into_iter()
+                .any(|[dx, dy]| hub.clear_step(SessionId(0), start, [x + dx, y + dy, z])),
+            "{name} {start:?}"
+        );
+    }
+}

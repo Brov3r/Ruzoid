@@ -450,7 +450,7 @@ counted as complete gameplay. A packet ID can cover multiple subtypes.
 | 220 | [AddItemInInventory](packets/game-220-AddItemInInventory.md) | C | R | – / R | – | Source | – |
 | 221 | [PlayerInventory](packets/game-221-PlayerInventory.md) | SC | R | – | – | Source | – |
 | 222 | [Cheats](packets/game-222-Cheats.md) | SC | RO-0 | RO-0 / RO-0 | – | Source | – |
-| 223 | [Teleport](packets/game-223-Teleport.md) | SC | R | – / R | – | Test | – |
+| 223 | [Teleport](packets/game-223-Teleport.md#blocked-step) | SC | R | – / R | – | Test | Used |
 | 224 | [InventoryRequestItem](packets/game-224-InventoryRequestItem.md) | S | R | – | – | Source | – |
 | 225 | [InventoryRemoveItem](packets/game-225-InventoryRemoveItem.md) | S | R | – | – | Source | – |
 | 226 | [InventoryUpdateItem](packets/game-226-InventoryUpdateItem.md) | S | R | – | – | Source | – |

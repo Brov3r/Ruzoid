@@ -72,7 +72,7 @@ impl Hub {
             index: 0,
         };
         let actor = self.members.get(&from).ok_or(Error::Index)?;
-        if actor.inventory.is_none() || !reachable(actor.position, key.square) {
+        if actor.inventory.is_none() || !reachable(&self.windows, actor.position, key.square) {
             return Err(Error::Index);
         }
         let origin = self.items.label_origin(from, key)?;
@@ -101,7 +101,7 @@ impl Hub {
             .into();
             let current = self.members.get(&from).ok_or(Error::Index)?;
             if self.items.label_origin(from, key)? != origin
-                || !reachable(current.position, key.square)
+                || !reachable(&self.windows, current.position, key.square)
             {
                 return Err(Error::Index);
             }

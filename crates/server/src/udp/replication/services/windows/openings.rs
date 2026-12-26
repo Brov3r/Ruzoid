@@ -115,6 +115,13 @@ pub(super) struct Openings {
 
 /// Load-time validation, paced projection and cancellation.
 impl Openings {
+    /// Tests the committed aperture of this exact `square` and pane `index`.
+    pub(super) fn is_open(&self, square: Square, index: i16) -> bool {
+        self.states
+            .get(&square)
+            .is_some_and(|state| state.index == index && state.open)
+    }
+
     /// Restores controls from `db` for `reset`, matching each `broken` pane by index.
     ///
     /// # Errors
@@ -270,6 +277,13 @@ impl Openings {
                 tracing::error!(?square, "missing retired pane projection");
             }
         }
+    }
+
+    /// Checks for a timed pane operation on `square` that conflicts with climbing.
+    pub(super) fn reserved(&self, square: Square) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.transition.object.square == square)
     }
 
     /// Indicates whether `session` owns an exclusive timed action.

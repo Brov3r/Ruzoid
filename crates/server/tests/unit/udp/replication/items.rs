@@ -1131,3 +1131,65 @@ fn wear_rollback_rejects_without_clothing() -> anyhow::Result<()> {
     assert!(scene.hub.members[&OWNER].changes.is_some());
     Ok(())
 }
+
+/// A wall away from storage blocks walking, floor transfers and stale queued access.
+///
+/// # Errors
+///
+/// Propagates fixture, transaction, transport and correction decoding errors.
+///
+/// # Panics
+///
+/// Fails on an unauthorized action, an incorrect private correction or a missed clear path.
+#[test]
+fn wall_blocks_motion_and_transfer() -> anyhow::Result<()> {
+    use protocol::environment::Teleport;
+    let mut scene = Scene::new()?;
+    scene.hub.windows.mapped = true;
+    let start = [10768.5, 10264.5, 0.];
+    let across = [10768.5, 10263.5, 0.];
+    let clear = [10768.5, 10265.5, 0.];
+    scene.hub.members.get_mut(&OWNER).unwrap().position = start;
+    assert!(world::geometry::reachable(start, [10768, 10263, 0]));
+    assert!(scene.hub.clear_step(OWNER, start, clear));
+    for _ in 0..4 {
+        assert!(!scene.hub.clear_step(OWNER, start, across));
+    }
+    let mut out = Vec::new();
+    let mut network = transport()?;
+    let viewer = &mut scene.viewer;
+    assert_eq!(
+        viewer
+            .delivery
+            .poll(&viewer.tracks, &mut network, &mut out, 8)?,
+        1
+    );
+    let Datagram::Data { records, .. } = Datagram::decode(&out[0])? else {
+        panic!()
+    };
+    assert_eq!(records.len(), 1);
+    assert!(matches!(records[0].delivery, Delivery::Reliable(_)));
+    assert_eq!(
+        Teleport::decode(records[0].body)?,
+        Teleport {
+            player: OnlineId(4),
+            position: start
+        }
+    );
+    assert_eq!(scene.hub.members[&OWNER].position, start);
+    scene.hub.item_action(OWNER, &scene.unequip())?;
+    scene.commit()?;
+    let blocked = Scene::transfer(scene.item, [10768, 10263, 0])?;
+    assert!(scene.hub.item_action(OWNER, &blocked).is_err());
+    assert!(scene.hub.items.pending.is_empty());
+    let permitted = Scene::transfer(scene.item, [10768, 10264, 0])?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = clear;
+    scene.hub.item_action(OWNER, &permitted)?;
+    scene.hub.members.get_mut(&OWNER).unwrap().position = across;
+    let (tx, rx) = mpsc::channel(1);
+    scene.expire(&tx);
+    assert!(rx.is_empty() && scene.hub.items.pending.is_empty());
+    assert!(profiles::floor_drops(&scene.db, 17)?.is_empty());
+    assert!(scene.saved()?.get(scene.item).is_some());
+    Ok(())
+}

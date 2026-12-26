@@ -193,3 +193,16 @@ position budget still applies. Interrupting a treatment by running on a live
 client remains **UNVERIFIED**.
 
 [Fixture tests](../../../crates/protocol/tests/movement.rs) · [Reference joins](README.md#evidence-and-units)
+
+## Movement collision
+
+The tick checks the reported position, never the predicted waypoint, against
+the previous authoritative XYZ, session generation and movement credit. It
+sweeps the segment across the [base geometry](../../COLLISION.md) and committed
+objects before accepting the report. Seated travel has a different owner.
+Only [a checked state entry](../../COLLISION.md#a-single-controlled-crossing) can
+permit one supported climb through a normally impassable edge.
+A blocked on-foot step cannot change the saved position, animation, visibility
+or treatment state. A private [223](game-223-Teleport.md#blocked-step) can
+return the owner to the last accepted position. The client layout and
+observer delivery are unchanged. Live correction timing is **UNVERIFIED**.

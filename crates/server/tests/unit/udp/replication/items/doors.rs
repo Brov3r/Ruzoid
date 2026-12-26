@@ -95,6 +95,9 @@ fn saved(scene: &Scene) -> rusqlite::Result<(bool, i64)> {
 /// Fails if any report duplicates a logical action, echoes to its sender or loses another lock.
 #[test]
 fn door_commit_updates_observers_and_merged_snapshot() -> anyhow::Result<()> {
+    use world::geometry::{collision::NORTH, terrain::tile};
+    let host = [10768, 10267, 0];
+    let terrain = tile(host).unwrap();
     for pair in [[OPEN, CLOSED], [CLOSED, OPEN]] {
         let (mut scene, mut peer) = setup()?;
         let (jobs, mut queue) = mpsc::channel(1);
@@ -112,8 +115,10 @@ fn door_commit_updates_observers_and_merged_snapshot() -> anyhow::Result<()> {
         assert!(delivered(&mut peer)?.is_empty());
         job.run(&mut scene.db);
         assert_eq!(saved(&scene)?, (true, 9));
+        assert_eq!(scene.hub.windows.barriers(host, terrain).walk, NORTH);
         TIMELINE.with_borrow(|v| assert!(v.is_empty()));
         scene.hub.settle_windows(&jobs, 17);
+        assert_eq!(scene.hub.windows.barriers(host, terrain).walk, 0);
         assert_eq!(delivered(&mut peer)?, [OPEN]);
         assert!(delivered(&mut scene.viewer)?.is_empty());
         let mut opened = initial.clone();
@@ -133,6 +138,7 @@ fn door_commit_updates_observers_and_merged_snapshot() -> anyhow::Result<()> {
         job.run(&mut scene.db);
         scene.hub.settle_windows(&jobs, 17);
         assert_eq!(saved(&scene)?, (false, 10));
+        assert_eq!(scene.hub.windows.barriers(host, terrain).walk, NORTH);
         assert_eq!(delivered(&mut peer)?, [CLOSED]);
         scene.hub.windows = Changes::load(&scene.db, 17)?;
         assert_eq!(snapshot(&mut scene)?, initial);

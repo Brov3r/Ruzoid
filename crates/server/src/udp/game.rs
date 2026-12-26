@@ -458,6 +458,7 @@ impl Loop {
     /// Installs validated window `changes` before the first admission.
     pub(super) fn restore_windows(&mut self, changes: super::replication::windows::Changes) {
         self.hub.windows = changes;
+        self.hub.windows.mapped = true;
     }
 
     /// Enables faction-only map projections when `enabled` before the first admission.
@@ -518,7 +519,12 @@ impl Loop {
             sample,
         } = motion;
         if let Some(position) = position {
-            if self.simulation.update_position(id, session, position) {
+            if self
+                .simulation
+                .update_position_if(id, session, position, |from, to| {
+                    self.hub.clear_step(session, from, to)
+                })
+            {
                 self.dirty.insert(id, position);
             } else if self.simulation.position(id, session) != Some(position) {
                 tracing::trace!(player_id = id.0, "discarded implausible or stale movement");

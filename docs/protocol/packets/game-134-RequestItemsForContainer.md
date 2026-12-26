@@ -220,3 +220,13 @@ retains its own ordinal. The shelves occupy the next one.
 Fresh discoveries start empty at both addresses. Already saved contents
 and their saved limits stay at the original address. Storage access does
 not implement heating, burning or cooking.
+
+## Physical access
+
+In addition to existing address, inventory, disclosure and distance checks,
+the tick tests the edges between the approved player square and storage.
+`IsoGridSquare.canReachTo` and `isEdgeElementTo` distinguish access from
+walking. A solid cabinet can be the target. An intervening wall or closed
+door prevents disclosure, including diagonal access. Check again before
+delivering loaded contents and when [transferring](game-120-ItemTransaction.md#physical-access).
+See [collision rules](../../COLLISION.md). Live edge cases are **UNVERIFIED**.

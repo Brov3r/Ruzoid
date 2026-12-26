@@ -22,6 +22,14 @@ fn bounded(sample: &Motion) -> bool {
 
 /// Moves confirmed occupants on vehicle updates instead of trusting their foot reports.
 impl Hub {
+    /// Tests the complete foot segment from `from` to `to` against current vehicle poses.
+    pub(in crate::udp::replication) fn vehicle_blocks(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        let Ok(sedan) = self.sedan.as_ref().map(Sedan::geometry).transpose() else {
+            return true;
+        };
+        self.vehicles.blocks_step(sedan, from, to)
+    }
+
     /// Projects `rider` to a model-derived `position`, refreshing visibility and checkpoint input.
     pub(super) fn project_rider(&mut self, rider: Rider, position: [f32; 3]) {
         let session = rider.session;
@@ -32,6 +40,7 @@ impl Hub {
         member.running = false;
         member.intro = None;
         member.glass_step = None;
+        member.climb = None;
         member.motion.send_replace(None);
         self.rider_moves.push((rider.player, session, position));
         if previous != position {
@@ -78,6 +87,24 @@ impl Hub {
         let [x, y] = next.position();
         let [qy, qw] = next.heading();
         let model = CarNormal::new([x, y, 0.0], [0., qy, 0., qw]).ok_or(Error::Field)?;
+        let mapped = self.mapped();
+        if self
+            .vehicles
+            .blocks_drive(car.geometry()?, model, |square| {
+                if mapped {
+                    self.surface(square)
+                } else {
+                    // Isolated simulations have no installed terrain. Their
+                    // explicit wrecks and committed furniture remain obstacles.
+                    let mut surface = world::geometry::collision::Surface::default();
+                    surface.tile.floor = true;
+                    surface.tile.solid_trans = self.furniture_blocks(square);
+                    Some(surface)
+                }
+            })
+        {
+            return Err(Error::Field);
+        }
         let mut places = [None; 4];
         for ((target, passenger), ordinal) in places.iter_mut().zip(car.riders).zip(0_u8..) {
             let Some(passenger) = passenger else {

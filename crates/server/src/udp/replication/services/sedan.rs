@@ -132,6 +132,43 @@ impl Sedan {
         CarNormal::new([x, y, 0.0], [0., qy, 0., qw]).ok_or(Error::Field)
     }
 
+    /// Returns the ground approach center of the hood (`front`) or trunk.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent ground coordinates or heading.
+    pub(in crate::udp::replication) fn panel_center(&self, front: bool) -> Result<[f32; 3], Error> {
+        Ok(self.geometry()?.panel_center(front))
+    }
+
+    /// Checks the current `windows` and door edges from `actor` to the requested area.
+    ///
+    /// Call after [Self::cargo_access] authorizes the `request` for `session`.
+    /// A seated player uses the cabin instead of an exterior approach.
+    pub(in crate::udp::replication) fn cargo_clear(
+        &self,
+        session: SessionId,
+        windows: &super::windows::Changes,
+        actor: &Presence,
+        request: protocol::objects::VehicleTransfer,
+    ) -> bool {
+        if request.part == 1 {
+            return self
+                .panel_center(false)
+                .is_ok_and(|to| windows.clear_reach(actor.position, to));
+        }
+        let seat = match request.part {
+            2..=5 => u8::try_from(request.part - 2).ok(),
+            6 => Some(1),
+            _ => return false,
+        };
+        self.rider(session).is_some()
+            || self.geometry().is_ok_and(|model| {
+                seat.and_then(|n| model.seat(n))
+                    .is_some_and(|place| windows.clear_reach(actor.position, place.center))
+            })
+    }
+
     /// Returns a connection's place in this car, if occupied by `session`.
     fn rider(&self, session: SessionId) -> Option<(Seat, Rider)> {
         self.riders

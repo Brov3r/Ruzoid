@@ -29,8 +29,8 @@ struct Exposure {
 /// Sparse activation of fully verified unlocked doors.
 #[derive(Default)]
 pub(super) struct Controls {
-    /// Explicit database rows, including locked doors that must never auto-activate.
-    explicit: HashSet<Square>,
+    /// Exact ordinal and aperture, including doors without an enabled control.
+    explicit: HashMap<Square, (i16, bool)>,
     /// Only changed indexed doors occupy memory or persistent rows.
     mapped: HashMap<(Square, i16), mapped::Stored>,
     /// Only explicitly enabled host squares have revisions.
@@ -47,6 +47,18 @@ pub(super) struct Controls {
 
 /// Startup validation and generation-scoped knowledge.
 impl Controls {
+    /// Resolves `object` against committed explicit or mapped states.
+    ///
+    /// Pending reports have no effect. Absence preserves the placed sprite.
+    pub(super) fn committed_open(&self, object: Object) -> Option<bool> {
+        if let Some(&(index, open)) = self.explicit.get(&object.square) {
+            return Some(index == object.index && open);
+        }
+        self.mapped
+            .get(&(object.square, object.index))
+            .map(|row| row.open)
+    }
+
     /// Checks the explicit controls in `db` against `chunks` in the active `reset`.
     ///
     /// # Errors
@@ -61,7 +73,10 @@ impl Controls {
     ) -> anyhow::Result<()> {
         self.explicit
             .extend(chunks.values().flatten().filter_map(|(object, state)| {
-                matches!(state, LockState::Door { .. }).then_some(object.square)
+                let LockState::Door { open, .. } = state else {
+                    return None;
+                };
+                Some((object.square, (object.index, *open)))
             }));
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS door_controls(
@@ -348,7 +363,7 @@ impl Hub {
         let doors = &self.windows.doors;
         let health = if let Some(group) = &group {
             group.health()
-        } else if doors.explicit.contains(&square) {
+        } else if doors.explicit.contains_key(&square) {
             500
         } else {
             mapped::site(object)
@@ -364,7 +379,7 @@ impl Hub {
         {
             return Err(Error::Field);
         }
-        let (revision, previous, stored_key, legacy) = if doors.explicit.contains(&square) {
+        let (revision, previous, stored_key, legacy) = if doors.explicit.contains_key(&square) {
             if group.is_some() {
                 return Err(Error::Index);
             }
@@ -511,6 +526,7 @@ impl Hub {
             return;
         }
         let replay = if let Some(states) = states {
+            doors.explicit.insert(square, (anchor.index, change.open));
             doors.snapshots.insert(key, states);
             doors.revisions.insert(square, change.revision + 1);
             self.windows.locks.insert(key, snapshot);

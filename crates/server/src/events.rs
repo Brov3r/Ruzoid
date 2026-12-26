@@ -357,6 +357,15 @@ pub(crate) enum Action {
         /// Intended partner, resolved before checking the policy.
         SessionId,
     ),
+    /// Request a single crossing of a verified low fence or window.
+    AllowClimb {
+        /// Approved square at state entry.
+        start: [i32; 3],
+        /// Adjacent landing on the same level.
+        end: [i32; 3],
+        /// Exact pane ordinal or no object reference for a low fence.
+        window: Option<i16>,
+    },
     /// An observer-visible state transition.
     Animation,
     /// A refresh of a previously authorized human visual for current observers.

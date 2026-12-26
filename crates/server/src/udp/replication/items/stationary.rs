@@ -168,12 +168,13 @@ impl Change {
         })
     }
 
-    /// Rechecks both snapshots and floor visibility before worker submission.
+    /// Rechecks both snapshots, intervening `map` edges and floor visibility before submission.
     pub(super) fn current(
         &self,
         stations: &HashMap<StationKey, Station>,
         session: SessionId,
         actor: &Presence,
+        map: &windows::Changes,
     ) -> bool {
         if let Some(second) = &self.second {
             let Some((_, inventory)) = &actor.inventory else {
@@ -196,7 +197,7 @@ impl Change {
             }
         }
         self.other_square()
-            .is_none_or(|s| reachable(actor.position, s))
+            .is_none_or(|s| reachable(map, actor.position, s))
             && (!matches!(self.peer, Some(WorldChange::Lift(_)))
                 || actor.known_items.contains(&self.moved.id()))
             && std::iter::once(self).chain(self.destination()).all(|edit| {
@@ -587,7 +588,7 @@ impl Hub {
     ) -> Result<(), Error> {
         let key = key(requested_container(body)?)?;
         let actor = self.members.get(&session).ok_or(Error::Index)?;
-        if reachable(actor.position, key.square) {
+        if reachable(&self.windows, actor.position, key.square) {
             if let Some(queue) = self.items.approaching.get_mut(&session) {
                 queue.retain(|entry| entry.key != key);
             }
@@ -646,7 +647,7 @@ impl Hub {
             return Err(Error::Index);
         }
         let actor = self.members.get(&session).ok_or(Error::Index)?;
-        if actor.inventory.is_none() || !reachable(actor.position, key.square) {
+        if actor.inventory.is_none() || !reachable(&self.windows, actor.position, key.square) {
             return Err(Error::Index);
         }
         let binding = self.items.binding(key);
@@ -706,7 +707,7 @@ impl Hub {
     fn deliver_station(&mut self, session: SessionId, key: StationKey) -> Result<(), Error> {
         let result = (|| {
             let actor = self.members.get(&session).ok_or(Error::Index)?;
-            if actor.inventory.is_none() || !reachable(actor.position, key.square) {
+            if actor.inventory.is_none() || !reachable(&self.windows, actor.position, key.square) {
                 return Err(Error::Index);
             }
             // Keep nearby subscriptions and their ordered deltas intact.
@@ -716,7 +717,7 @@ impl Hub {
                 Some(
                     *visits
                         .iter()
-                        .find(|old| !reachable(actor.position, old.square))
+                        .find(|old| !reachable(&self.windows, actor.position, old.square))
                         .ok_or(Error::Length)?,
                 )
             } else {
@@ -798,11 +799,9 @@ impl Hub {
                 continue;
             }
             opening.waiters.retain(|&session| {
-                if self
-                    .members
-                    .get(&session)
-                    .is_some_and(|m| m.inventory.is_some() && reachable(m.position, key.square))
-                {
+                if self.members.get(&session).is_some_and(|m| {
+                    m.inventory.is_some() && reachable(&self.windows, m.position, key.square)
+                }) {
                     return true;
                 }
                 self.events.emit(Notice::Rejected(disclosure(session, key)));
@@ -894,7 +893,7 @@ impl Hub {
             return;
         };
         changes.retain(|key, updates| {
-            if !reachable(member.position, key.square) {
+            if !reachable(&self.windows, member.position, key.square) {
                 return true;
             }
             for update in updates.drain(..) {
@@ -925,7 +924,7 @@ impl Hub {
                 if now >= entry.expires || position[2].floor() != f32::from(key.square.z) {
                     return false;
                 }
-                if !reachable(position, key.square) {
+                if !reachable(&self.windows, position, key.square) {
                     return true;
                 }
                 if self.items.binding(key) == Some(entry.binding)
@@ -962,7 +961,7 @@ impl Hub {
             };
             if observer == session {
                 if let Some(body) = &overlay
-                    && reachable(member.position, edit.key.square)
+                    && reachable(&self.windows, member.position, edit.key.square)
                 {
                     send_overlay(member, body.clone());
                 }
@@ -970,7 +969,7 @@ impl Hub {
             }
             let deltas =
                 std::iter::once(&edit.update).chain(edit.second.as_ref().map(|v| &v.update));
-            if reachable(member.position, edit.key.square) {
+            if reachable(&self.windows, member.position, edit.key.square) {
                 for delta in deltas {
                     Store::enqueue(
                         &mut self.items.loading,

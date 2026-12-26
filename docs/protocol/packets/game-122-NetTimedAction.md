@@ -1019,6 +1019,24 @@ the successful transition sequence. Charge and pose are checkpointed.
 Automatic recharging, failures, retries, depletion of engine fuel
 and the keyless sequence on a real Ruzoid client are **UNVERIFIED**.
 
+## Panel approach
+
+An on-foot request to operate a hood, trunk lid or rear lock requires a
+clear approach to the center of the appropriate script area. The checked
+Build 42.23.0 CarNormal areas are Engine and TruckBed. Their centers
+lie on the longitudinal axis, 1.5385 model units ahead of or behind the
+car's center. `VehicleScript.Loaded` scales both by 1.82. The tick checks
+current world edges before a decision and uses the existing timed rejection
+when the route is blocked. Interior lock controls do not require a second
+approach. **UNVERIFIED** — exact client obstruction behavior for wall
+positions inside the interaction area.
+
+For a passenger door an on-foot player must be within two tiles of the
+named [outside point](game-081-VehicleEnter.md#exterior-approach) and
+have an unobstructed route to it. The occupant operates the corresponding
+door from inside. These are server admission checks. The character's
+route during actual entry is checked again for ID 81.
+
 ## Body panel handling
 
 During the Ruzoid drive the stock client requested EngineDoor at

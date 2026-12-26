@@ -405,3 +405,54 @@ fn release_on_drop() -> Result<(), SessionError> {
     assert_eq!(next.poll()?, Some(STEP * 2));
     Ok(())
 }
+
+/// Both delivery modes and the final leave sample use the same physical path check.
+///
+/// # Errors
+///
+/// Propagates admission, movement decoding, submission or departure errors.
+///
+/// # Panics
+///
+/// Fails if a blocked or stale report reaches persistence or consumes the next valid walk.
+#[test]
+fn wall_stops_tick_and_departure() -> anyhow::Result<()> {
+    let (game, mut owner) = Game::channel(2);
+    owner.restore_windows(Default::default());
+    let id = PlayerId(81);
+    let start = [10768.5, 10265.5, 0.];
+    let mut member = game.enter(
+        id,
+        Player {
+            position: start,
+            ..player(1)
+        },
+    )?;
+    assert!(owner.step(STEP));
+    assert!(member.poll()?.is_some());
+    let mut body = *include_bytes!("../../../../protocol/tests/fixtures/movement-walk.bin");
+    body[6..10].copy_from_slice(&10768.5_f32.to_be_bytes());
+    body[10..14].copy_from_slice(&10263.5_f32.to_be_bytes());
+    body[14..18].copy_from_slice(&0_f32.to_be_bytes());
+    let blocked = movement::Motion::decode(&body)?;
+    body[2] = 14;
+    for report in [blocked, movement::Motion::decode_unreliable(&body)?] {
+        member.animate(report);
+        member.submit(&game)?;
+        assert!(owner.step(STEP));
+        assert_eq!(owner.simulation.position(id, SessionId(1)), Some(start));
+        assert!(owner.dirty.is_empty());
+    }
+    let accepted = [10768.5, 10264.5, 0.];
+    member.report(accepted);
+    member.submit(&game)?;
+    assert!(owner.step(STEP));
+    assert_eq!(owner.dirty.get(&id), Some(&accepted));
+    member.animate(blocked);
+    let _fence = member.finish();
+    drop(member);
+    assert!(owner.step(STEP));
+    assert_eq!(owner.dirty.get(&id), Some(&accepted));
+    assert_eq!(owner.simulation.position(id, SessionId(1)), None);
+    Ok(())
+}

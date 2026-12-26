@@ -881,6 +881,9 @@ fn saved(scene: &Scene) -> rusqlite::Result<(bool, bool, i64)> {
 /// Fails on an unauthorized echo, early commit or repeated decision.
 #[test]
 fn opening_animation_precedes_claim_and_commit() -> anyhow::Result<()> {
+    use world::geometry::{collision::WEST, terrain::tile};
+    let host = [10720, 10630, 0];
+    let terrain = tile(host).unwrap();
     let (mut scene, mut peer) = setup()?;
     let (jobs, mut queue) = mpsc::channel(1);
     let mut wire = transport()?;
@@ -911,8 +914,11 @@ fn opening_animation_precedes_claim_and_commit() -> anyhow::Result<()> {
     };
     assert_eq!(saved(&scene)?, (false, true, 7));
     job.run(&mut scene.db);
+    assert_eq!(scene.hub.windows.barriers(host, terrain).reach, WEST);
     assert!(delivered(&mut peer)?.is_empty());
     scene.hub.settle_windows(&jobs, 17);
+    assert_eq!(scene.hub.windows.barriers(host, terrain).reach, 0);
+    assert_eq!(scene.hub.windows.barriers(host, terrain).walk, WEST);
     assert_eq!(saved(&scene)?, (true, true, 8));
     assert_eq!(delivered(&mut peer)?, [report]);
     assert!(delivered(&mut scene.viewer)?.is_empty());

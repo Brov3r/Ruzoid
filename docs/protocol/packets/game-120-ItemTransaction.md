@@ -458,6 +458,16 @@ vehicle-specific fixture.
 
 ### Vehicle access and settlement
 
+TruckBed transfers also require a clear approach to the rear area center
+at admission and settlement. The [body panel check](game-122-NetTimedAction.md#panel-approach)
+uses the same model coordinates. A lost approach cannot move an item
+or publish a vehicle inventory delta. For on-foot access to seats or the
+glove box Ruzoid checks the current edges to the corresponding seat area
+center before admitting the transaction and again before settlement.
+These checks use the [four local seat ordinals](game-081-VehicleEnter.md#carnormal-geometry).
+Seated access uses the occupant's current generation and cabin route.
+**UNVERIFIED** — exact client behavior when an obstacle splits a seat area.
+
 In 42.23.0 `BaseVehicle.canAccessContainer` delegates to the part
 script. `Vehicles.ContainerAccess.TruckBed` requires an on-foot player
 in the loading area and an open lid on this installed car. Seat access
@@ -478,3 +488,11 @@ commits the character and the vehicle item together. Restart loads the
 same item IDs. The full record includes all six containers and changes
 use ordered item messages after commit. Moving-car transfers, nested
 routes and live timing modifiers are **UNVERIFIED**.
+
+## Physical access
+
+Check each world endpoint from the accepted actor position before approval
+and again before delayed submission. A newly blocked endpoint follows the
+existing refusal path without an inventory write. See [stationary access](game-134-RequestItemsForContainer.md#physical-access).
+The wire form does not change. Live handling of a door closing during
+transfer is **UNVERIFIED**.

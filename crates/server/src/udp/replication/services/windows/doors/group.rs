@@ -89,7 +89,7 @@ impl Group {
     /// Reports whether `known` contains any explicit or unresolved overrides.
     fn overridden(&self, known: &Controls) -> bool {
         self.positions()
-            .any(|panel| address(panel).is_none_or(|o| known.explicit.contains(&o.square)))
+            .any(|panel| address(panel).is_none_or(|o| known.explicit.contains_key(&o.square)))
     }
 
     /// Returns the placed full-health value of the reporting end.
