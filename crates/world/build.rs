@@ -1,11 +1,14 @@
 //! Validates spawn defaults and packs offline base-map indexes for the world library.
 
+#[path = "src/geometry/packed.rs"]
+mod packed;
 #[path = "src/storage/packing.rs"]
 mod packing;
 #[path = "src/vehicles/parking.rs"]
 mod parking;
 
 use packing::{LITERAL, ROW_CODES, STEP_CODES, coordinate, unpack};
+use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, collections::BTreeMap, env, error::Error, fs, io::Write, path::PathBuf};
 
 /// Appends a fixed-width codebook to `out` and returns the byte assigned to each entry.
@@ -215,6 +218,33 @@ fn defaults(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Compresses the scanner output for `layout` and writes it under `root`.
+///
+/// The build host alone links the encoder. Check every byte using the same
+/// bounded reader that will open the embedded streams on the target.
+/// Bind the disk cache to the original bytes independently of XZ settings.
+///
+/// # Errors
+///
+/// Propagates file and codec errors and rejects any round-trip difference.
+fn compress_map(root: &std::path::Path, layout: packed::Layout) -> Result<(), Box<dyn Error>> {
+    let name = layout.name;
+    let raw = fs::read(format!("data/{name}.bin"))?;
+    let options = lzma_rust2::XzOptions::with_preset(6);
+    let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)?;
+    encoder.write_all(&raw)?;
+    let stream = encoder.finish()?;
+    let restored = layout
+        .decode(&stream)
+        .map_err(|e| format!("invalid {name} index: {e}"))?;
+    if *restored != *raw {
+        return Err(format!("{name} index failed the LZMA2 round trip").into());
+    }
+    fs::write(root.join(format!("{name}.xz")), stream)?;
+    fs::write(root.join(format!("{name}.sha256")), Sha256::digest(&raw))?;
+    Ok(())
+}
+
 /// Validates the address counts against the interaction masks before publishing.
 ///
 /// # Errors
@@ -224,6 +254,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut cargo = std::io::stdout().lock();
     for path in [
         "build.rs",
+        "src/geometry/packed.rs",
         "src/storage/packing.rs",
         "src/vehicles/parking.rs",
         "data/spawns.tsv",
@@ -241,6 +272,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         writeln!(cargo, "cargo::rerun-if-changed={path}")?;
     }
     let root = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo output directory")?);
+    for layout in [packed::TERRAIN, packed::STRUCTURES] {
+        writeln!(cargo, "cargo::rerun-if-changed=data/{}.bin", layout.name)?;
+        compress_map(&root, layout)?;
+    }
     defaults(&root)?;
     let slots = fs::read("data/storage.bin")?;
     let sites = fs::read("data/cartons.bin")?;

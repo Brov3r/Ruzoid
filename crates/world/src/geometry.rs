@@ -17,8 +17,16 @@ use crate::storage::{self, COUNTS, Index};
 
 pub mod collision;
 pub mod edits;
+mod embedded;
+mod packed;
 pub mod structures;
 pub mod terrain;
+
+/// Opens the immutable terrain and structure directories before admission.
+pub(crate) use embedded::prepare;
+
+/// Validated input and output for the disposable startup map cache.
+pub use embedded::{load_cache, write_cache};
 
 mod building_doors;
 /// Checks original door geometry, adjacent rooms and complete multipart assemblies.

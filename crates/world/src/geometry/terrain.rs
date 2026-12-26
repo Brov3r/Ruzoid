@@ -1,7 +1,8 @@
 //! Read-only base terrain for signed levels of the Build 42.23.0 map.
 //!
-//! Lookups access only embedded bytes. Doors, windows, moving furniture,
-//! vehicles and later edits must be checked against the live world.
+//! [crate::storage::prepare] loads the embedded map before simulation.
+//! Direct library access initializes it on first use. Doors, windows,
+//! moving furniture, vehicles and later edits require live world checks.
 //! See [tile] for examples.
 
 mod codec;
@@ -64,14 +65,11 @@ pub struct Tile {
     pub stairs: Option<Stairs>,
 }
 
-/// The verified Build 42.23.0 directory and chunk payloads in RZT2 format.
-static TERRAIN: &[u8; 21_337_031] = include_bytes!("../../data/terrain.bin");
-
 /// Returns static terrain for the integer world coordinates `square`.
 ///
 /// Returns nothing for unavailable levels, missing cells and unresolved
-/// geometry. A known hole inside a declared level has no floor. The
-/// lookup performs no allocation, locking, I/O or lazy initialization.
+/// geometry. A known hole inside a declared level has no floor. After
+/// [crate::storage::prepare], lookups only read the shared directory.
 ///
 /// # Examples
 ///
@@ -81,7 +79,7 @@ static TERRAIN: &[u8; 21_337_031] = include_bytes!("../../data/terrain.bin");
 /// assert!(tile([10770, 10270, 0]).is_some_and(|t| t.floor));
 /// ```
 pub fn tile(square: [i32; 3]) -> Option<Tile> {
-    let mask = codec::lookup(TERRAIN, square)?;
+    let mask = codec::lookup(&super::embedded::directories()?.terrain, square)?;
     let stairs = match mask >> codec::STAIRS {
         0 => None,
         n @ 1..=6 => Some(Stairs {

@@ -81,16 +81,17 @@ pub(crate) fn catalog() -> Option<&'static Index> {
     INDEX.as_ref()
 }
 
-/// Opens the storage, furniture and building indexes once in process memory.
+/// Opens the terrain, structure, storage and furniture indexes once in process memory.
 ///
 /// Call this synchronously before starting network or simulation work.
 /// Direct library lookups also initialize on first access. Repeated calls
-/// reuse the same arrays. No map files are read or written at runtime.
+/// reuse the same arrays. For a disk cache, call [crate::geometry::load_cache]
+/// before this function. The library never opens map files on its own.
 ///
 /// # Errors
 ///
-/// Returns invalid data if any embedded stream cannot be restored.
-/// No partial index becomes visible.
+/// Returns an error if any embedded stream cannot be restored.
+/// Each directory is published only after validation.
 ///
 /// # Examples
 ///
@@ -100,6 +101,7 @@ pub(crate) fn catalog() -> Option<&'static Index> {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn prepare() -> io::Result<()> {
+    crate::geometry::prepare()?;
     catalog()
         .map(|_| ())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid embedded map indices"))

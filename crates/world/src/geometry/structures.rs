@@ -1,7 +1,9 @@
 //! Initial object ordinals and independently removable wall ownership.
 //!
-//! These lookups refer to the unmodified map. The live owner verifies
-//! current objects on both sides before inserting or removing anything.
+//! These lookups refer to the unmodified map. [crate::storage::prepare]
+//! loads it before simulation. Direct library access initializes it on
+//! first use. The live owner verifies current objects on both sides
+//! before inserting or removing anything.
 //!
 //! # Examples
 //!
@@ -20,9 +22,6 @@
 use super::terrain::{self, Tile, contains, subset_size};
 
 mod codec;
-
-/// Embedded initial counts and wall candidates checked by the offline scanner.
-static DATA: &[u8; 13_404_880] = include_bytes!("../../data/structures.bin");
 
 /// A verified wall with no independent attachments. See the [module example](self).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,7 +66,10 @@ impl Wall {
 /// lookup does not include subsequent insertions or removals. See the
 /// [module example](self).
 pub fn count(square: [i32; 3]) -> Option<u8> {
-    codec::count(codec::lookup(DATA, square)?)
+    codec::count(codec::lookup(
+        &super::embedded::directories()?.structures,
+        square,
+    )?)
 }
 
 /// Checks whether `square` initially has only a clear, solid floor.
@@ -97,7 +99,7 @@ pub fn wall(square: [i32; 3], index: i16) -> Option<Wall> {
     if index != 1 {
         return None;
     }
-    let wall = match codec::lookup(DATA, square)? {
+    let wall = match codec::lookup(&super::embedded::directories()?.structures, square)? {
         codec::WALL_WEST => Wall { north: false },
         codec::WALL_NORTH => Wall { north: true },
         _ => return None,
