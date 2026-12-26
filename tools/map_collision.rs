@@ -12,6 +12,8 @@ use std::path::Path;
 #[path = "../crates/world/src/geometry/terrain/codec.rs"]
 mod codec;
 use codec::*;
+/// Shared bounded subset reader for the static structure index.
+pub(super) use codec::{contains, subset_size};
 
 /// Reserved unresolved terrain signature, rejected by the public lookup.
 const UNKNOWN: u32 = 7 << STAIRS;
@@ -46,6 +48,11 @@ pub(super) struct Properties {
 
 /// Interprets sprite loading rules without assuming current object states.
 impl Properties {
+    /// Returns whether a structure lookup must treat this layer as unresolved.
+    pub(super) fn unresolved(self) -> bool {
+        self.missing
+    }
+
     /// Marks absent definitions during local header binding.
     pub(super) fn missing() -> Self {
         Self {
@@ -173,6 +180,33 @@ fn project(parts: &[Tile]) -> Result<u32> {
     let dynamic = u8::try_from((terrain / DOOR_WEST) & 3).map_err(|_| invalid())?;
     terrain |= u32::from(climb & !rigid & !dynamic) * HOPPABLE_WEST;
     Ok(terrain)
+}
+
+/// Checks that `parts` lose only the edge and its cut when the wall on
+/// the specified `north` axis is removed, leaving a clear floor.
+///
+/// # Errors
+///
+/// Rejects an unprojectable stack or missing floor.
+pub(super) fn removable(parts: &[Tile], north: bool) -> Result<bool> {
+    let edge = if north {
+        NORTH | CUT_NORTH
+    } else {
+        WEST | CUT_WEST
+    };
+    Ok(project(parts)? == FLOOR | edge && project(parts.get(..1).ok_or_else(invalid)?)? == FLOOR)
+}
+
+/// Checks `square` in the embedded-style `terrain` for a bare floor and
+/// optionally one attached wall on the specified `north` axis.
+pub(super) fn supported(terrain: &[u8], square: [i32; 3], north: Option<bool>) -> bool {
+    let target = FLOOR
+        | match north {
+            None => 0,
+            Some(false) => WEST | CUT_WEST,
+            Some(true) => NORTH | CUT_NORTH,
+        };
+    lookup(terrain, square).is_some_and(|mask| mask & !VEHICLE_GARAGE == target)
 }
 
 /// Local (x, y, signed z byte) to mutable furniture kind.
@@ -326,7 +360,7 @@ impl Dictionary {
 /// # Errors
 ///
 /// Rejects an invalid population or extraction outside the coefficient table.
-fn subset(buf: &mut Vec<u8>, mut mask: u64, limit: u8) -> Result<u8> {
+pub(super) fn subset(buf: &mut Vec<u8>, mut mask: u64, limit: u8) -> Result<u8> {
     if mask.count_ones() > u32::from(limit) {
         buf.extend(mask.to_le_bytes());
         return Ok(20);

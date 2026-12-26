@@ -194,6 +194,8 @@ enum Constructor {
 /// Static facts needed to count objects and candidate slots on a square.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Tile {
+    /// The sprite has a property outside the single-wall whitelist.
+    complex_wall: bool,
     /// Extra collision flags independent of ordering and activation rules.
     collision: map_collision::Properties,
     /// Loader facts independent of placement and gameplay eligibility.
@@ -376,6 +378,12 @@ impl Tile {
     ///
     /// Rejects nonnumeric capacity declarations.
     fn property(&mut self, key: &str, value: &str) -> Result<()> {
+        self.complex_wall |= match key {
+            "wall" | "WallW" | "WallN" | "BurntTile" | "IsPaintable" => false,
+            "PaintingType" | "WallType" => value != "wall",
+            "MaterialType" => value == "Glass",
+            _ => true,
+        };
         self.collision.observe(key);
         self.order.observe(key, value);
         let capacity = || value.parse::<u8>().map(|n| n.max(1)).map_err(|_| invalid());
@@ -1960,6 +1968,9 @@ fn include_floors(map: &Path, tiles: &HashMap<String, Tile>, sites: &mut Vec<Sit
 /// Compact static movement flags and cross-cell validation.
 mod map_collision;
 
+/// Initial square counts and independent single-wall ownership.
+mod map_structures;
+
 /// Row runs for indoor flooring and supported lamp placements.
 mod map_sites;
 
@@ -1990,12 +2001,16 @@ mod window_floors;
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let media = args.next().ok_or_else(invalid)?;
-    if media == "--collision" {
+    if media == "--collision" || media == "--structures" {
+        let structures = media == "--structures";
         let media = args.next().ok_or_else(invalid)?;
         let data = args.next().ok_or_else(invalid)?;
         let output = args.next().ok_or_else(invalid)?;
         if args.next().is_some() {
             return Err(invalid());
+        }
+        if structures {
+            return map_structures::run(Path::new(&media), Path::new(&data), Path::new(&output));
         }
         return map_collision::run(Path::new(&media), Path::new(&data), Path::new(&output));
     }

@@ -6,6 +6,9 @@
 
 mod codec;
 
+/// Shared bounded subset reader for the static structure index.
+pub(super) use codec::{contains, subset_size};
+
 /// One step in a three-square staircase. See [tile].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Stairs {

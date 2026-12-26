@@ -6,9 +6,10 @@ limits for the base map. The server
 does not need the installation or this executable at runtime. The scanner neither
 generates items nor verifies that a player may access the listed containers.
 
-See [square object order](map-order.md) for shared address rules and
+See [square object order](map-order.md) for shared address rules,
 [the independent map census](map-audit.md) for all-floor denominators,
-index comparisons and unresolved layers.
+index comparisons and unresolved layers, and [static object counts](map-structures.md)
+for insertion slots and independently removable walls.
 
 ## Single doors across floors
 

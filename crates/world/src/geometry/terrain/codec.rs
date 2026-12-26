@@ -97,7 +97,7 @@ const SIZES: [usize; 21] = {
 };
 
 /// Returns the number of bytes occupied by a valid subset `count`.
-pub(super) fn subset_size(count: u8) -> Option<usize> {
+pub(crate) fn subset_size(count: u8) -> Option<usize> {
     SIZES.get(usize::from(count)).copied()
 }
 
@@ -115,7 +115,10 @@ pub(super) fn size(code: u8) -> usize {
 /// Higher positions partition the ordered subsets into those that
 /// omit and those that include the current position. Only bits down
 /// to the requested position are visited.
-fn contains(body: &[u8], count: u8, slot: u8) -> Option<bool> {
+pub(crate) fn contains(body: &[u8], count: u8, slot: u8) -> Option<bool> {
+    if slot >= 64 {
+        return None;
+    }
     if body.len() != subset_size(count)? {
         return None;
     }
