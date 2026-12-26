@@ -2,9 +2,523 @@
 
 use super::*;
 
+/// Checks disjoint source rows and rejects aliases, duplicate packs and padding.
+///
+/// # Errors
+///
+/// Propagates an unexpected rejection of a complete source cell.
+///
+/// # Panics
+///
+/// Fails if a duplicate or out-of-range pack changes the coverage bitmap.
+#[test]
+fn completed_lot_cells_are_unique() -> Result<()> {
+    let mut coverage: Coverage = [[0; 10]; 63];
+    for cell in [[0, 0], [7, 0], [8, 0], [77, 62]] {
+        mark_complete(&mut coverage, cell)?;
+    }
+    assert_eq!(coverage[0][..2], [129, 1]);
+    assert_eq!(coverage[62][9], 32);
+    let before = coverage;
+    for cell in [[7, 0], [78, 0], [79, 62], [0, 63], [255, 255]] {
+        assert!(mark_complete(&mut coverage, cell).is_err());
+    }
+    assert_eq!(coverage, before);
+    Ok(())
+}
+
+/// Verifies that an ambiguous ordinal cannot produce a visual address.
+///
+/// # Errors
+///
+/// Propagates synthetic square parsing errors.
+///
+/// # Panics
+///
+/// Fails on a missing primary compartment check or an extra layer on a plant.
+#[test]
+fn indexed_visuals_require_uncompressed_stacks() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    c.tiles.extend([
+        Tile {
+            appearance: 1,
+            movable: true,
+            ..Tile::default()
+        },
+        Tile {
+            appearance: 2,
+            profile: 10,
+            freezer: true,
+            ..Tile::default()
+        },
+        Tile {
+            decoration: true,
+            ..Tile::default()
+        },
+    ]);
+    assert_eq!(
+        c.appearance(1, 2, &words(&[0, 2]), &[]),
+        Some([41, 1, 38, 2, 1, 1])
+    );
+    assert_eq!(c.appearance(1, 2, &words(&[0, 4, 2]), &[]), None);
+    for (fields, expected) in [
+        (&[0, 3][..], Some([41, 1, 38, 2, 1, 2])),
+        (&[0, 4, 3][..], None),
+    ] {
+        let layers = words(fields);
+        let mut slots = Vec::new();
+        c.square(&layers, [1, 2, 0], &mut slots)?;
+        assert_eq!(c.appearance(1, 2, &layers, &slots), expected);
+        assert_eq!(c.appearance(1, 2, &layers, &slots[1..]), None);
+    }
+    Ok(())
+}
+
 /// Encodes the signed words in `fields` in the input file's byte order.
 fn words(fields: &[i32]) -> Vec<u8> {
     fields.iter().flat_map(|i| i.to_le_bytes()).collect()
+}
+
+/// Checks both ordinary door indices and excludes ambiguous stacks and multipart doors.
+///
+/// # Errors
+///
+/// Propagates synthetic property decoding failures.
+///
+/// # Panics
+///
+/// Fails on an incorrect overlay, frame or direction decision.
+#[test]
+fn ordinary_door_layers_and_conflicts() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    for fields in [
+        vec![("DoorWallN", "")],
+        vec![("doorFrN", ""), ("attachedN", "")],
+        vec![
+            ("doorN", ""),
+            ("attachedN", ""),
+            ("CustomName", "Door"),
+            ("Material", "Door"),
+            ("DoorSound", "WoodDoor"),
+        ],
+        vec![("WallOverlay", ""), ("attachedN", "")],
+        vec![("FloorOverlay", "")],
+        vec![("MoveType", "FloorRug"), ("attachedFloor", "")],
+    ] {
+        let mut tile = Tile::default();
+        for (key, value) in fields {
+            tile.property(key, value)?;
+        }
+        c.tiles.push(tile);
+    }
+    let at = |c: &Cell, fields: &[i32]| ordinary_door(c, 1, 2, &words(fields)).map(|d| d.0);
+    assert_eq!(at(&c, &[0, 2, 4]), Some([41, 1, 38, 2]));
+    assert_eq!(at(&c, &[0, 6, 2, 5, 3, 4, 7]), Some([41 | 128, 1, 38, 2]));
+    for bad in [
+        &[0, 4][..],
+        &[0, 2, 3],
+        &[0, 5, 2, 4],
+        &[0, 2, 4, 2],
+        &[0, 2, 3, 3, 4],
+        &[0, 2, 4, 4],
+        &[0, 2, -1],
+    ] {
+        assert_eq!(at(&c, bad), None);
+    }
+    let leaf = c.tiles[4];
+    let edge = |c: &Cell| ordinary_door(c, 1, 2, &words(&[0, 2, 4])).map(|d| d.1);
+    assert_eq!(edge(&c), Some(2));
+    for property in ["solid", "solidtrans", "tree", "forceLocked"] {
+        c.tiles[4] = leaf;
+        c.tiles[4].property(property, "")?;
+        assert_eq!(edge(&c), Some(0));
+    }
+    for (key, value) in [
+        ("doorW", ""),
+        ("GarageDoor", "1"),
+        ("DoubleDoor", "1"),
+        ("CustomName", "Fence gate"),
+        ("DoorSound", "SlidingGlassDoor"),
+    ] {
+        c.tiles[4] = leaf;
+        c.tiles[4].property(key, value)?;
+        assert_eq!(at(&c, &[0, 2, 4]), None);
+    }
+    Ok(())
+}
+
+/// Distinguishes collision edges from anchors, solid contents and openings.
+///
+/// # Errors
+///
+/// Propagates synthetic property and ordinal decoding errors.
+///
+/// # Panics
+///
+/// Fails on a missing opaque edge or a false collision for ambiguous layers.
+#[test]
+fn only_definite_walls_block_access() -> Result<()> {
+    let mut c = cell();
+    for (key, bits) in [
+        ("WallW", 1),
+        ("WallN", 2),
+        ("WallNW", 3),
+        ("WallNTrans", 0),
+        ("DoorWallW", 0),
+        ("cutN", 0),
+        ("solid", 0),
+        ("solidtrans", 0),
+    ] {
+        let mut tile = Tile::default();
+        tile.property(key, "")?;
+        c.tiles.truncate(2);
+        c.tiles.push(tile);
+        assert_eq!(c.edges(&words(&[0, 2, 1]))?, bits, "{key}");
+    }
+    let mut wall = Tile::default();
+    wall.property("WallNW", "")?;
+    for key in [
+        "WindowN",
+        "windowW",
+        "doorW",
+        "DoorWallN",
+        "UnbreakableWindowNW",
+        "GarageDoor",
+        "DoubleDoor",
+        "HoppableN",
+        "TallHoppableW",
+    ] {
+        let mut opening = Tile::default();
+        opening.property(key, "")?;
+        c.tiles.truncate(2);
+        c.tiles.extend([wall, opening]);
+        assert_eq!(c.edges(&words(&[0, 2, 3]))?, 0, "{key}");
+        assert_eq!(c.edges(&words(&[0, 3, 2]))?, 0, "{key}");
+    }
+    assert_eq!(c.edges(&words(&[2, 1]))?, 0);
+    assert!(c.edges(&words(&[0, 3, -1])).is_err());
+    assert!(c.edges(&[0; 5]).is_err());
+    Ok(())
+}
+
+/// Checks both ends of diagonal movement across cell boundaries and signed floors.
+///
+/// # Errors
+///
+/// Propagates unexpected extraction errors.
+///
+/// # Panics
+///
+/// Fails if a wall leaks across a floor, misses a corner or blocks an unrelated side.
+#[test]
+fn neighboring_edges_are_symmetric() -> Result<()> {
+    let mut barriers = Barriers::default();
+    let mut c = cell();
+    c.origin = [1, 1];
+    c.tiles.push(Tile {
+        opaque: 3,
+        ..Tile::default()
+    });
+    barriers.visit(&c, [0, 0, 255], &words(&[0, 2]))?;
+    assert_eq!(barriers.mask(256, 256, 255), 0b0010_1111);
+    assert_eq!(barriers.mask(255, 256, 255), 0b1001_0100);
+    assert_eq!(barriers.mask(256, 255, 255), 0b1110_0000);
+    assert_eq!(barriers.mask(255, 255, 255), 0b1000_0000);
+    assert_eq!(barriers.mask(257, 256, 255), 0b0000_0001);
+    assert_eq!(barriers.mask(256, 256, 0), 0);
+    assert_eq!(barriers.mask(0, u16::MAX, 255), 0);
+    assert!(barriers.visit(&c, [0, 0, 255], &words(&[0, 2])).is_err());
+    Ok(())
+}
+
+/// Requires a real intact pane, a matching frame and a clear opposite square.
+///
+/// # Errors
+///
+/// Propagates synthetic property, layer or cell errors.
+///
+/// # Panics
+///
+/// Fails on an ambiguous object list, unavailable landing or wrong facing.
+#[test]
+fn ground_window_pairs_need_a_clear_landing() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    for fields in [
+        &[("WindowN", "")][..],
+        &[("WallOverlay", ""), ("attachedN", "")],
+        &[
+            ("windowN", ""),
+            ("IsClosedState", ""),
+            ("SmashedTileOffset", "4"),
+            ("attachedN", ""),
+        ],
+        &[("WindowW", "")],
+        &[("makeWindowInvincible", "")],
+        &[("solidtrans", "")],
+    ] {
+        let mut tile = Tile::default();
+        for &(key, value) in fields {
+            tile.property(key, value)?;
+        }
+        c.tiles.push(tile);
+    }
+    let mut ground = Windows::new();
+    for (x, fields) in [
+        (1, &[0, 2, 3, 4][..]),
+        (2, &[0, 2, 4]),
+        (3, &[0, 5, 4]),
+        (4, &[0, 2, 3]),
+        (5, &[0, 2, 4, 6]),
+        (6, &[0, 1, 2, 4]),
+        (7, &[0, 2, 4]),
+        (8, &[0, 2, 4]),
+        (9, &[0, 2, 4, 4]),
+    ] {
+        ground.visit(&c, x, 20, &words(fields))?;
+        if x != 7 {
+            ground.visit(&c, x, 19, &words(if x == 8 { &[0, 7] } else { &[0] }))?;
+        }
+    }
+    let mut panes = Vec::new();
+    ground.finish(&mut panes, &mut Vec::new())?;
+    assert_eq!(panes, [[41, 1, 38, 20, 2], [41, 2, 38, 20, 2]]);
+    Ok(())
+}
+
+/// A solid bed prevents glass only on a verified opposite square.
+///
+/// # Errors
+///
+/// Propagates synthetic property, layer or cell errors.
+///
+/// # Panics
+///
+/// Fails on an inferred bed, additional objects or a second floor.
+#[test]
+fn bed_behind_a_west_window() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    for fields in [
+        &[("WindowW", "")][..],
+        &[("WallOverlay", ""), ("attachedW", "")],
+        &[
+            ("windowW", ""),
+            ("IsClosedState", ""),
+            ("SmashedTileOffset", "4"),
+            ("attachedW", ""),
+        ],
+        &[("solidfloor", ""), ("FloorOverlay", "")],
+        &[("bed", ""), ("solidtrans", "")],
+        &[("curtainE", "")],
+        &[("bed", "")],
+        &[("solidtrans", "")],
+    ] {
+        let mut tile = Tile::default();
+        for &(key, value) in fields {
+            tile.property(key, value)?;
+        }
+        c.tiles.push(tile);
+    }
+    let mut ground = Windows::new();
+    for (y, opposite) in [
+        (1, &[0, 6, 7][..]),
+        (2, &[0, 6]),
+        (3, &[0, 8]),
+        (4, &[0, 9]),
+        (5, &[0, 6, 1]),
+        (6, &[0, 6]),
+    ] {
+        let host = if y == 6 {
+            &[0, 0, 2, 3, 4][..]
+        } else {
+            &[0, 5, 2, 3, 4]
+        };
+        ground.visit(&c, 21, y, &words(host))?;
+        ground.visit(&c, 20, y, &words(opposite))?;
+    }
+    let mut panes = Vec::new();
+    ground.finish(&mut panes, &mut Vec::new())?;
+    assert_eq!(panes, [[41, 21, 38, 1, 5], [41, 21, 38, 2, 5]]);
+    Ok(())
+}
+
+/// Counts an attached movable rug once and checks each obstructed side separately.
+///
+/// # Errors
+///
+/// Propagates synthetic property, layer or cell errors.
+///
+/// # Panics
+///
+/// Fails on an inferred object number, unknown obstacle or mixed stair case.
+#[test]
+fn pane_rugs_and_solid_furniture() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    for fields in [
+        &[("WindowW", "")][..],
+        &[("WallOverlay", ""), ("attachedW", "")],
+        &[
+            ("windowW", ""),
+            ("IsClosedState", ""),
+            ("SmashedTileOffset", "4"),
+            ("attachedW", ""),
+        ],
+        &[
+            ("MoveType", "FloorRug"),
+            ("IsMoveAble", ""),
+            ("attachedFloor", ""),
+        ],
+        &[
+            ("solidtrans", ""),
+            ("BlocksPlacement", ""),
+            ("IsMoveAble", ""),
+            ("container", "dresser"),
+        ],
+        &[("curtainW", "")],
+        &[("solid", ""), ("IsMoveAble", ""), ("BlocksPlacement", "")],
+        &[("solidtrans", "")],
+        &[("stairsBN", "")],
+        &[("solidfloor", ""), ("FloorOverlay", "")],
+        &[("MoveType", "FloorRug"), ("IsMoveAble", "")],
+    ] {
+        let mut tile = Tile::default();
+        for &(key, value) in fields {
+            tile.property(key, value)?;
+        }
+        c.tiles.push(tile);
+    }
+    let mut ground = Windows::new();
+    for (y, host, opposite) in [
+        (1, &[0, 5, 2, 3, 4, 7, 6][..], &[0][..]),
+        (2, &[0, 2, 4], &[0, 8]),
+        (3, &[0, 2, 4, 6], &[0, 8]),
+        (4, &[0, 2, 4, 9], &[0]),
+        (5, &[0, 2, 4], &[0, 8, 10]),
+        (6, &[0, 11, 2, 4], &[0]),
+        (7, &[0, 12, 2, 4], &[0]),
+        (8, &[0, 5, 5, 2, 4], &[0]),
+        (9, &[0, 7, 2, 4], &[0]),
+        (10, &[0, 8, 2, 4], &[0]),
+        (11, &[0, 2, 4, 10], &[0]),
+    ] {
+        ground.visit(&c, 21, y, &words(host))?;
+        ground.visit(&c, 20, y, &words(opposite))?;
+    }
+    assert!(ground.controls.is_empty());
+    c.tiles[4].property("OpenTileOffset", "2")?;
+    for (key, value) in [
+        ("attachedW", ""),
+        ("MoveType", "WindowObject"),
+        ("IsMoveAble", ""),
+    ] {
+        c.tiles[7].property(key, value)?;
+    }
+    c.rooms.insert([23, 1, 0], 0);
+    c.rooms.insert([22, 2, 0], 0);
+    c.rooms.insert([23, 3, 0], 0);
+    c.rooms.insert([22, 3, 0], 0);
+    c.rooms.insert([23, 4, 0], 0);
+    ground.visit(&c, 23, 1, &words(&[0, 5, 2, 3, 4, 7]))?;
+    ground.visit(&c, 23, 2, &words(&[0, 2, 4]))?;
+    ground.visit(&c, 23, 3, &words(&[0, 2, 4, 6, 7]))?;
+    c.tiles[4].property("WindowLocked", "")?;
+    ground.visit(&c, 23, 4, &words(&[0, 2, 4]))?;
+    assert_eq!(
+        ground.interiors,
+        [
+            ([41, 23, 38, 1], 1),
+            ([41, 23, 38, 2], 2),
+            ([41, 23, 38, 3], 3)
+        ]
+    );
+    assert_eq!(
+        ground.controls,
+        [([41, 23, 38, 1], 2), ([41, 23, 38, 2], 1)]
+    );
+    let (mut original, mut extra) = (Vec::new(), Vec::new());
+    ground.finish(&mut original, &mut extra)?;
+    assert_eq!(original, [[41, 21, 38, 11, 1]]);
+    assert_eq!(
+        extra,
+        [
+            [41, 21, 38, 1, 1 | RUG | HOST_BLOCKED],
+            [41, 21, 38, 2, 1 | OPPOSITE_BLOCKED],
+            [41, 21, 38, 3, 1 | HOST_BLOCKED | OPPOSITE_BLOCKED],
+            [41, 21, 38, 6, 1],
+        ]
+    );
+    Ok(())
+}
+
+/// Verifies whole commercial panes, attached conditioners and rejected stacks.
+///
+/// # Errors
+///
+/// Propagates malformed synthetic tile properties.
+///
+/// # Panics
+///
+/// Fails if a shifted, permanently locked or obstructed pane is misclassified.
+#[test]
+fn facade_stacks_require_exact_properties() -> Result<()> {
+    let mut c = cell();
+    c.tiles[0].diamond = true;
+    c.rooms.insert([12, 9, 0], 0);
+    for fields in [
+        &[
+            ("WindowW", ""),
+            ("windowW", ""),
+            ("WindowLocked", ""),
+            ("SmashedTileOffset", "4"),
+            ("GrimeType", "FullWindow"),
+            ("GlassRemovedOffset", "12"),
+        ][..],
+        &[("FloorOverlay", ""), ("attachedFloor", "")],
+        &[("WindowW", "")],
+        &[("WallOverlay", ""), ("attachedW", "")],
+        &[
+            ("MoveType", "WallObject"),
+            ("IsMoveAble", ""),
+            ("attachedW", ""),
+            ("CustomName", "Conditioner"),
+        ],
+        &[
+            ("windowW", ""),
+            ("IsClosedState", ""),
+            ("SmashedTileOffset", "4"),
+            ("OpenTileOffset", "2"),
+            ("attachedW", ""),
+        ],
+        &[
+            ("curtainW", ""),
+            ("attachedW", ""),
+            ("MoveType", "WindowObject"),
+            ("IsMoveAble", ""),
+        ],
+    ] {
+        let mut tile = Tile::default();
+        for &(name, value) in fields {
+            tile.property(name, value)?;
+        }
+        c.tiles.push(tile);
+    }
+    let site = |c: &Cell, layers: &[i32]| facade(c, 12, 9, &words(layers));
+    let shop = [41, 12, 38, 9, 1];
+    assert_eq!(site(&c, &[0, 2]), Some(shop));
+    assert_eq!(site(&c, &[0, 3, 2]), Some(shop));
+    assert!(site(&c, &[0, 6, 2]).is_none());
+    assert_eq!(site(&c, &[0, 4, 5, 6, 7, 8]), Some([41, 12, 38, 9, 29]));
+    assert!(site(&c, &[0, 4, 5, 6, 6, 7]).is_none());
+    assert!(site(&c, &[0, 4, 5, 6, 7, 8, 8]).is_none());
+    c.tiles[6].property("solidtrans", "")?;
+    assert!(site(&c, &[0, 4, 5, 6, 7]).is_none());
+    c.tiles[2].property("OpenTileOffset", "2")?;
+    assert!(site(&c, &[0, 2]).is_none());
+    Ok(())
 }
 
 /// Creates a minimal one-level cell containing a floor and a locker.
@@ -25,6 +539,143 @@ fn cell() -> Cell {
         ],
         rooms: HashMap::new(),
     }
+}
+
+/// A primary slot needs a declared container and an unambiguous object ordinal.
+///
+/// # Errors
+///
+/// Propagates unexpected property or placement decoding failures.
+///
+/// # Panics
+///
+/// Fails if room specialization creates loot, a decoration consumes an ordinal
+/// or a crop, floor or unresolved object receives a storage address.
+#[test]
+fn ordinary_storage_uses_properties_and_preserves_ordinals() -> Result<()> {
+    let mut c = cell();
+    let position = [1, 2, 1];
+    c.rooms.insert(position, 9);
+    let mut ordinary = Tile::default();
+    ordinary.property("container", "displaycase")?;
+    ordinary.property("ContainerCapacity", "20")?;
+    c.tiles.extend([
+        ordinary,
+        Tile {
+            decoration: true,
+            ..Tile::default()
+        },
+        Tile {
+            skip: true,
+            ..Tile::default()
+        },
+    ]);
+    let mut rows = Vec::new();
+    c.square(&words(&[0, 3, 2, 1]), position, &mut rows)?;
+    let mut old = rows.clone();
+    assert!(separate_policy(&mut old, false).is_empty());
+    assert_eq!(old, [[41, 1, 38, 2, 1, 2, 0, 6, 16]]);
+    assert_eq!(separate_policy(&mut rows, true), [1]);
+    assert_eq!(rows, [[41, 1, 38, 2, 1, 1, 0, 6, 20], old[0]]);
+    rows.clear();
+    c.square(&words(&[0, 2, 4]), position, &mut rows)?;
+    c.tiles[0].property("container", "plankstash")?;
+    for kind in ["", "corn", "fruitbushd", "trough", "fireplace", "campfire"] {
+        c.tiles[2].property("container", kind)?;
+        c.square(&words(&[0, 2]), position, &mut rows)?;
+    }
+    assert!(rows.is_empty());
+    Ok(())
+}
+
+/// Checks independent appliances and neighboring storage in object order.
+///
+/// # Errors
+///
+/// Propagates synthetic property and placement errors.
+///
+/// # Panics
+///
+/// Fails if a receiver gets storage, a specialized slot inherits room loot,
+/// a strict site is widened or an ambiguous layer yields a candidate.
+#[test]
+fn extended_storage_disambiguates_devices() -> Result<()> {
+    let mut c = cell();
+    let position = [1, 2, 0];
+    c.rooms.insert(position, 9);
+    c.tiles[1].property("container", "counter")?;
+    let mut radio = Tile::default();
+    radio.property("signal", "radio")?;
+    radio.property("CustomItem", "Device")?;
+    c.tiles.extend([radio, Tile::default()]);
+    for (name, class) in [
+        ("microwave", "IsoStove"),
+        ("stove", "IsoStove"),
+        ("barbecue", "IsoBarbecue"),
+        ("barbecuepropane", "IsoBarbecue"),
+        ("woodstove", "IsoFireplace"),
+    ] {
+        let mut device = Tile::default();
+        device.property("IsoType", class)?;
+        device.property("container", name)?;
+        device.property("ContainerCapacity", "15")?;
+        c.tiles[3] = device;
+        let layers = words(&[0, 1, 2, 3]);
+        let mut out = Vec::new();
+        c.square(&layers, position, &mut out)?;
+        assert!(out.is_empty());
+        c.storage_rows(&layers, position, &mut out, true)?;
+        assert_eq!(separate_policy(&mut out, true), [3]);
+        assert_eq!(
+            out,
+            [
+                [41, 1, 38, 2, 0, 1, 0, 6, 16],
+                [41, 1, 38, 2, 0, 3, 0, 6, 15]
+            ]
+        );
+        for (key, value) in [
+            ("EntityScript", "script"),
+            ("CustomItem", "item"),
+            ("GroupName", "Coffee"),
+            ("windowN", ""),
+            ("IsoType", "IsoRadio"),
+            ("WallOverlay", ""),
+        ] {
+            out.clear();
+            c.tiles[3] = device;
+            c.tiles[3].property(key, value)?;
+            c.storage_rows(&layers, position, &mut out, true)?;
+            assert!(out.is_empty());
+        }
+    }
+    let mut tv = Tile::default();
+    tv.property("signal", "tv")?;
+    tv.property("IsoType", "IsoTelevision")?;
+    c.tiles[2] = tv;
+    let mut out = Vec::new();
+    c.storage_rows(&words(&[0, 2, 1]), position, &mut out, true)?;
+    assert_eq!(out, [[41, 1, 38, 2, 0, 2, 0, UNSTOCKED | 6, 16]]);
+    c.tiles[1].property("container", "fridge")?;
+    c.tiles[1].property("Freezer", "")?;
+    out.clear();
+    c.storage_rows(&words(&[0, 1, 2]), position, &mut out, true)?;
+    assert!(out.is_empty());
+    Ok(())
+}
+
+/// Checks bit order, partial bytes and separation across storage row boundaries.
+///
+/// # Panics
+///
+/// Fails if the scanner loses a marker, changes its slot or exports a tag.
+#[test]
+fn storage_policy_crosses_byte_boundaries() {
+    let mut rows = vec![[41, 1, 38, 2, 0, 1, 0, 6, 16]; 10];
+    for index in [0, 7, 8] {
+        rows[index][7] |= UNSTOCKED;
+    }
+    assert_eq!(separate_policy(&mut rows, true), [129, 1]);
+    assert!(rows.iter().all(|row| row[7] == 6));
 }
 
 /// Checks priority, decorations and indices of both fridge compartments.
