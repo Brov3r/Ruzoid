@@ -16,8 +16,11 @@
 use crate::storage::{self, COUNTS, Index};
 
 mod building_doors;
-/// Checks ordinary door edges and adjacent rooms on the original map.
-pub use building_doors::{MapDoor, map_door};
+/// Checks original door geometry, adjacent rooms and complete multipart assemblies.
+pub use building_doors::{
+    DoorPanel, DoubleControl, MapDoor, SingleDoor, door_panel, double_control, double_group,
+    garage_group, map_door, single_door,
+};
 
 mod sites;
 /// Compact terrain runs and independent lighting fixtures for all verified floors.
@@ -171,9 +174,9 @@ fn door_slot([x, y, z]: [i32; 3], index: i16) -> Option<usize> {
 pub struct Pane {
     /// Adjacent square west or north of the host, in tile coordinates.
     pub opposite: [i32; 3],
-    /// Glass can land on the host when the actor stands on `opposite`.
+    /// The host permits the use selected by the caller, standing or glass.
     pub host_clear: bool,
-    /// Glass can land on `opposite` when the actor stands on the host.
+    /// The other side permits that same use.
     pub opposite_clear: bool,
 }
 
@@ -452,7 +455,9 @@ pub fn reachable(position: [f32; 3], square: [i32; 3]) -> bool {
 
 mod floor_windows;
 /// Supplemental signed-floor panes. See [floor_window].
-pub use floor_windows::{FloorWindow, floor_window};
+pub use floor_windows::{
+    FloorWindow, WindowCondition, WindowPlacement, floor_window, window_placement,
+};
 
 #[cfg(test)]
 #[path = "../tests/unit/geometry.rs"]

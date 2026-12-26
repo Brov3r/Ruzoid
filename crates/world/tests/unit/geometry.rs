@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// Checks that an opening at `host` and `object` owns no storage slots.
+///
+/// # Panics
+///
+/// Fails if a primary or secondary compartment shadows an opening.
+fn separate_object(host: [i32; 3], object: i16) {
+    for index in [0, 1] {
+        assert!(storage::lookup(host, object, index).is_none());
+    }
+}
+
+/// Checks shared object ordinals, glass destinations and fixed wall reach.
+///
+/// # Panics
+///
+/// Fails if a new slot steals an opening, suppresses broken glass or grants
+/// access through a separate solid wall next to a trim or damage variant.
+#[test]
+fn storage_shares_squares_without_aliasing_openings() {
+    let map = storage::catalog().unwrap();
+    for &[a, b, c, d, z, object, _] in map.doors.iter().chain(&map.panels) {
+        let host = [
+            i32::from(u16::from_be_bytes([a, b])),
+            i32::from(u16::from_be_bytes([c, d])),
+            i32::from(i8::from_be_bytes([z])),
+        ];
+        separate_object(host, i16::from(object));
+    }
+    assert!(map_door([10793, 10034, 0], 4).is_some());
+    assert!(door_panel([10730, 9753, 0], 2).is_some());
+    assert!(window_placement([10604, 9961, 1], 1).is_some());
+    assert_eq!(window_glass([10889, 9648, 0], 2), Some([10888, 9648, 0]));
+    assert!(pane([10653, 10041, 0], 2).is_some());
+    for (host, object) in [
+        ([10793, 10034, 0], 5),
+        ([10730, 9753, 0], 3),
+        ([10604, 9961, 1], 2),
+        ([10888, 9648, 0], 1),
+        ([10653, 10041, 0], 4),
+    ] {
+        assert!(!storage::lookup_with_policy(host, object, 0).unwrap().1);
+    }
+    assert!(!reachable([872.5, 9878.5, 0.0], [871, 9878, 0]));
+}
+
 /// Checks every indexed appearance against the independent furniture and storage data.
 ///
 /// # Panics
@@ -77,7 +122,7 @@ fn ordinary_doors_bind_exact_instances() {
             _ => panic!("invalid ordinary door edge"),
         }
         assert!(pane(host, 2).is_none() && pane(host, 3).is_none());
-        assert!(!crate::storage::occupied(host));
+        separate_object(host, index);
         assert!(!crate::furniture::allowed(crate::furniture::Address {
             square: host,
             object: 1
@@ -239,11 +284,14 @@ fn multilevel_windows_preserve_legacy_ground_keys() {
     }
     let mut counts = [0usize; 3];
     let mut indoor = 0;
-    let (rows, tail) = bytes.as_chunks::<7>();
+    let mut active = 0;
+    let mut secondary = 0;
+    let mut states = [0; 7];
+    let (rows, tail) = bytes.as_chunks::<8>();
     assert!(tail.is_empty());
-    for &[a, b, c, d, floor, index, flags] in rows {
-        let key = [a, b, c, d, floor];
-        assert!(previous.is_none_or(|p| p < key) && !legacy.contains(&key));
+    for (n, &[a, b, c, d, floor, index, flags, metadata]) in rows.iter().enumerate() {
+        let key = [a, b, c, d, floor, index];
+        assert!(previous.is_none_or(|p| p < key) && !legacy.contains(&[a, b, c, d, floor]));
         previous = Some(key);
         let z = i32::from(i8::from_be_bytes([floor]));
         let host = [
@@ -251,16 +299,49 @@ fn multilevel_windows_preserve_legacy_ground_keys() {
             i32::from(u16::from_be_bytes([c, d])),
             z,
         ];
-        let w = floor_window(host, i16::from(index)).unwrap();
-        assert_eq!(w.sides.opposite[2], z);
-        assert_eq!(w.curtain.is_some(), flags & 128 != 0);
-        assert!(floor_window(host, i16::from(index) + 1).is_none());
-        if let Some(inside) = w.indoor {
-            assert!(w.operable && (inside.host_clear || inside.opposite_clear));
-            assert!(!inside.host_clear || w.sides.host_clear);
-            assert!(!inside.opposite_clear || w.sides.opposite_clear);
-            indoor += 1;
+        separate_object(host, i16::from(index));
+        let site = window_placement(host, i16::from(index)).unwrap();
+        assert_eq!(site.landing.opposite[2], z);
+        assert_eq!(site.secondary, n > 0 && rows[n - 1][..5] == key[..5]);
+        secondary += usize::from(site.secondary);
+        states[usize::from(metadata >> 2)] += 1;
+        let w = floor_window(host, i16::from(index));
+        assert_eq!(site.active, w);
+        assert_eq!(
+            w.is_some(),
+            matches!(metadata >> 2, 0 | 5) && flags & 12 != 0
+        );
+        if let Some(w) = w {
+            active += 1;
+            if metadata >> 2 == 5 {
+                assert_eq!(site.condition, WindowCondition::Mutable);
+                assert!(w.sides.opposite_clear && !site.landing.opposite_clear);
+                let tile = crate::furniture::Address {
+                    square: w.sides.opposite,
+                    object: 1,
+                };
+                assert!(
+                    crate::furniture::allowed(tile)
+                        || crate::furniture::blocks_glass(tile).is_some()
+                );
+            } else {
+                assert_eq!(site.condition, WindowCondition::Intact);
+            }
+            assert_eq!(w.sides.opposite[2], z);
+            assert_eq!(w.curtain.is_some(), flags & 128 != 0);
+            assert!(!site.landing.host_clear || w.sides.host_clear);
+            assert!(!site.landing.opposite_clear || w.sides.opposite_clear);
+            if let Some(inside) = w.indoor {
+                assert!(w.operable && (inside.host_clear || inside.opposite_clear));
+                assert!(!inside.host_clear || w.sides.host_clear);
+                assert!(!inside.opposite_clear || w.sides.opposite_clear);
+                indoor += 1;
+            }
         }
+        let next = rows
+            .get(n + 1)
+            .is_some_and(|next| next[..5] == key[..5] && next[5] == index + 1);
+        assert_eq!(window_placement(host, i16::from(index) + 1).is_some(), next);
         counts[if z < 0 {
             0
         } else if z == 0 {
@@ -269,8 +350,10 @@ fn multilevel_windows_preserve_legacy_ground_keys() {
             2
         }] += 1;
     }
-    assert_eq!(counts, [120, 20555, 32926]);
-    assert_eq!(indoor, 20055);
+    assert_eq!(counts, [137, 29632, 46872]);
+    assert_eq!(indoor, 30592);
+    assert_eq!(states, [74871, 378, 302, 852, 0, 238, 0]);
+    assert_eq!((secondary, active), (96, 69223));
     assert_eq!(
         floor_window([772, 9775, -1], 1).unwrap().sides.opposite,
         [772, 9774, -1]
@@ -304,8 +387,8 @@ fn multilevel_window_replay_fits_mask() {
     for &[a, b, c, d, _] in WINDOWS.iter().chain(SIDES).chain(FACADES) {
         add(a, b, c, d, 2);
     }
-    for &[a, b, c, d, _, _, flags] in include_bytes!("../../data/window-floors.bin")
-        .as_chunks::<7>()
+    for &[a, b, c, d, _, _, flags, _] in include_bytes!("../../data/window-floors.bin")
+        .as_chunks::<8>()
         .0
     {
         if flags & 64 != 0 {
@@ -347,7 +430,7 @@ fn window_landings_are_unique() {
             }
         };
         assert!(landings.insert(glass));
-        assert!(!crate::storage::occupied(glass));
+        separate_object(host, 2);
         assert!(!crate::furniture::allowed(crate::furniture::Address {
             square: glass,
             object: 1
@@ -482,9 +565,9 @@ fn supplemental_panes_have_exclusive_endpoints() {
                 _ => panic!("missing pane direction"),
             }
         );
+        separate_object(tile, index);
         for at in [tile, both.opposite] {
             assert!(occupied.insert(at));
-            assert!(!crate::storage::occupied(at));
             assert!(!crate::furniture::allowed(crate::furniture::Address {
                 square: at,
                 object: 1

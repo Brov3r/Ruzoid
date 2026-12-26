@@ -61,6 +61,27 @@ pub fn allowed(destination: Address) -> bool {
     tile(destination) == Some(0)
 }
 
+/// Reports glass obstruction by a verified movable object's `origin`.
+///
+/// The scanner checks each supported variant against its collision
+/// properties. A bare destination or unknown origin returns nothing.
+/// The caller checks whether the object is actually at the landing.
+///
+/// # Examples
+///
+/// ```
+/// use world::furniture::{Address, blocks_glass};
+/// let carton = Address { square: [451, 9798, 1], object: 1 };
+/// assert_eq!(blocks_glass(carton), Some(true));
+/// ```
+pub fn blocks_glass(origin: Address) -> Option<bool> {
+    match tile(origin)? {
+        1..=11 => Some(true),
+        12..=15 => Some(false),
+        _ => None,
+    }
+}
+
 /// Location in the ordered object list of a loaded tile. See [crate::furniture].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Address {

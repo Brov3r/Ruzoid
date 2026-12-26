@@ -45,7 +45,9 @@ enum Layout {
     Run,
     /// A door has one ordinal per leaf at the same XYZ.
     Door,
-    /// A window occupies one verified address per XYZ.
+    /// One double-door or garage panel, indexed by its unique square.
+    Panel,
+    /// A window occupies one verified ordinal at its XYZ.
     Window,
 }
 
@@ -76,9 +78,26 @@ fn pack<const N: usize>(raw: &[u8], layout: Layout) -> Result<Vec<u8>, Box<dyn E
             {
                 (5, level)
             }
-            (Layout::Door, [1..=127, flags]) if *flags < 64 && matches!(flags & 3, 1 | 2) => (6, z),
-            (Layout::Window, [0..=126, flags]) if flags & 12 != 0 && matches!(flags & 3, 1 | 2) => {
+            (Layout::Door, [1..=127, flags])
+                if matches!(flags & 3, 1 | 2)
+                    && (flags & 192 == 0
+                        || (flags & 16 == 0 && (flags & 192 == 192 || flags & 44 != 0))) =>
+            {
+                (6, z)
+            }
+            (Layout::Panel, [0..=127, flags])
+                if matches!(flags >> 4, 1..=14) && (flags >> 4 > 8 || flags & 2 == 0) =>
+            {
                 (5, z)
+            }
+            (Layout::Window, [0..=126, flags, metadata])
+                if matches!(flags & 3, 1 | 2)
+                    && metadata >> 2 <= 6
+                    && (matches!(metadata >> 2, 0 | 5) || flags & !3 == 0)
+                    && (metadata >> 2 != 5 || flags & 8 != 0)
+                    && (flags & 128 == 0 || flags & 64 != 0) =>
+            {
+                (6, z)
             }
             _ => return Err("invalid map index attributes".into()),
         };
@@ -211,10 +230,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         "data/road-sites.bin",
         "data/storage.bin",
         "data/unstocked.bin",
+        "data/racks.bin",
         "data/cartons.bin",
         "data/reach.bin",
         "data/indoor-runs.bin",
         "data/map-doors.bin",
+        "data/door-panels.bin",
         "data/window-floors.bin",
     ] {
         writeln!(cargo, "cargo::rerun-if-changed={path}")?;
@@ -229,10 +250,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("invalid storage loot mask length".into());
     }
     let rows = slots.as_chunks::<9>().0;
+    let racks = fs::read("data/racks.bin")?;
+    let (rack_rows, tail) = racks.as_chunks::<3>();
+    if !tail.is_empty() || rack_rows.windows(2).any(|p| matches!(p,[a,b] if a >= b)) {
+        return Err("invalid rack index ordering".into());
+    }
+    for &[a, b, c] in rack_rows {
+        let i = usize::try_from(u32::from_be_bytes([0, a, b, c]))?;
+        let row = rows.get(i).ok_or("rack outside storage index")?;
+        let disabled = policy.get(i / 8).ok_or("rack outside policy index")? & (1 << (i % 8)) != 0;
+        if !matches!(
+            (row, disabled),
+            ([.., 0, 5, _], false) | ([.., 0, 6, _], true)
+        ) {
+            return Err("invalid clothing rack slot".into());
+        }
+    }
     for (i, &byte) in policy.iter().enumerate() {
         for bit in 0..8 {
-            if byte & (1 << bit) != 0 && !matches!(rows.get(i * 8 + bit), Some([.., 0, 6, _])) {
-                return Err("unstocked slot must be a primary storage address".into());
+            if byte & (1 << bit) != 0
+                && !matches!(
+                    rows.get(i * 8 + bit),
+                    Some([.., 0, 6, _] | [.., 0..=1, 10, _])
+                )
+            {
+                return Err("invalid unstocked storage or refrigerated address".into());
             }
         }
     }
@@ -241,21 +283,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let runs = fs::read("data/indoor-runs.bin")?;
     let doors = fs::read("data/map-doors.bin")?;
+    let panels = fs::read("data/door-panels.bin")?;
     let windows = fs::read("data/window-floors.bin")?;
     let counts = [
         counts[0],
         counts[1],
         runs.len() / 6,
         doors.len() / 7,
-        windows.len() / 7,
+        windows.len() / 8,
+        panels.len() / 7,
     ];
     let storage = pack::<9>(&slots, Layout::Storage)?;
     let furniture = pack::<6>(&sites, Layout::Furniture)?;
     fs::write(root.join("indoor.pack"), pack::<6>(&runs, Layout::Run)?)?;
     fs::write(root.join("doors.pack"), pack::<7>(&doors, Layout::Door)?)?;
+    fs::write(root.join("panels.pack"), pack::<7>(&panels, Layout::Panel)?)?;
     fs::write(
         root.join("windows.pack"),
-        pack::<7>(&windows, Layout::Window)?,
+        pack::<8>(&windows, Layout::Window)?,
     )?;
     fs::write(root.join("storage.pack"), storage)?;
     fs::write(root.join("cartons.pack"), furniture)?;

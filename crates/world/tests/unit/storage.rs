@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Checks storage eligibility against the sorted map and primary-slot contract.
+/// Checks storage eligibility against the sorted map and compartment contract.
 ///
 /// # Panics
 ///
@@ -11,6 +11,8 @@ use super::*;
 #[test]
 fn primary_storage_policy() {
     let mut totals = [0_usize; 2];
+    let mut unstocked = [0_usize; 3];
+    let mut first = 0;
     for &[a, b, c, d, z, object, index, _, _] in &catalog().unwrap().rows {
         let square = [
             i32::from(u16::from_be_bytes([a, b])),
@@ -20,11 +22,25 @@ fn primary_storage_policy() {
         let (slot, eligible) = lookup_with_policy(square, object.into(), index.into()).unwrap();
         totals[usize::from(eligible)] += 1;
         if !eligible {
-            assert_eq!((index, slot.profile), (0, Profile::Storage));
-            assert!(object > 0);
+            match (index, slot.profile) {
+                (0, Profile::Storage) => unstocked[0] += 1,
+                (0, Profile::Fridge) => unstocked[1] += 1,
+                (1, Profile::Fridge) => {
+                    let primary = lookup_with_policy(square, object.into(), 0).unwrap();
+                    assert!(!primary.1);
+                    unstocked[2] += 1;
+                }
+                _ => panic!("unsupported empty compartment"),
+            }
+            if object == 0 {
+                assert_eq!((index, square[2]), (0, 1));
+                first += 1;
+            }
         }
     }
-    assert_eq!(totals, [46615, 220260]);
+    assert_eq!(totals, [64_670, 220_259]);
+    assert_eq!(unstocked, [64_280, 220, 170]);
+    assert_eq!(first, 11);
     assert_eq!(
         lookup_with_policy([10609, 9953, 1], 2, 0),
         Some((
@@ -38,6 +54,96 @@ fn primary_storage_policy() {
     assert!(lookup_with_policy([10609, 9953, 1], 2, 1).is_none());
     assert!(lookup_with_policy([10609, 9953, 1], -1, 0).is_none());
     assert!(lookup_with_policy([10605, 9964, 1], 1, 0).unwrap().1);
+}
+
+/// Physical clothing racks and shop counters can share a loot policy.
+///
+/// # Panics
+///
+/// Fails if a room hint creates a rack, a new empty rack is missed or
+/// another slot of the same object inherits that physical restriction.
+#[test]
+fn clothing_rack_uses_the_physical_parent() {
+    let active = [10628, 9911, 0];
+    let shop = [10636, 9906, 0];
+    let empty = [10604, 10382, 0];
+    for (square, object) in [(active, 2), (shop, 1)] {
+        assert_eq!(
+            lookup(square, object, 0).unwrap().profile,
+            Profile::ClothingStore
+        );
+    }
+    assert!(clothing_rack(active, 2, 0));
+    assert!(!clothing_rack(shop, 1, 0));
+    assert!(!lookup_with_policy(empty, 2, 0).unwrap().1);
+    assert!(clothing_rack(empty, 2, 0));
+    assert!(!clothing_rack(empty, 2, 1));
+    assert!(!clothing_rack(empty, 1, 0));
+    let mut totals = [0; 2];
+    for &[a, b, c] in RACKS {
+        let i = usize::try_from(u32::from_be_bytes([0, a, b, c])).unwrap();
+        let [a, b, c, d, z, object, slot, _, _] = catalog().unwrap().rows[i];
+        let square = [
+            i32::from(u16::from_be_bytes([a, b])),
+            i32::from(u16::from_be_bytes([c, d])),
+            i32::from(i8::from_be_bytes([z])),
+        ];
+        assert!(clothing_rack(square, object.into(), slot.into()));
+        totals[usize::from(
+            lookup_with_policy(square, object.into(), slot.into())
+                .unwrap()
+                .1,
+        )] += 1;
+    }
+    assert_eq!(totals, [64, 3625]);
+}
+
+/// Confirms every passive declaration is separate from all disclosed inventories.
+///
+/// # Panics
+///
+/// Fails on duplicate keys, a misdirected link or a missing original declaration.
+#[test]
+fn trough_ownership_is_passive() {
+    let (rows, tail) = include_bytes!("../../data/troughs.bin").as_chunks::<8>();
+    assert!(tail.is_empty());
+    assert!(rows.windows(2).all(|pair| pair[0][..6] < pair[1][..6]));
+    let mut totals = [0; 4];
+    for &[a, b, c, d, z, index, dx, dy] in rows {
+        let x = i32::from(u16::from_be_bytes([a, b]));
+        let y = i32::from(u16::from_be_bytes([c, d]));
+        let z = i32::from(i8::from_be_bytes([z]));
+        let object = i16::from(index);
+        for slot in [0, 1] {
+            assert!(lookup([x, y, z], object, slot).is_none());
+        }
+        match trough([x, y, z], object).unwrap() {
+            Trough::Owner => {
+                assert_eq!([dx, dy], [0; 2]);
+                totals[0] += 1;
+            }
+            Trough::Linked { square, object } => {
+                assert_eq!(square, [x + i32::from(dx), y + i32::from(dy), z]);
+                assert_ne!(square, [x, y, z]);
+                assert_eq!(trough(square, object), Some(Trough::Owner));
+                totals[1] += 1;
+            }
+            Trough::Untyped => {
+                assert_eq!([dx, dy], [254; 2]);
+                totals[2] += 1;
+            }
+            Trough::Unresolved => {
+                assert_eq!([dx, dy], [255; 2]);
+                totals[3] += 1;
+            }
+        }
+    }
+    assert_eq!(totals, [2223, 231, 416, 4]);
+    assert_eq!(count() + rows.len(), 287_803);
+    for index in [-1, 0, 2, 257] {
+        assert_eq!(trough([32, 9439, 0], index), None);
+    }
+    assert_eq!(trough([32, 9439, 1], 1), None);
 }
 
 /// Two neighboring compartments on a newly resolved appliance square stay distinct.
@@ -196,7 +302,7 @@ fn index_cost() -> io::Result<()> {
     )
 }
 
-/// Checks all three compressed building indexes against the complete development input.
+/// Checks all compressed building indexes against the complete development input.
 ///
 /// # Panics
 ///
@@ -207,7 +313,12 @@ fn building_index_identity() {
     let index = catalog().unwrap();
     /// Restored bytes, scanner output and embedded stream for the same index.
     type Streams<'a> = (&'a [u8], &'a [u8], &'a [u8]);
-    let inputs: [Streams<'_>; 3] = [
+    let inputs: [Streams<'_>; 4] = [
+        (
+            index.panels.as_flattened(),
+            include_bytes!("../../data/door-panels.bin"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/panels.pack")),
+        ),
         (
             index.runs.as_flattened(),
             include_bytes!("../../data/indoor-runs.bin"),

@@ -16,12 +16,19 @@ use crate::loot::Profile;
 use std::{io, sync::LazyLock};
 
 mod packing;
+mod trough;
 
-/// Numbers of storage slots, furniture sites, indoor runs, doors and additional panes.
-pub(crate) const COUNTS: [usize; 5] = include!(concat!(env!("OUT_DIR"), "/map_counts.rs"));
+/// Passive map declarations and their checked sprite-grid references.
+pub use trough::{Trough, trough};
+
+/// Counts of slots, furniture, indoor runs, doors, additional panes and multipart panels.
+pub(crate) const COUNTS: [usize; 6] = include!(concat!(env!("OUT_DIR"), "/map_counts.rs"));
 
 /// One low-bit-first flag per storage slot, set when automatic loot is disabled.
 static UNSTOCKED: &[u8; COUNTS[0].div_ceil(8)] = include_bytes!("../data/unstocked.bin");
+
+/// Sorted 24-bit row numbers for physical racks, independent of room policy.
+static RACKS: &[[u8; 3]] = include_bytes!("../data/racks.bin").as_chunks::<3>().0;
 
 /// The immutable lookup arrays in scanner order.
 pub(crate) struct Index {
@@ -33,8 +40,10 @@ pub(crate) struct Index {
     pub(crate) runs: Box<[[u8; 6]]>,
     /// X, Y, signed floor, door ordinal and eligibility flags.
     pub(crate) doors: Box<[[u8; 7]]>,
-    /// X, Y, signed floor, pane ordinal and surface flags.
-    pub(crate) windows: Box<[[u8; 7]]>,
+    /// X, Y, signed floor, ordinal and the complete panel role.
+    pub(crate) panels: Box<[[u8; 7]]>,
+    /// X, Y, signed floor, pane ordinal, stance and damage or landing flags.
+    pub(crate) windows: Box<[[u8; 8]]>,
 }
 
 /// Publishes all arrays together, including for direct users of the library.
@@ -55,6 +64,10 @@ static INDEX: LazyLock<Option<Index>> = LazyLock::new(|| {
         doors: packing::unpack(
             include_bytes!(concat!(env!("OUT_DIR"), "/doors.pack")),
             COUNTS[3],
+        )?,
+        panels: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/panels.pack")),
+            COUNTS[5],
         )?,
         windows: packing::unpack(
             include_bytes!(concat!(env!("OUT_DIR"), "/windows.pack")),
@@ -151,6 +164,43 @@ pub fn lookup(square: [i32; 3], object: i16, index: i16) -> Option<Slot> {
     lookup_with_policy(square, object, index).map(|(slot, _)| slot)
 }
 
+/// Resolves a physical clothing rack by the exact `square`, `object` and `index`.
+///
+/// Returns false for missing keys, other compartments and ordinary shop
+/// counters, including counters with the same loot profile as a rack.
+///
+/// # Examples
+///
+/// ```
+/// use world::storage::clothing_rack;
+/// assert!(clothing_rack([10628, 9911, 0], 2, 0));
+/// assert!(!clothing_rack([10636, 9906, 0], 1, 0));
+/// ```
+pub fn clothing_rack(square: [i32; 3], object: i16, index: i16) -> bool {
+    let Some(i) = row_number(square, object, index).and_then(|i| u32::try_from(i).ok()) else {
+        return false;
+    };
+    matches!(i.to_be_bytes(), [0,a,b,c] if RACKS.binary_search(&[a,b,c]).is_ok())
+}
+
+/// Returns the sorted row number for the complete lookup key, if present.
+fn row_number(square: [i32; 3], object: i16, index: i16) -> Option<usize> {
+    let [a, b, c, d, z] = prefix(square)?;
+    let key = [
+        a,
+        b,
+        c,
+        d,
+        z,
+        u8::try_from(object).ok()?,
+        u8::try_from(index).ok()?,
+    ];
+    catalog()?
+        .rows
+        .binary_search_by(|row| row[..7].cmp(&key))
+        .ok()
+}
+
 /// Resolves an exact slot and whether it is eligible for automatic loot.
 ///
 /// The tile `square`, `object` and compartment `index` follow [lookup].
@@ -166,19 +216,8 @@ pub fn lookup(square: [i32; 3], object: i16, index: i16) -> Option<Slot> {
 /// assert!(matches!(lookup_with_policy([10609, 9953, 1], 2, 0), Some((_, false))));
 /// ```
 pub fn lookup_with_policy(square: [i32; 3], object: i16, index: i16) -> Option<(Slot, bool)> {
-    let [a, b, c, d, z] = prefix(square)?;
-    let key = [
-        a,
-        b,
-        c,
-        d,
-        z,
-        u8::try_from(object).ok()?,
-        u8::try_from(index).ok()?,
-    ];
-    let rows = &catalog()?.rows;
-    let i = rows.binary_search_by(|row| row[..7].cmp(&key)).ok()?;
-    let [.., profile, capacity] = *rows.get(i)?;
+    let i = row_number(square, object, index)?;
+    let [.., profile, capacity] = *catalog()?.rows.get(i)?;
     let slot = (1..=32).contains(&capacity).then_some(Slot {
         profile: Profile::try_from(profile).ok()?,
         capacity,

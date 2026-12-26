@@ -41,7 +41,7 @@ fn literal(input: &mut &[u8]) -> Option<u64> {
 /// a coordinate outside 40 bits or trailing bytes. Cargo compares every
 /// output byte with the original input before embedding a stream.
 pub(crate) fn unpack<const N: usize>(mut input: &[u8], count: usize) -> Option<Box<[[u8; N]]>> {
-    if !matches!(N, 6 | 7 | 9) {
+    if !matches!(N, 6..=9) {
         return None;
     }
     let width = N - 5;
