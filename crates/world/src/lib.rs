@@ -16,9 +16,12 @@ use serde::Deserialize;
 use thiserror::Error;
 
 pub mod furniture;
+pub mod geometry;
 pub mod loot;
+pub mod radio;
 pub mod simulation;
 pub mod storage;
+pub mod vehicles;
 pub mod visibility;
 
 /// A profession name and the ordered XYZ positions available to it. See [regions].
@@ -38,21 +41,16 @@ pub type Profession = (String, Vec<[i32; 3]>);
 ///            Some([10770.5, 10271.5, 0.0]));
 /// ```
 pub fn regions() -> Vec<(String, Vec<Profession>)> {
-    [
-        ("Muldraugh, KY", [10770, 10271, 0]),
-        ("West Point, KY", [11308, 6671, 0]),
-        ("Rosewood, KY", [7976, 11402, 0]),
-        ("Riverside, KY", [5739, 5258, 0]),
-    ]
-    .into_iter()
-    .map(|(name, point)| {
-        let jobs = ["unemployed", "chef", "doctor"]
-            .into_iter()
-            .map(|job| (job.to_owned(), vec![point]))
-            .collect();
-        (name.to_owned(), jobs)
-    })
-    .collect()
+    include!(concat!(env!("OUT_DIR"), "/regions.rs"))
+        .into_iter()
+        .map(|(name, point)| {
+            let jobs = ["unemployed", "chef", "doctor"]
+                .into_iter()
+                .map(|job| (job.to_owned(), vec![point]))
+                .collect();
+            (name.to_owned(), jobs)
+        })
+        .collect()
 }
 
 /// Invalid spawn configuration. See [apply_spawns].

@@ -2,6 +2,63 @@
 
 use super::*;
 
+/// Checks storage eligibility against the sorted map and primary-slot contract.
+///
+/// # Panics
+///
+/// Fails if a new slot shadows a freezer, inherits a room-specific loot
+/// profile, disables an existing address or points to a different object.
+#[test]
+fn primary_storage_policy() {
+    let mut totals = [0_usize; 2];
+    for &[a, b, c, d, z, object, index, _, _] in &catalog().unwrap().rows {
+        let square = [
+            i32::from(u16::from_be_bytes([a, b])),
+            i32::from(u16::from_be_bytes([c, d])),
+            i32::from(i8::from_be_bytes([z])),
+        ];
+        let (slot, eligible) = lookup_with_policy(square, object.into(), index.into()).unwrap();
+        totals[usize::from(eligible)] += 1;
+        if !eligible {
+            assert_eq!((index, slot.profile), (0, Profile::Storage));
+            assert!(object > 0);
+        }
+    }
+    assert_eq!(totals, [46615, 220260]);
+    assert_eq!(
+        lookup_with_policy([10609, 9953, 1], 2, 0),
+        Some((
+            Slot {
+                profile: Profile::Storage,
+                capacity: 10
+            },
+            false
+        ))
+    );
+    assert!(lookup_with_policy([10609, 9953, 1], 2, 1).is_none());
+    assert!(lookup_with_policy([10609, 9953, 1], -1, 0).is_none());
+    assert!(lookup_with_policy([10605, 9964, 1], 1, 0).unwrap().1);
+}
+
+/// Two neighboring compartments on a newly resolved appliance square stay distinct.
+///
+/// # Panics
+///
+/// Fails if the underlying counter and its appliance share a slot,
+/// acquire a generated inventory or authorize an unrelated ordinal.
+#[test]
+fn extended_storage_neighbors() {
+    let square = [10609, 9964, 0];
+    for (object, capacity) in [(2, 16), (3, 5)] {
+        let (slot, eligible) = lookup_with_policy(square, object, 0).unwrap();
+        assert_eq!((slot.profile, slot.capacity), (Profile::Storage, capacity));
+        assert!(!eligible);
+        assert!(lookup_with_policy(square, object, 1).is_none());
+    }
+    assert!(lookup_with_policy(square, 1, 0).is_none());
+    assert!(lookup_with_policy(square, 4, 0).is_none());
+}
+
 /// Checks framing, ordering, unique keys, supported policies and index bounds.
 ///
 /// # Panics
@@ -9,10 +66,16 @@ use super::*;
 /// Fails on an empty, ambiguous, malformed or inaccessible catalog.
 #[test]
 fn address_catalog() {
+    prepare().unwrap();
+    let rows = &catalog().unwrap().rows;
+    assert_eq!(
+        rows.as_flattened(),
+        include_bytes!("../../data/storage.bin")
+    );
     assert_eq!(include_bytes!("../../data/storage.bin").len(), count() * 9);
-    assert!(!ROWS.is_empty());
-    assert!(ROWS.windows(2).all(|pair| pair[0][..7] < pair[1][..7]));
-    for &[a, b, c, d, z, object, index, profile, capacity] in ROWS {
+    assert!(!rows.is_empty());
+    assert!(rows.windows(2).all(|pair| pair[0][..7] < pair[1][..7]));
+    for &[a, b, c, d, z, object, index, profile, capacity] in rows {
         let tile = [
             i32::from(u16::from_be_bytes([a, b])),
             i32::from(u16::from_be_bytes([c, d])),
@@ -26,5 +89,143 @@ fn address_catalog() {
     for coordinate in [-1, 65536] {
         assert!(!occupied([coordinate, 0, 0]));
         assert!(lookup([0, coordinate, 0], 0, 0).is_none());
+    }
+}
+
+/// Checks literal fallbacks for future map updates and rejects malformed streams.
+///
+/// # Panics
+///
+/// Fails if a literal tail, 40-bit address or record boundary changes.
+#[test]
+fn packed_boundaries() {
+    use packing::{LITERAL, ROW_CODES, STEP_CODES, unpack};
+    let mut stream =
+        vec![
+            0;
+            usize::from(ROW_CODES) * 9 + usize::from(STEP_CODES) * 5 + usize::from(LITERAL) * 4
+        ];
+    let header = stream.len();
+    stream.extend([LITERAL, 255, 255, 255, 255, 255, 31, LITERAL, 1, 0, 9, 20]);
+    assert_eq!(
+        unpack::<9>(&stream, 1).unwrap().as_ref(),
+        &[[255, 255, 255, 255, 255, 1, 0, 9, 20]]
+    );
+    for n in [
+        0,
+        header - 1,
+        header,
+        header + 2,
+        header + 7,
+        stream.len() - 1,
+    ] {
+        assert!(unpack::<9>(&stream[..n], 1).is_none());
+    }
+    assert!(unpack::<9>(&stream, 0).is_none());
+    assert!(unpack::<9>(&stream, 2).is_none());
+    stream.push(0);
+    assert!(unpack::<9>(&stream, 1).is_none());
+    stream[header + 6] = 32;
+    assert!(unpack::<9>(&stream, 2).is_none());
+    stream[header + 6] = 128;
+    assert!(unpack::<9>(&stream, 2).is_none());
+}
+
+/// Checks that repeated startup shares the arrays and bounds the embedded footprint.
+///
+/// # Panics
+///
+/// Fails if either stream grows to half its input size or a reload replaces the arrays.
+#[test]
+fn shared_index() {
+    prepare().unwrap();
+    let before = catalog().unwrap();
+    prepare().unwrap();
+    let after = catalog().unwrap();
+    assert!(std::ptr::eq(before.rows.as_ref(), after.rows.as_ref()));
+    assert!(std::ptr::eq(before.sites.as_ref(), after.sites.as_ref()));
+    let slots = include_bytes!(concat!(env!("OUT_DIR"), "/storage.pack"));
+    let sites = include_bytes!(concat!(env!("OUT_DIR"), "/cartons.pack"));
+    assert!(slots.len() * 2 < before.rows.len() * 9);
+    assert!(sites.len() * 2 < before.sites.len() * 6);
+}
+
+/// Measures startup separately from full sweeps of the original and restored rows.
+///
+/// Run this test alone in release mode so the process starts with a cold catalog.
+///
+/// # Errors
+///
+/// Propagates index preparation and measurement output failures.
+///
+/// # Panics
+///
+/// Fails if any measured key is missing or resolves to the wrong original row.
+#[test]
+#[ignore = "manual release timing, see tools/map-discovery.md"]
+fn index_cost() -> io::Result<()> {
+    use std::{hint::black_box, io::Write, time::Instant};
+
+    let start = Instant::now();
+    prepare()?;
+    let setup = start.elapsed();
+    let original = include_bytes!("../../data/storage.bin").as_chunks::<9>().0;
+    let sweep = |source: fn() -> &'static [[u8; 9]]| {
+        let start = Instant::now();
+        for (i, row) in original.iter().enumerate() {
+            let key = black_box(&row[..7]);
+            assert_eq!(source().binary_search_by(|r| r[..7].cmp(key)), Ok(i));
+        }
+        start.elapsed().as_micros()
+    };
+    let mut raw = [0; 7];
+    let mut packed = [0; 7];
+    for (a, b) in raw.iter_mut().zip(&mut packed) {
+        *a = sweep(|| include_bytes!("../../data/storage.bin").as_chunks::<9>().0);
+        *b = sweep(|| &catalog().unwrap().rows);
+    }
+    raw.sort_unstable();
+    packed.sort_unstable();
+    writeln!(
+        io::stdout().lock(),
+        "prepare_us={} storage_rows={} original_median_us={} restored_median_us={}",
+        setup.as_micros(),
+        original.len(),
+        raw[3],
+        packed[3]
+    )
+}
+
+/// Checks all three compressed building indexes against the complete development input.
+///
+/// # Panics
+///
+/// Fails on any changed row, invalid order or expansion of the embedded streams.
+#[test]
+fn building_index_identity() {
+    prepare().unwrap();
+    let index = catalog().unwrap();
+    /// Restored bytes, scanner output and embedded stream for the same index.
+    type Streams<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+    let inputs: [Streams<'_>; 3] = [
+        (
+            index.runs.as_flattened(),
+            include_bytes!("../../data/indoor-runs.bin"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/indoor.pack")),
+        ),
+        (
+            index.doors.as_flattened(),
+            include_bytes!("../../data/map-doors.bin"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/doors.pack")),
+        ),
+        (
+            index.windows.as_flattened(),
+            include_bytes!("../../data/window-floors.bin"),
+            include_bytes!(concat!(env!("OUT_DIR"), "/windows.pack")),
+        ),
+    ];
+    for (loaded, raw, packed) in inputs {
+        assert!(loaded == raw);
+        assert!(packed.len() < raw.len());
     }
 }

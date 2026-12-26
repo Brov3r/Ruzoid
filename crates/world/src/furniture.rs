@@ -24,9 +24,6 @@
 use crate::{simulation::PlayerId, storage};
 use std::collections::HashMap;
 
-/// Sorted tile facts with zero for bare floors or a one-based furniture variant.
-static TILES: &[[u8; 6]] = include_bytes!("../data/cartons.bin").as_chunks::<6>().0;
-
 /// Finds an unambiguous single-object tile or adjacent clear floor in the base map.
 fn tile(address: Address) -> Option<u8> {
     if address.object != 1 {
@@ -36,8 +33,9 @@ fn tile(address: Address) -> Option<u8> {
     let [a, b] = u16::try_from(x).ok()?.to_be_bytes();
     let [c, d] = u16::try_from(y).ok()?.to_be_bytes();
     let key = [a, b, c, d, i8::try_from(z).ok()?.to_be_bytes()[0]];
-    let i = TILES.binary_search_by(|row| row[..5].cmp(&key)).ok()?;
-    TILES.get(i).map(|[_, _, _, _, _, kind]| *kind)
+    let tiles = &storage::catalog()?.sites;
+    let i = tiles.binary_search_by(|row| row[..5].cmp(&key)).ok()?;
+    tiles.get(i).map(|[_, _, _, _, _, kind]| *kind)
 }
 
 /// Returns the exact furniture sprite for `origin`, if movable. See [crate::furniture].

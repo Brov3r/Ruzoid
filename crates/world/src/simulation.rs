@@ -74,7 +74,7 @@ pub enum AdmissionError {
 }
 
 /// Returns whether `position` lies within the same tile and floor bounds used by saves.
-fn valid_position([x, y, z]: [f32; 3]) -> bool {
+pub(crate) fn valid_position([x, y, z]: [f32; 3]) -> bool {
     (0.0..65536.0).contains(&x) && (0.0..65536.0).contains(&y) && (-32.0..=31.0).contains(&z)
 }
 
@@ -150,6 +150,30 @@ impl Simulation {
     pub fn position(&self, id: PlayerId, session: SessionId) -> Option<[f32; 3]> {
         let current = self.players.get(&id)?;
         (current.player.session == session).then_some(current.player.position)
+    }
+
+    /// Projects a validated vehicle seat or exit `position` onto `id` in `session`.
+    ///
+    /// The caller must derive the position from a vehicle under world control.
+    /// Returns false for a stale session or an invalid location. Riding does
+    /// not accrue walking credit. See the [admission example](crate::simulation).
+    pub fn place_passenger(
+        &mut self,
+        id: PlayerId,
+        session: SessionId,
+        position: [f32; 3],
+    ) -> bool {
+        let Some(current) = self.players.get_mut(&id) else {
+            return false;
+        };
+        if current.player.session != session || !valid_position(position) {
+            return false;
+        }
+        current.player.position = position;
+        current.sampled_at = self.elapsed;
+        current.distance = 3.0;
+        current.vertical = 1.0;
+        true
     }
 
     /// Accepts a changed `position` for `id` only while `session` owns the player.

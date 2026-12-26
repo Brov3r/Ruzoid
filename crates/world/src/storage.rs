@@ -1,8 +1,8 @@
 //! Searchable Build 42.23.0 addresses of stationary storage.
 //!
 //! The embedded rows contain only the fields needed to identify an endpoint
-//! and apply Ruzoid's loot policy. Lookup allocates no heap storage and never
-//! reads installed game files. A missing row grants no authority.
+//! and apply Ruzoid's loot policy. Call [`prepare`] during startup. Lookups
+//! then allocate nothing and read no files. A missing row grants no authority.
 //!
 //! # Examples
 //!
@@ -13,14 +13,89 @@
 //! ```
 
 use crate::loot::Profile;
+use std::{io, sync::LazyLock};
 
-/// Sorted big-endian X, Y, signed floor, object, slot, profile and instance limit.
-static ROWS: &[[u8; 9]] = include_bytes!("../data/storage.bin").as_chunks::<9>().0;
+mod packing;
+
+/// Numbers of storage slots, furniture sites, indoor runs, doors and additional panes.
+pub(crate) const COUNTS: [usize; 5] = include!(concat!(env!("OUT_DIR"), "/map_counts.rs"));
+
+/// One low-bit-first flag per storage slot, set when automatic loot is disabled.
+static UNSTOCKED: &[u8; COUNTS[0].div_ceil(8)] = include_bytes!("../data/unstocked.bin");
+
+/// The immutable lookup arrays in scanner order.
+pub(crate) struct Index {
+    /// Big-endian X, Y, signed floor, object, slot, profile and instance limit.
+    pub(crate) rows: Box<[[u8; 9]]>,
+    /// Big-endian X, Y, signed floor and furniture kind or zero for a bare floor.
+    pub(crate) sites: Box<[[u8; 6]]>,
+    /// Signed floor, Y, starting X and inclusive horizontal extent.
+    pub(crate) runs: Box<[[u8; 6]]>,
+    /// X, Y, signed floor, door ordinal and eligibility flags.
+    pub(crate) doors: Box<[[u8; 7]]>,
+    /// X, Y, signed floor, pane ordinal and surface flags.
+    pub(crate) windows: Box<[[u8; 7]]>,
+}
+
+/// Publishes all arrays together, including for direct users of the library.
+static INDEX: LazyLock<Option<Index>> = LazyLock::new(|| {
+    Some(Index {
+        rows: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/storage.pack")),
+            COUNTS[0],
+        )?,
+        sites: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/cartons.pack")),
+            COUNTS[1],
+        )?,
+        runs: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/indoor.pack")),
+            COUNTS[2],
+        )?,
+        doors: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/doors.pack")),
+            COUNTS[3],
+        )?,
+        windows: packing::unpack(
+            include_bytes!(concat!(env!("OUT_DIR"), "/windows.pack")),
+            COUNTS[4],
+        )?,
+    })
+});
+
+/// Returns the shared arrays, or nothing if the embedded streams failed validation.
+pub(crate) fn catalog() -> Option<&'static Index> {
+    INDEX.as_ref()
+}
+
+/// Opens the storage, furniture and building indexes once in process memory.
+///
+/// Call this synchronously before starting network or simulation work.
+/// Direct library lookups also initialize on first access. Repeated calls
+/// reuse the same arrays. No map files are read or written at runtime.
+///
+/// # Errors
+///
+/// Returns invalid data if any embedded stream cannot be restored.
+/// No partial index becomes visible.
+///
+/// # Examples
+///
+/// ```
+/// world::storage::prepare()?;
+/// assert!(world::storage::count() > 0);
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn prepare() -> io::Result<()> {
+    catalog()
+        .map(|_| ())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid embedded map indices"))
+}
 
 /// A recognized slot with immutable generation parameters. See [crate::storage].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Slot {
-    /// Server-selected storage and room class.
+    /// Server-selected class. Check [lookup_with_policy] before generating items.
     pub profile: Profile,
     /// Ruzoid instance limit, including nested items.
     pub capacity: u8,
@@ -30,7 +105,7 @@ pub struct Slot {
 ///
 /// See [crate::storage] for lookup examples.
 pub fn count() -> usize {
-    ROWS.len()
+    COUNTS[0]
 }
 
 /// Converts `square` to its wire-sized lookup prefix, or rejects invalid tiles.
@@ -45,20 +120,24 @@ fn prefix([x, y, z]: [i32; 3]) -> Option<[u8; 5]> {
 
 /// Tests whether any known storage object occupies `square` in tile coordinates.
 ///
-/// Invalid or unknown squares return false. See [crate::storage].
+/// Invalid or unknown squares return false. An unavailable catalog reserves
+/// every valid square until the startup error is resolved. See [crate::storage].
 pub fn occupied(square: [i32; 3]) -> bool {
-    prefix(square).is_some_and(|key| ROWS.binary_search_by(|row| row[..5].cmp(&key)).is_ok())
+    prefix(square).is_some_and(|key| {
+        catalog().is_none_or(|map| map.rows.binary_search_by(|row| row[..5].cmp(&key)).is_ok())
+    })
 }
 
 /// Checks that `object` owns every known compartment on `square`.
 ///
 /// The caller has already resolved slot zero of the requested object.
 pub(crate) fn single(square: [i32; 3], object: i16) -> bool {
-    let Some(key) = prefix(square) else {
+    let (Some(key), Some(map)) = (prefix(square), catalog()) else {
         return false;
     };
-    let start = ROWS.partition_point(|row| row[..5] < key[..]);
-    ROWS.iter()
+    let start = map.rows.partition_point(|row| row[..5] < key[..]);
+    map.rows
+        .iter()
         .skip(start)
         .take_while(|row| row[..5] == key)
         .all(|row| i16::from(row[5]) == object)
@@ -69,6 +148,24 @@ pub(crate) fn single(square: [i32; 3], object: i16) -> bool {
 /// No other slot, neighbor or floor can substitute for a missing entry.
 /// Invalid references and unknown profile codes yield no slot. See [crate::storage].
 pub fn lookup(square: [i32; 3], object: i16, index: i16) -> Option<Slot> {
+    lookup_with_policy(square, object, index).map(|(slot, _)| slot)
+}
+
+/// Resolves an exact slot and whether it is eligible for automatic loot.
+///
+/// The tile `square`, `object` and compartment `index` follow [lookup].
+/// A missing address returns nothing. A false second value requires an
+/// initially empty container even when another slot shares its profile.
+/// Already saved contents always take precedence.
+///
+/// # Examples
+///
+/// ```
+/// use world::storage::lookup_with_policy;
+/// assert!(matches!(lookup_with_policy([10605, 9964, 1], 1, 0), Some((_, true))));
+/// assert!(matches!(lookup_with_policy([10609, 9953, 1], 2, 0), Some((_, false))));
+/// ```
+pub fn lookup_with_policy(square: [i32; 3], object: i16, index: i16) -> Option<(Slot, bool)> {
     let [a, b, c, d, z] = prefix(square)?;
     let key = [
         a,
@@ -79,12 +176,15 @@ pub fn lookup(square: [i32; 3], object: i16, index: i16) -> Option<Slot> {
         u8::try_from(object).ok()?,
         u8::try_from(index).ok()?,
     ];
-    let i = ROWS.binary_search_by(|row| row[..7].cmp(&key)).ok()?;
-    let [.., profile, capacity] = *ROWS.get(i)?;
-    (1..=32).contains(&capacity).then_some(Slot {
+    let rows = &catalog()?.rows;
+    let i = rows.binary_search_by(|row| row[..7].cmp(&key)).ok()?;
+    let [.., profile, capacity] = *rows.get(i)?;
+    let slot = (1..=32).contains(&capacity).then_some(Slot {
         profile: Profile::try_from(profile).ok()?,
         capacity,
-    })
+    })?;
+    let eligible = UNSTOCKED.get(i / 8)? & (1 << (i % 8)) == 0;
+    Some((slot, eligible))
 }
 
 #[cfg(test)]

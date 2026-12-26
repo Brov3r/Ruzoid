@@ -164,6 +164,30 @@ impl Index {
             .filter_map(move |(observer, view)| view.sees(point).then_some(observer))
     }
 
+    /// Tests an exact horizontal `point` against the view of session `observer`.
+    ///
+    /// The boundary is inclusive. Missing observers and invalid coordinates
+    /// are outside the view. Fractional vehicle coordinates are never rounded.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use world::{simulation::SessionId, visibility::Index};
+    /// let mut index = Index::default();
+    /// index.upsert(SessionId(1), [100.5, 100.0, 0.0], 13);
+    /// assert!(index.contains_point(SessionId(1), [164.5, 164.0]));
+    /// assert!(!index.contains_point(SessionId(1), [164.6, 164.0]));
+    /// ```
+    pub fn contains_point(&self, observer: SessionId, point: [f32; 2]) -> bool {
+        point.iter().all(|v| (0.0..65536.0).contains(v))
+            && self.members.get(&observer).is_some_and(|view| {
+                view.sees(View {
+                    xy: point,
+                    radius: 0.0,
+                })
+            })
+    }
+
     /// Returns whether `observer` sees `subject` using their current accepted positions.
     ///
     /// Missing sessions and self-pairs return false. See the [module example](crate::visibility).

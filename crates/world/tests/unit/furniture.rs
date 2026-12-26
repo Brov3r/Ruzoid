@@ -143,12 +143,17 @@ fn exclusive_locations() {
 /// Fails on invalid metadata, a duplicate address or unsupported capacity.
 #[test]
 fn carton_tiles() {
+    let tiles = &storage::catalog().unwrap().sites;
+    assert_eq!(
+        tiles.as_flattened(),
+        include_bytes!("../../data/cartons.bin")
+    );
     assert_eq!(
         include_bytes!("../../data/cartons.bin").len(),
-        TILES.len() * 6
+        tiles.len() * 6
     );
-    assert!(TILES.windows(2).all(|p| p[0][..5] < p[1][..5]));
-    for &[a, b, c, d, z, kind] in TILES {
+    assert!(tiles.windows(2).all(|p| p[0][..5] < p[1][..5]));
+    for &[a, b, c, d, z, kind] in tiles {
         let square = [
             i32::from(u16::from_be_bytes([a, b])),
             i32::from(u16::from_be_bytes([c, d])),
