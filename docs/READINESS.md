@@ -24,6 +24,16 @@ For Test, link the exact Rust test name and source file. For other rows,
 link the observation or limitation. The [generator](../.github/scripts/packet_coverage.py)
 checks the table and tests before replacing the chart.
 
+## Map coverage
+
+The [independent map census](../tools/map-audit.md#results-for-build-42230)
+measures placements separately from end-to-end goals. It verifies all
+483,503 static door, window and container declarations on the base map.
+The [garage test](../crates/server/tests/unit/udp/replication/items/doors.rs)
+uses two captured reports through different sections, commits both
+transitions and checks replay after reload. A live Ruzoid client has yet
+to confirm this scenario.
+
 ## Acceptance checks
 
 | Area | Player goal | Status | Evidence or limitation |
@@ -45,7 +55,7 @@ checks the table and tests before replacing the chart.
 | Buildings and map | Access two distinct storage objects on the same square | Test | [unstocked_map_storage_two_ordinals](../crates/server/tests/unit/udp/replication/items/discovery.rs) |
 | Buildings and map | Find appropriate loot in all supported storage families | Partial | [Some indexed slots start empty](../tools/map-audit.md#results-for-build-42230) |
 | Buildings and map | Have walls block movement and access through them | Partial | [Reach masks exist but general collision is missing](AUTONOMY.md#current-implementation) |
-| Buildings and map | Open all sections of a garage door together | Missing | [Multipart panels are excluded](../tools/map-audit.md#results-for-build-42230) |
+| Buildings and map | Open all sections of a garage door together | Test | [garage_members_share_one_revision](../crates/server/tests/unit/udp/replication/items/doors.rs) |
 | Buildings and map | Build a new wall and return after restart | Missing | [Build requests are refused](protocol/REGISTRY.md#runtime-routing) |
 | Health and combat | Bandage an injured arm, reconnect and replace the dressing | Live | [Dressing and injury state](protocol/SOLO.md#observations) |
 | Health and combat | Step on glass barefoot and receive a single wound | Test | [glass_step_requires_entry_and_commits_once](../crates/server/tests/unit/udp/replication/items/glass.rs) |
