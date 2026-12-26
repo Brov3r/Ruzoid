@@ -11,30 +11,61 @@ use std::{
     path::Path,
 };
 
+/// Grid evidence for a passive container declaration.
+#[derive(Clone, Copy, Default)]
+struct Trough {
+    /// Local ephemeral sprite group, absent for ordinary constructors.
+    group: Option<u16>,
+    /// Inward distance to the final sprite of the same group.
+    delta: [u8; 2],
+}
+
 /// Raw sprite information retained only during the local audit.
 #[derive(Clone, Copy, Default)]
 struct Sprite {
-    /// Presence in the installed tile definitions.
+    /// Presence in the initialized sprite name table.
     known: bool,
     /// Position in the transient container-key dictionary.
     primary: Option<usize>,
+    /// Passive container metadata, independent of inventory support.
+    trough: Option<Trough>,
     /// Freezer declarations are independent of primary types.
     freezer: bool,
     /// The client omits these plant pseudo-containers.
     crop: bool,
     /// Ordinary or multipart leaf direction, west 1, north 2.
     door: u8,
+    /// Name of the current sprite selects the fence health profile.
+    fence: bool,
+    /// Original double-door role or garage role offset by eight.
+    segment: u8,
+    /// Garage interior side independent of any room lookup.
+    side: bool,
     /// Glass direction, distinct from an uppercase window frame.
     glass: u8,
     /// Alternate sprite offsets for smashed and removed glass.
     variants: [i32; 2],
     /// Alternate glass variant recognized by the vanilla client loader.
     broken: bool,
+    /// A removed-glass alias takes precedence over a smashed alias.
+    removed: bool,
+    /// Independent class-specific construction before overlay processing.
+    object: bool,
+    /// A wall sprite can absorb an additional matching frame.
+    wall: bool,
+    /// A floor carrying components must be removed before a replacement.
+    entity: bool,
+    /// Trees replace the preceding tree at a position.
+    tree: bool,
+    /// Only vegetation trees require a natural base.
+    planted: bool,
+    /// This sprite supplies a natural tree surface.
+    natural: bool,
     /// Declares a replacement stack.
     stack: bool,
     /// Script handler or custom object construction.
     scripted: bool,
-    /// Disambiguating flags used only for the explanation of missed sites.
+    /// Property hints for order projection and explanations of missed sites.
     hints: Tile,
 }
 
@@ -51,6 +82,7 @@ type Dictionary = HashMap<String, Sprite>;
 /// Rejects invalid files, excessive counts and malformed properties.
 fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
     let mut sprites = Dictionary::new();
+    let mut groups = HashMap::<_, (u16, [u8; 2])>::new();
     for file in [
         "newtiledefinitions",
         "tiledefinitions_erosion",
@@ -71,6 +103,9 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
                 let key = format!("{sheet}_{ordinal}");
                 let mut sprite = Sprite {
                     known: true,
+                    fence: key.contains("fences"),
+                    planted: sheet.starts_with("vegetation_trees"),
+                    natural: sheet.starts_with("blends_natural"),
                     hints: Tile {
                         special_door: key.contains("fences"),
                         ..Tile::default()
@@ -81,8 +116,69 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
                 if patch && let Some(base) = sprites.get(&key) {
                     sprite = *base;
                 }
+                let mut family = [sheet, "", "", ""];
+                let mut feeding = false;
+                let mut grid = None;
                 for _ in 0..src.count(1024)? {
                     let (property, value) = (src.line()?, src.line()?);
+                    match property {
+                        "InteriorSide" => sprite.side = true,
+                        "GroupName" => family[1] = value,
+                        "CustomName" => family[2] = value,
+                        "Facing" => family[3] = value,
+                        "SpriteGridPos" => grid = Some(value),
+                        "IsoType" if value == "IsoFeedingTrough" => feeding = true,
+                        "DoubleDoor" => {
+                            sprite.segment = value
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|v| (1..=8).contains(v))
+                                .ok_or_else(invalid)?
+                        }
+                        "GarageDoor" => {
+                            sprite.segment = 8 + value
+                                .parse::<u8>()
+                                .ok()
+                                .filter(|v| (1..=6).contains(v))
+                                .ok_or_else(invalid)?
+                        }
+                        "tree" => sprite.tree = true,
+                        "wall"
+                        | "WallW"
+                        | "WallN"
+                        | "WallNW"
+                        | "WallNWTrans"
+                        | "WallWTrans"
+                        | "WallNTrans"
+                        | "UnbreakableWindowW"
+                        | "UnbreakableWindowN"
+                        | "UnbreakableWindowNW" => sprite.wall = true,
+                        "WindowW" | "WindowN" => sprite.wall = false,
+                        "EntityScript" | "EntityScriptName" => sprite.entity = true,
+                        "radio" | "signal" | "jukebox" | "lightswitch" | "curtainN"
+                        | "curtainS" | "curtainE" | "curtainW" => sprite.object = true,
+                        "IsoType" if value == "IsoCombinationWasherDryer" => sprite.object = true,
+                        "container"
+                            if matches!(
+                                value,
+                                "barbecue"
+                                    | "barbecuepropane"
+                                    | "fireplace"
+                                    | "campfire"
+                                    | "brazier"
+                                    | "clothingwasher"
+                                    | "clothingdryer"
+                                    | "stove"
+                                    | "woodstove"
+                                    | "microwave"
+                                    | "toaster"
+                                    | "coffeemaker"
+                            ) =>
+                        {
+                            sprite.object = true
+                        }
+                        _ => {}
+                    }
                     match property {
                         "doorN" => sprite.door |= 2,
                         "doorW" => sprite.door |= 1,
@@ -98,6 +194,7 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
                                 types.push(value.to_owned());
                             }
                             sprite.primary = Some(index);
+                            sprite.trough = (value == "trough").then_some(Trough::default());
                             sprite.crop = matches!(
                                 value,
                                 "fruitbusha"
@@ -127,6 +224,31 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
                     if sprites.len() >= 131_072 || key.len() > 256 {
                         return Err(invalid());
                     }
+                    if feeding {
+                        let parse = |s: &str| {
+                            s.parse::<u8>()
+                                .ok()
+                                .filter(|v| *v <= 127)
+                                .ok_or_else(invalid)
+                        };
+                        let pos = match grid {
+                            Some(value) => {
+                                let (x, y) = value.split_once(',').ok_or_else(invalid)?;
+                                [parse(x)?, parse(y)?]
+                            }
+                            None => [0; 2],
+                        };
+                        let next = u16::try_from(groups.len()).map_err(|_| invalid())?;
+                        let (id, high) = groups
+                            .entry(family.map(str::to_owned))
+                            .or_insert((next, [0; 2]));
+                        high[0] = high[0].max(pos[0]);
+                        high[1] = high[1].max(pos[1]);
+                        if let Some(t) = &mut sprite.trough {
+                            t.group = Some(*id);
+                            t.delta = pos;
+                        }
+                    }
                     sprites.insert(key, sprite);
                 }
             }
@@ -135,11 +257,24 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
             return Err(invalid());
         }
     }
+    let maxima: HashMap<_, _> = groups.into_values().collect();
+    for sprite in sprites.values_mut() {
+        if let Some(t) = &mut sprite.trough
+            && let Some(id) = t.group
+        {
+            let high = maxima.get(&id).ok_or_else(invalid)?;
+            t.delta = [
+                high[0].checked_sub(t.delta[0]).ok_or_else(invalid)?,
+                high[1].checked_sub(t.delta[1]).ok_or_else(invalid)?,
+            ];
+        }
+    }
     // IsoWorld.registerFakeJumboTree creates this tree outside TDEF.
     sprites.insert(
         "jumbo_tree_01_0".to_owned(),
         Sprite {
             known: true,
+            tree: true,
             hints: Tile {
                 skip: true,
                 blocks_glass: true,
@@ -167,17 +302,26 @@ fn dictionary(media: &Path, types: &mut Vec<String>) -> Result<Dictionary> {
         if sprite.glass == 0 {
             continue;
         }
-        for offset in sprite.variants {
+        for (i, offset) in sprite.variants.into_iter().enumerate() {
             if offset != 0 {
                 let n = id.checked_add(offset).ok_or_else(invalid)?;
-                variants.push((format!("{sheet}_{n}"), sprite.glass));
+                variants.push((format!("{sheet}_{n}"), *sprite, i == 1));
             }
         }
     }
-    for (name, face) in variants {
+    for (name, source, removed) in variants {
         if let Some(target) = sprites.get_mut(&name) {
-            target.glass |= face;
+            if target.removed && !removed {
+                continue;
+            }
+            if target.broken && target.removed == removed && target.glass != source.glass {
+                return Err(invalid());
+            }
+            target.glass = source.glass;
+            target.hints = source.hints;
+            target.wall = source.wall;
             target.broken = true;
+            target.removed = removed;
         }
     }
     for (name, face, special) in open_doors {
@@ -203,8 +347,12 @@ type Address = [u8; 7];
 enum Family {
     /// One primary or freezer compartment.
     Storage,
+    /// An address-only trough without server inventory.
+    Trough,
     /// A discrete door leaf.
     Door,
+    /// A multipart gate or garage panel, in its initial role.
+    Panel,
     /// A glass pane, including a permanent facade.
     Window,
 }
@@ -214,19 +362,191 @@ enum Family {
 struct Entry {
     /// Family to compare against the raw declaration.
     family: Family,
-    /// Zero if unavailable, otherwise west 1 or north 2.
+    /// A family-specific orientation and initial-state check byte.
     edge: u8,
+}
+
+/// Static movement claims awaiting independent evidence from the source map.
+#[derive(Default)]
+struct Sweeps {
+    /// Number of four-member groups in the compact proof.
+    roots: usize,
+    /// Source cells and chunk numbers that intersect a claimed sweep.
+    chunks: HashSet<(Origin, usize)>,
+    /// Expected member and profile per square, member zero for inward floors.
+    pending: HashMap<[u8; 5], (u8, u8)>,
+    /// Destinations whose indoor flags need comparison with room rectangles.
+    rooms: HashMap<[u8; 5], bool>,
+    /// Destinations covered by at least one indoor rectangle in any cell.
+    inside: HashSet<[u8; 5]>,
+    /// Total rectangle positions inspected, including overlaps.
+    area: usize,
+}
+
+/// Reconstructs individual targets independently of the door generator.
+impl Sweeps {
+    /// Expands the complete sorted `data` into distinct absolute map positions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid control flags, coordinate overflow and shared sweeps.
+    fn load(&mut self, data: &[u8]) -> Result<()> {
+        let rows = records::<6>(data)?;
+        if rows.is_empty() || rows.len() > 125_000 || !rows.is_sorted() {
+            return Err(invalid());
+        }
+        self.roots = rows.len();
+        for &[a, x, b, y, z, flags] in rows {
+            if flags > 15 {
+                return Err(invalid());
+            }
+            let north = flags & 1 != 0;
+            let u = i32::from(u16::from_be_bytes([a, x]));
+            let v = i32::from(u16::from_be_bytes([b, y]));
+            for along in 0..4 {
+                for depth in 0..2 {
+                    let (dx, dy) = if north {
+                        (along, depth)
+                    } else {
+                        (depth, -along)
+                    };
+                    let [a, x] = u16::try_from(u + dx).map_err(|_| invalid())?.to_be_bytes();
+                    let [b, y] = u16::try_from(v + dy).map_err(|_| invalid())?.to_be_bytes();
+                    let pos = [a, x, b, y, z];
+                    let role = if depth == 0 {
+                        u8::try_from(along + 1).map_err(|_| invalid())?
+                    } else {
+                        0
+                    };
+                    if self.pending.insert(pos, (role, flags)).is_some() {
+                        return Err(invalid());
+                    }
+                    self.chunks
+                        .insert(([a, b], usize::from(x / 8) * 32 + usize::from(y / 8)));
+                    if depth == 1 && (along == 0 || along == 3) {
+                        let bit = if along == 0 { 4 } else { 8 };
+                        self.rooms.insert(pos, flags & bit != 0);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks room rectangles in the remainder of `header` at `origin`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or excessive rectangles and out-of-map coordinates.
+    fn rooms(&mut self, header: &mut Input<'_>, origin: Origin) -> Result<()> {
+        if self.rooms.is_empty() {
+            return Ok(());
+        }
+        let [a, b] = origin.map(|c| i32::from(c) * 256);
+        for _ in 0..header.count(65_536)? {
+            let inside = !header.line()?.eq_ignore_ascii_case("emptyoutside");
+            let z = i8::try_from(header.int()?)
+                .map_err(|_| invalid())?
+                .to_be_bytes()[0];
+            for _ in 0..header.count(65_536)? {
+                let x = a.checked_add(header.int()?).ok_or_else(invalid)?;
+                let y = b.checked_add(header.int()?).ok_or_else(invalid)?;
+                let w = header.count(78 * 256)?;
+                let h = header.count(63 * 256)?;
+                self.area += w * h;
+                if self.area > 16_777_216 {
+                    return Err(invalid());
+                }
+                if !inside {
+                    continue;
+                }
+                let x = usize::try_from(x).map_err(|_| invalid())?;
+                let y = usize::try_from(y).map_err(|_| invalid())?;
+                for u in x..x + w {
+                    let [a, x] = u16::try_from(u).map_err(|_| invalid())?.to_be_bytes();
+                    for v in y..y + h {
+                        let [b, y] = u16::try_from(v).map_err(|_| invalid())?.to_be_bytes();
+                        let key = [a, x, b, y, z];
+                        if self.rooms.contains_key(&key) {
+                            self.inside.insert(key);
+                        }
+                    }
+                }
+            }
+            let n = header.count(65_536)?;
+            header.take(n * 12)?;
+        }
+        Ok(())
+    }
+
+    /// Checks actual objects on a claimed `square` against its `layers` and `ranks`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an obstacle, a wrong profile or an extra or absent object.
+    fn inspect(&mut self, square: [u8; 5], layers: &[Sprite], ranks: &[u8]) -> Result<()> {
+        let Some((role, flags)) = self.pending.remove(&square) else {
+            return Ok(());
+        };
+        let mut found = 0;
+        for (s, &rank) in layers.iter().zip(ranks) {
+            let t = s.hints;
+            if !s.known
+                || t.solid
+                || t.solid_trans
+                || s.tree
+                || t.special_surface
+                || t.walls & !s.door != 0
+                || t.door_forced
+                || t.frame != 0
+                || s.glass != 0
+            {
+                return Err(invalid());
+            }
+            match rank {
+                0 if t.floor && t.diamond && s.door == 0 => found |= 1,
+                1 if role != 0
+                    && s.segment == role
+                    && s.door == 1 + (flags & 1)
+                    && s.fence == (flags & 2 != 0) =>
+                {
+                    found |= 2
+                }
+                ATTACHED if t.decoration || (t.floor && t.diamond) => (),
+                _ => return Err(invalid()),
+            }
+        }
+        if found != if role == 0 { 1 } else { 3 } {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// Checks that every claimed stack and destination was accounted for.
+    fn complete(&self) -> bool {
+        self.pending.is_empty()
+            && self
+                .rooms
+                .iter()
+                .all(|(pos, expected)| self.inside.contains(pos) == *expected)
+    }
 }
 
 /// Decoded addresses retained until matched once to a source layer.
 #[derive(Default)]
 struct Index {
+    /// Compact proofs for the two-way movement of double doors.
+    sweeps: Sweeps,
     /// Records still awaiting a matching declaration.
     entries: HashMap<Address, Entry>,
+    /// Two bytes of recorded displacement or a diagnostic sentinel.
+    links: HashMap<Address, [u8; 2]>,
     /// Static furniture and container sites for detecting shared ground tiles.
     occupied: HashSet<[u8; 5]>,
     /// Supported addresses with an exact control direction.
     door_controls: usize,
+    /// Extra ordinary, room-checked gate and climbable control counts.
+    additional: [usize; 3],
     /// Indexed window control markers, independent of room access.
     window_controls: usize,
     /// Operable, unobstructed indoor pane sides, counted once per host.
@@ -300,10 +620,22 @@ impl Index {
     /// Rejects bad lengths, conflicting addresses, invalid faces or missing files.
     fn load(dir: &Path) -> Result<Self> {
         let mut index = Self::default();
+        if dir.join("double-controls.bin").try_exists()? {
+            index
+                .sweeps
+                .load(&read(&dir.join("double-controls.bin"))?)?;
+        }
         let storage = read(&dir.join("storage.bin"))?;
         for &[a, x, b, y, z, obj, slot, _, _] in records(&storage)? {
             index.insert([a, x, b, y, z, obj, slot], Family::Storage, 0)?;
             index.occupied.insert([a, x, b, y, z]);
+        }
+        if dir.join("troughs.bin").try_exists()? {
+            for &[a, x, b, y, z, obj, dx, dy] in records(&read(&dir.join("troughs.bin"))?)? {
+                let key = [a, x, b, y, z, obj, 0];
+                index.insert(key, Family::Trough, 0)?;
+                index.links.insert(key, [dx, dy]);
+            }
         }
         if dir.join("unstocked.bin").try_exists()? {
             let bits = read(&dir.join("unstocked.bin"))?;
@@ -312,8 +644,10 @@ impl Index {
             }
             index.unstocked = bits.iter().map(|b| b.count_ones()).sum();
         }
+        let mut furniture = HashSet::new();
         for &[a, x, b, y, z, _] in records(&read(&dir.join("cartons.bin"))?)? {
             index.occupied.insert([a, x, b, y, z]);
+            furniture.insert([a, x, b, y, z]);
         }
         let doors = read(&dir.join("doors.bin"))?;
         let controls = read(&dir.join("door-controls.bin"))?;
@@ -334,7 +668,7 @@ impl Index {
             for &[a, x, b, y, z, obj, flags] in records(&read(&dir.join("map-doors.bin"))?)? {
                 let edge = flags & 3;
                 let key = [a, x, b, y, z, obj, 0];
-                if !matches!(edge, 1 | 2) || flags & 192 != 0 || !seen.insert([a, x, b, y, z]) {
+                if !matches!(edge, 1 | 2) || !seen.insert([a, x, b, y, z]) {
                     return Err(invalid());
                 }
                 if let Some(old) = index.entries.remove(&key) {
@@ -344,12 +678,30 @@ impl Index {
                     }
                     legacy = legacy.checked_sub(1).ok_or_else(invalid)?;
                 }
-                index.insert(key, Family::Door, edge)?;
+                let extra = flags >> 6;
+                if extra != 0 {
+                    if flags & 16 != 0 || (extra != 3 && flags & 44 == 0) {
+                        return Err(invalid());
+                    }
+                    *index
+                        .additional
+                        .get_mut(usize::from(extra - 1))
+                        .ok_or_else(invalid)? += 1;
+                }
+                index.insert(key, Family::Door, edge | (flags & 224))?;
                 index.door_controls += usize::from(flags & 16 != 0);
                 index.interior_doors += usize::from(flags & 16 != 0 && flags & 12 != 0);
             }
             if legacy != 0 {
                 return Err(invalid());
+            }
+        }
+        if dir.join("door-panels.bin").try_exists()? {
+            for &[a, x, b, y, z, obj, flags] in records(&read(&dir.join("door-panels.bin"))?)? {
+                if obj > 127 || !(1..=14).contains(&(flags >> 4)) {
+                    return Err(invalid());
+                }
+                index.insert([a, x, b, y, z, obj, 0], Family::Panel, flags & !12)?;
             }
         }
         let controls = read(&dir.join("window-controls.bin"))?;
@@ -384,8 +736,23 @@ impl Index {
         }
         index.all_panes = dir.join("window-floors.bin").try_exists()?;
         if index.all_panes {
-            for &[a, x, b, y, z, obj, flags] in records(&read(&dir.join("window-floors.bin"))?)? {
-                index.pane([a, x, b, y, z], obj, flags & 3)?;
+            for &[a, x, b, y, z, obj, flags, metadata] in
+                records(&read(&dir.join("window-floors.bin"))?)?
+            {
+                let state = metadata >> 2;
+                if obj > 126 || state > 6 || (!matches!(state, 0 | 5) && flags & !3 != 0) {
+                    return Err(invalid());
+                }
+                let damage = if matches!(state, 1 | 2) { state } else { 0 };
+                let host = [a, x, b, y, z];
+                let other = index.pane(host, obj, (flags & 3) | (damage << 2))?;
+                if matches!(state, 0 | 5)
+                    && (furniture.contains(&host)
+                        || (state == 5) != furniture.contains(&other)
+                        || (state == 5 && flags & 8 == 0))
+                {
+                    return Err(invalid());
+                }
                 index.window_controls += usize::from(flags & 64 != 0);
                 index.interior_windows +=
                     usize::from(flags & 64 != 0 && (flags >> 2) & (flags >> 4) & 3 != 0);
@@ -396,14 +763,16 @@ impl Index {
 
     /// Registers a pane on `host` with its exact `object` and `edge`.
     ///
+    /// Returns the opposite square for a separate landing check.
+    ///
     /// # Errors
     ///
     /// Rejects invalid faces, out-of-bounds endpoints or duplicate records.
-    fn pane(&mut self, host: [u8; 5], object: u8, edge: u8) -> Result<()> {
+    fn pane(&mut self, host: [u8; 5], object: u8, edge: u8) -> Result<[u8; 5]> {
         let [a, x, b, y, z] = host;
         let mut u = u16::from_be_bytes([a, x]);
         let mut v = u16::from_be_bytes([b, y]);
-        match edge {
+        match edge & 3 {
             1 => u = u.checked_sub(1).ok_or_else(invalid)?,
             2 => v = v.checked_sub(1).ok_or_else(invalid)?,
             _ => return Err(invalid()),
@@ -412,7 +781,8 @@ impl Index {
         let [r, s] = v.to_be_bytes();
         self.shared +=
             usize::from(self.occupied.contains(&host) || self.occupied.contains(&[p, q, r, s, z]));
-        self.insert([a, x, b, y, z, object, 0], Family::Window, edge)
+        self.insert([a, x, b, y, z, object, 0], Family::Window, edge)?;
+        Ok([p, q, r, s, z])
     }
 }
 
@@ -440,6 +810,8 @@ struct Level {
     crops: u64,
     /// Direct primary and freezer slots.
     storage: Count,
+    /// Passive troughs included in the storage denominator only.
+    troughs: Count,
     /// Leaf placements.
     doors: Count,
     /// Pane placements.
@@ -457,6 +829,7 @@ impl Level {
         self.crops += other.crops;
         for (sum, part) in [
             (&mut self.storage, other.storage),
+            (&mut self.troughs, other.troughs),
             (&mut self.doors, other.doors),
             (&mut self.windows, other.windows),
         ] {
@@ -473,7 +846,7 @@ impl Level {
     fn write(self, out: &mut impl Write) -> Result<()> {
         writeln!(
             out,
-            "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.floors,
             self.populated,
             self.layers,
@@ -484,7 +857,10 @@ impl Level {
             self.doors.total,
             self.doors.matched,
             self.windows.total,
-            self.windows.matched
+            self.windows.matched,
+            self.troughs.total,
+            self.troughs.matched,
+            self.storage.matched + self.troughs.matched
         )
     }
 }
@@ -494,6 +870,8 @@ impl Level {
 struct Audit {
     /// Physical addresses read before visiting any source records.
     index: Index,
+    /// All raw trough placements used to verify links across cell boundaries.
+    troughs: HashMap<Address, Trough>,
     /// First observed reason per missing declaration.
     reasons: BTreeMap<&'static str, u64>,
     /// Anonymous primary slot counters keyed by transient type ordinal.
@@ -631,59 +1009,194 @@ impl Stack {
     }
 }
 
-/// Projects the zero-based object ordinal of a single leaf at `at` in `layers`.
+/// Missing layer sentinel outside the signed object index domain.
+const ATTACHED: u8 = u8::MAX;
+
+/// Determines final per-layer object ranks in this independent audit.
 ///
-/// The count includes objects before the leaf and independently inserted
-/// higher-priority walls after it. Attachment presence is inferred from
-/// prior physical targets, including the southeast anchor.
+/// A rank is shifted only when a later insertion or removal affects it.
+/// This allows address comparison without consulting any discovery profile.
 ///
 /// # Errors
 ///
-/// Rejects an ordinal above the physical record width.
-fn door_ordinal(layers: &[Sprite], at: usize) -> Result<u8> {
-    let mut anchors = 0u8;
-    let mut counter = false;
-    let mut base = None;
-    let mut ord = 0u8;
-    for (i, sprite) in layers.iter().enumerate() {
-        let part = sprite.hints;
-        if i == at {
-            continue;
-        }
-        let attached = if part.switch {
-            false
-        } else if part.countertop {
-            counter
-        } else if part.overlay {
-            match (part.attached_se, part.attachment) {
-                (true, _) => anchors & 4 != 0,
-                (false, 0) => anchors != 0,
-                (false, face) => anchors & face != 0,
-            }
-        } else {
-            part.decoration
-        };
-        let replacement =
-            part.floor && part.diamond && !part.transparent_floor && base == Some(true);
-        if attached || replacement {
-            continue;
-        }
-        if part.floor {
-            base.get_or_insert(part.diamond);
-        }
-        counter |= part.anchor;
-        let wall = part.walls | part.glass_wall | part.frame | (u8::from(part.southeast) << 2);
-        anchors |= wall;
-        if i < at || (sprite.door == 0 && (wall != 0 || part.door_frame != 0 || part.ordered_wall))
-        {
-            ord = ord.checked_add(1).ok_or_else(invalid)?;
-        }
+/// Rejects overlong or internally inconsistent stacks in `layers`.
+fn projection(layers: &[Sprite]) -> Result<[u8; 255]> {
+    if layers.len() > 255 {
+        return Err(invalid());
     }
-    Ok(ord)
+    let mut ranks = [ATTACHED; 255];
+    let mut size = 0u8;
+    let mut floor = None;
+    let mut tree = None;
+    let mut attachments = 0;
+    let mut frame_walls = 0;
+    let mut counter = false;
+    for (i, s) in layers.iter().enumerate() {
+        let t = s.hints;
+        if !s.known {
+            continue;
+        }
+        let mut replaced = None;
+        if t.floor
+            && t.diamond
+            && !t.transparent_floor
+            && let Some(base) = floor
+        {
+            let previous: &Sprite = layers.get(base).ok_or_else(invalid)?;
+            if previous.hints.diamond {
+                let prior = std::mem::replace(ranks.get_mut(base).ok_or_else(invalid)?, ATTACHED);
+                if !previous.entity {
+                    *ranks.get_mut(i).ok_or_else(invalid)? = prior;
+                    floor = Some(i);
+                    continue;
+                }
+                replaced = Some(prior);
+                floor = None;
+            }
+        }
+        let independent = s.object || s.door != 0 || s.glass != 0;
+        if !independent {
+            if t.frame != 0 {
+                if t.frame & frame_walls != 0 {
+                    continue;
+                }
+            } else if t.countertop {
+                if counter {
+                    continue;
+                }
+            } else if t.overlay {
+                let candidates = if t.attached_se {
+                    4
+                } else if t.attachment & 1 != 0 {
+                    1
+                } else if t.attachment & 2 != 0 {
+                    2
+                } else {
+                    8
+                };
+                if attachments & candidates != 0 {
+                    continue;
+                }
+            } else if t.decoration {
+                continue;
+            }
+        }
+        if s.tree {
+            if s.planted && !floor.and_then(|n| layers.get(n)).is_some_and(|p| p.natural) {
+                continue;
+            }
+            if let Some(old) = tree.replace(i) {
+                replaced = Some(std::mem::replace(
+                    ranks.get_mut(old).ok_or_else(invalid)?,
+                    ATTACHED,
+                ));
+            }
+        }
+        let before = ranks.get_mut(..i).ok_or_else(invalid)?;
+        if let Some(old) = replaced {
+            size = size.checked_sub(1).ok_or_else(invalid)?;
+            for rank in before.iter_mut() {
+                if *rank != ATTACHED && *rank > old {
+                    *rank -= 1;
+                }
+            }
+        }
+        let cut = t.walls | t.glass_wall | t.frame;
+        let priority = cut != 0 || t.ordered_wall || t.door_frame != 0 || t.southeast;
+        let mut next = size;
+        if s.door == 0 && priority {
+            for (p, &rank) in layers.iter().zip(before.iter()) {
+                if p.door != 0 && rank != ATTACHED {
+                    next = rank;
+                }
+            }
+            for rank in before.iter_mut() {
+                if *rank != ATTACHED && *rank >= next {
+                    *rank = rank.checked_add(1).ok_or_else(invalid)?;
+                }
+            }
+        }
+        *ranks.get_mut(i).ok_or_else(invalid)? = next;
+        size = size.checked_add(1).ok_or_else(invalid)?;
+        if t.floor {
+            floor.get_or_insert(i);
+        }
+        if cut != 0 || t.southeast {
+            attachments |= 8;
+        }
+        if t.southeast {
+            attachments |= 4;
+        } else {
+            attachments |= cut;
+        }
+        if s.segment >= 9 {
+            attachments |= s.door;
+        }
+        attachments |= s.glass;
+        if s.wall && s.door == 0 {
+            frame_walls |= cut | u8::from(t.southeast);
+        }
+        counter |= t.anchor;
+    }
+    Ok(ranks)
 }
 
 /// Compares declarations with the current product indices.
 impl Audit {
+    /// Verifies expected grid destinations once all cells have been visited.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent diagnostic markers, missing rows and bad offsets.
+    fn check_troughs(&self) -> Result<()> {
+        let mut masters = HashMap::new();
+        for (&[a, x, b, y, z, ..], t) in &self.troughs {
+            if t.delta == [0, 0]
+                && let Some(id) = t.group
+            {
+                masters
+                    .entry([
+                        u16::from_be_bytes([a, x]),
+                        u16::from_be_bytes([b, y]),
+                        u16::from(z),
+                    ])
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(id));
+            }
+        }
+        for (key, &bytes) in &self.index.links {
+            let t = self.troughs.get(key).ok_or_else(invalid)?;
+            let &[a, x, b, y, z, ..] = key;
+            let expected = match t.group {
+                None => [254; 2],
+                Some(_) if t.delta == [0, 0] => [0; 2],
+                Some(id) => {
+                    let dest = [
+                        u16::from_be_bytes([a, x])
+                            .checked_add(u16::from(t.delta[0]))
+                            .ok_or_else(invalid)?,
+                        u16::from_be_bytes([b, y])
+                            .checked_add(u16::from(t.delta[1]))
+                            .ok_or_else(invalid)?,
+                        u16::from(z),
+                    ];
+                    if masters.get(&dest) == Some(&Some(id)) {
+                        t.delta
+                    } else {
+                        [255; 2]
+                    }
+                }
+            };
+            if bytes != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "trough role or grid offset mismatch",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Counts a single `family` at `key` using face `edge` when available.
     ///
     /// Returns whether the address matched. A miss increments `reason`.
@@ -727,29 +1240,45 @@ impl Audit {
         {
             self.mixed += 1;
         }
-        let mut ordinal = 0u8;
-        let mut anchor = false;
-        let mut base = None;
+        let ranks = projection(layers)?;
+        self.index.sweeps.inspect(tile, layers, &ranks)?;
         for (i, &s) in layers.iter().enumerate() {
             let t = s.hints;
-            let replaced = t.floor && t.diamond && !t.transparent_floor && base == Some(true);
-            let attached =
-                replaced || t.decoration || (t.overlay && !t.switch) || (t.countertop && anchor);
-            if t.floor && !attached {
-                base.get_or_insert(t.diamond);
-            }
+            let ordinal = *ranks.get(i).ok_or_else(invalid)?;
             let key = [a, x, b, y, z, ordinal, 0];
             if s.door != 0 {
-                let door = [a, x, b, y, z, door_ordinal(layers, i)?, 0];
+                let (class, check) = if s.segment == 0 {
+                    let mut expected = s.door | (u8::from(t.leaf_open) << 5);
+                    if self.index.entries.get(&key).is_some_and(|e| e.edge >= 64)
+                        && !t.door_forced
+                        && !layers.iter().zip(&ranks).any(|(part, &rank)| {
+                            rank != ATTACHED
+                                && (part.hints.solid || part.hints.solid_trans || part.tree)
+                        })
+                    {
+                        expected |= match (s.fence, t.door_hoppable) {
+                            (false, false) => 64,
+                            (true, false) => 128,
+                            (true, true) => 192,
+                            (false, true) => 0,
+                        };
+                    }
+                    (Family::Door, expected)
+                } else {
+                    (
+                        Family::Panel,
+                        (s.segment << 4) | (u8::from(s.side) << 1) | (s.door - 1),
+                    )
+                };
                 let matched = self.account(
                     &mut level.doors,
-                    door,
-                    Family::Door,
-                    s.door,
+                    key,
+                    class,
+                    check,
                     stack.door_reason(s, z != 0 && !self.index.all_doors),
                 );
-                let family = if t.multipart {
-                    "multipart"
+                let family = if s.segment != 0 {
+                    if s.segment > 8 { "garage" } else { "double" }
                 } else if t.special_door {
                     "single_special"
                 } else {
@@ -758,7 +1287,7 @@ impl Audit {
                 let value = self.leaves.entry(family).or_default();
                 value.total += 1;
                 value.matched += u64::from(matched);
-                if t.leaf_open {
+                if t.leaf_open && s.segment == 0 {
                     self.open.total += 1;
                     self.open.matched += u64::from(matched);
                 }
@@ -770,7 +1299,14 @@ impl Audit {
                     &mut level.windows,
                     key,
                     Family::Window,
-                    s.glass,
+                    s.glass
+                        | if s.removed {
+                            8
+                        } else if s.broken {
+                            4
+                        } else {
+                            0
+                        },
                     stack.pane_reason(s, z != 0 && !self.index.all_panes, seam, ordinal),
                 );
             }
@@ -778,15 +1314,29 @@ impl Audit {
                 level.crops += 1;
             } else {
                 if let Some(kind) = s.primary {
-                    let matched = self.account(
-                        &mut level.storage,
-                        key,
-                        Family::Storage,
-                        0,
-                        stack.storage_reason(
-                            t.profile == 0 && (!t.unstocked || self.index.unstocked == 0),
-                        ),
-                    );
+                    let matched = if let Some(t) = s.trough {
+                        if self.troughs.insert(key, t).is_some() {
+                            return Err(invalid());
+                        }
+                        level.storage.total += 1;
+                        self.account(
+                            &mut level.troughs,
+                            key,
+                            Family::Trough,
+                            0,
+                            "storage.passive_trough",
+                        )
+                    } else {
+                        self.account(
+                            &mut level.storage,
+                            key,
+                            Family::Storage,
+                            0,
+                            stack.storage_reason(
+                                t.profile == 0 && (!t.unstocked || self.index.unstocked == 0),
+                            ),
+                        )
+                    };
                     let value = self.types.entry(kind).or_default();
                     value.total += 1;
                     value.matched += u64::from(matched);
@@ -801,10 +1351,6 @@ impl Audit {
                         stack.storage_reason(false),
                     );
                 }
-            }
-            if !attached {
-                ordinal = ordinal.checked_add(1).ok_or_else(invalid)?;
-                anchor |= t.anchor;
             }
         }
         Ok(())
@@ -892,6 +1438,7 @@ fn inspect(
         return Err(invalid());
     }
     let (low, high) = (h.int()?, h.int()?);
+    audit.index.sweeps.rooms(&mut h, origin)?;
     if low < -32 || high > 31 || low > high {
         return Err(invalid());
     }
@@ -926,6 +1473,7 @@ fn inspect(
             return Err(invalid());
         };
         let mut src = Input(pack.get(start..end).ok_or_else(invalid)?);
+        let sweep = audit.index.sweeps.chunks.contains(&(origin, chunk));
         let mut pos = 0;
         while pos < limit {
             let length = src.int()?;
@@ -950,7 +1498,7 @@ fn inspect(
                 let i = usize::try_from(u32::from_le_bytes(raw)).map_err(|_| invalid())?;
                 dictionary.get(i).copied().ok_or_else(invalid)
             };
-            let mut interesting = false;
+            let mut interesting = sweep;
             for &raw in ordinals {
                 let sprite = symbol(raw)?;
                 level.missing += u64::from(!sprite.known);
@@ -1010,7 +1558,7 @@ pub(super) fn run(media: &Path, data: &Path, detail: bool) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     writeln!(
         out,
-        "scope\tcx\tcy\tz\tcell_floors\tpositions\tlayers\tunknown\tcrops\tslots\tindexed_slots\tdoors\tindexed_doors\tpanes\tindexed_panes"
+        "scope\tcx\tcy\tz\tcell_floors\tpositions\tlayers\tunknown\tcrops\tslots\tindexed_slots\tdoors\tindexed_doors\tpanes\tindexed_panes\ttroughs\tindexed_troughs\trecognized_slots"
     )?;
     for &[x, y] in &cells {
         let (low, levels) = inspect(
@@ -1029,6 +1577,13 @@ pub(super) fn run(media: &Path, data: &Path, detail: bool) -> Result<()> {
             }
         }
     }
+    audit.check_troughs()?;
+    if !audit.index.sweeps.complete() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete double-door sweep or mismatched room",
+        ));
+    }
     let mut all = Level::default();
     for (z, level) in totals {
         all.add(level);
@@ -1041,6 +1596,10 @@ pub(super) fn run(media: &Path, data: &Path, detail: bool) -> Result<()> {
         ("cells", cells.len()),
         ("chunks", cells.len() * 1024),
         ("door_controls", audit.index.door_controls),
+        ("double_controls", audit.index.sweeps.roots),
+        ("extra_ordinary", audit.index.additional[0]),
+        ("extra_gates", audit.index.additional[1]),
+        ("extra_hoppable", audit.index.additional[2]),
         ("interior_doors", audit.index.interior_doors),
         ("window_controls", audit.index.window_controls),
         ("interior_windows", audit.index.interior_windows),
@@ -1050,7 +1609,13 @@ pub(super) fn run(media: &Path, data: &Path, detail: bool) -> Result<()> {
         writeln!(out, "metric\t{key}\t{n}")?;
     }
     if !audit.index.entries.is_empty() {
-        for family in [Family::Door, Family::Window, Family::Storage] {
+        for family in [
+            Family::Door,
+            Family::Panel,
+            Family::Window,
+            Family::Storage,
+            Family::Trough,
+        ] {
             let count = audit
                 .index
                 .entries

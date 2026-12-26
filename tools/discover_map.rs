@@ -194,6 +194,8 @@ enum Constructor {
 /// Static facts needed to count objects and candidate slots on a square.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Tile {
+    /// Loader facts independent of placement and gameplay eligibility.
+    order: map_order::Facts,
     /// Indoor plant, south-facing fridge or east-facing fridge, respectively.
     appearance: u8,
     /// Unresolved or special object whose insertion is outside this subset.
@@ -256,8 +258,22 @@ struct Tile {
     door_sound: bool,
     /// Special strength or a forced lock excludes normal door controls.
     special_door: bool,
+    /// Explicit forced lock on this single leaf.
+    door_forced: bool,
+    /// A fence family sets a 100-point health limit.
+    door_fence: bool,
+    /// A climbable leaf clears its key and latch before interaction.
+    door_hoppable: bool,
     /// Multipart frames and moving sections require separate handling.
     multipart: bool,
+    /// Double-door role 1–8 or garage role 9–14 on a real leaf only.
+    door_panel: u8,
+    /// The garage's own side marker, independent of room membership.
+    door_interior: bool,
+    /// Alternate east and south edges for an opened double-door sprite.
+    door_swing: u8,
+    /// Checked closed and opened pair for a movable double panel.
+    door_motion: bool,
     /// Alternate sprite of a single door on an open placement.
     leaf_open: bool,
     /// Additional wall priority after inserting a door in the object list.
@@ -276,6 +292,18 @@ struct Tile {
     wall_type: bool,
     /// Direction of the separate glass pane, distinct from its frame.
     pane: u8,
+    /// Signed offset in the sprite sheet for the shattered glass variant.
+    window_smashed_offset: i16,
+    /// Signed offset in the sprite sheet for the empty glass variant.
+    window_removed_offset: i16,
+    /// Signed offset in the sprite sheet for the open variant.
+    window_open_offset: i16,
+    /// Initial damage translated from the reverse sprite maps.
+    window_damage: u8,
+    /// A stair segment has an explicit landing exception.
+    window_stairs: bool,
+    /// Potentially protects a window on the same edge from impact.
+    window_invincible: bool,
     /// Grime definition for a full-height uninterrupted window.
     full_window: bool,
     /// Commercial glass can be removed after smashing.
@@ -322,6 +350,14 @@ struct Tile {
     profile: u8,
     /// Ordinary primary slot with no verified item generation rule.
     unstocked: bool,
+    /// Dedicated fireplace family, constructed before generic wall overlays.
+    storage_fire: bool,
+    /// A plain ordinal in the original loot pass before damage resolution.
+    storage_prior: bool,
+    /// A passive feeder declaration without general inventory rights.
+    storage_trough: Option<map_storage::Owner>,
+    /// A declaration whose script or item checks require separate authorization.
+    storage_restricted: bool,
     /// Capacity override in local units, zero for the policy default.
     capacity: u8,
     /// Whether a freezer compartment exists.
@@ -338,6 +374,7 @@ impl Tile {
     ///
     /// Rejects nonnumeric capacity declarations.
     fn property(&mut self, key: &str, value: &str) -> Result<()> {
+        self.order.observe(key, value);
         let capacity = || value.parse::<u8>().map(|n| n.max(1)).map_err(|_| invalid());
         match key {
             "DoorWallW" => self.door_wall |= 1,
@@ -357,16 +394,45 @@ impl Tile {
             "CustomItem" => self.custom_item = true,
             "wall" => self.wall_type = true,
             "CustomName" => self.named_door = value == "Door",
-            "forceLocked" | "HoppableW" | "HoppableN" => self.special_door = true,
+            "forceLocked" => {
+                self.special_door = true;
+                self.door_forced = true;
+            }
+            "HoppableW" | "HoppableN" => {
+                self.special_door = true;
+                self.door_hoppable = true;
+            }
             "Material" => self.door_material = value == "Door",
             "DoorSound" => {
                 self.door_sound = matches!(value, "WoodDoor" | "MetalDoor" | "WoodShackDoor")
             }
-            "DoubleDoor" | "DoubleDoor1" | "DoubleDoor2" | "GarageDoor" => self.multipart = true,
+            "DoubleDoor1" | "DoubleDoor2" => self.multipart = true,
+            "DoubleDoor" | "GarageDoor" if value.is_empty() => self.multipart = true,
+            "DoubleDoor" | "GarageDoor" => {
+                let part = value.parse::<u8>().map_err(|_| invalid())?;
+                let code = match (key, part) {
+                    ("DoubleDoor", 1..=8) => part,
+                    ("GarageDoor", 1..=6) => part + 8,
+                    _ => return Err(invalid()),
+                };
+                if self.door_panel != 0 && self.door_panel != code {
+                    return Err(invalid());
+                }
+                self.door_panel = code;
+                self.multipart = true;
+                self.leaf_open = matches!(code, 5..=8 | 12..=14);
+            }
+            "InteriorSide" => self.door_interior = true,
+            "attachedE" => self.door_swing |= 1,
+            "attachedS" => self.door_swing |= 2,
             _ => {}
         }
         match key {
             "GrimeType" if value == "FullWindow" => self.full_window = true,
+            "SmashedTileOffset" => {
+                self.window_smashed_offset = value.parse().map_err(|_| invalid())?
+            }
+            "OpenTileOffset" => self.window_open_offset = value.parse().map_err(|_| invalid())?,
             "GlassRemovedOffset" if value == "12" => self.removes = true,
             "CustomName" if value == "Conditioner" => self.conditioner = true,
             "MoveType" if value == "WallObject" => self.wall_object = true,
@@ -394,6 +460,9 @@ impl Tile {
         match key {
             "WindowW" => self.frame |= 1,
             "WindowN" => self.frame |= 2,
+            "GlassRemovedOffset" => {
+                self.window_removed_offset = value.parse().map_err(|_| invalid())?
+            }
             "windowW" => self.pane |= 1,
             "windowN" => self.pane |= 2,
             "IsClosedState" => self.closed = true,
@@ -414,6 +483,10 @@ impl Tile {
         }
         match key {
             "WallW" => self.opaque |= 1,
+            "stairsBN" | "stairsBW" | "stairsMN" | "stairsMW" | "stairsTN" | "stairsTW" => {
+                self.window_stairs = true
+            }
+            "makeWindowInvincible" => self.window_invincible = true,
             "WallN" => self.opaque |= 2,
             "WallNW" => self.opaque |= 3,
             "DoorWallW"
@@ -464,6 +537,8 @@ impl Tile {
             "Freezer" => self.freezer = true,
             "FreezerCapacity" => self.cold_capacity = capacity()?,
             "container" => {
+                self.storage_fire = matches!(value, "fireplace" | "campfire" | "brazier");
+                self.storage_trough = (value == "trough").then_some(map_storage::Owner::Untyped);
                 self.declaration = match value {
                     "stove" | "microwave" => Some(Constructor::Stove),
                     "barbecue" | "barbecuepropane" => Some(Constructor::Barbecue),
@@ -509,8 +584,14 @@ impl Tile {
                     );
             }
             "CustomName" if value == "Mannequin" => self.exclude(),
-            "CustomName" if value == "Toaster" => self.blocked_storage = true,
-            "GroupName" if matches!(value, "Coffee" | "Espresso") => self.blocked_storage = true,
+            "CustomName" if value == "Toaster" => {
+                self.blocked_storage = true;
+                self.storage_restricted = true;
+            }
+            "GroupName" if matches!(value, "Coffee" | "Espresso") => {
+                self.blocked_storage = true;
+                self.storage_restricted = true;
+            }
             "CustomItem" => self.skip = true,
             "signal" => {
                 self.skip = true;
@@ -550,8 +631,11 @@ impl Tile {
                 }
             }
             "tree" | "WallSE" | "attachedSE" | "doorN" | "doorW" | "windowN" | "windowW"
-            | "WindowN" | "WindowW" | "DoubleDoor" | "GarageDoor" | "EntityScript"
-            | "EntityScriptName" => self.exclude(),
+            | "WindowN" | "WindowW" | "DoubleDoor" | "GarageDoor" => self.exclude(),
+            "EntityScript" | "EntityScriptName" => {
+                self.storage_restricted = true;
+                self.exclude();
+            }
             _ => {}
         }
         Ok(())
@@ -651,6 +735,7 @@ impl Tile {
 /// Rejects malformed or out-of-range definitions in `media`.
 fn definitions(media: &Path) -> Result<HashMap<String, Tile>> {
     let mut tiles = HashMap::new();
+    let mut group = 0u32;
     for file in [
         "newtiledefinitions",
         "tiledefinitions_erosion",
@@ -668,6 +753,7 @@ fn definitions(media: &Path) -> Result<HashMap<String, Tile>> {
             r.line()?;
             r.take(8)?;
             let sheet_id = r.int()?;
+            let mut grids = map_storage::Grids::default();
             for i in 0..r.count(1024)? {
                 let name = format!("{sheet}_{i}");
                 let mut tile = Tile::default();
@@ -679,7 +765,9 @@ fn definitions(media: &Path) -> Result<HashMap<String, Tile>> {
                     }
                     // A second definition replaces the earlier sprite. Only
                     // patch files keep the previous definition's properties.
-                    tile.special_door = name.contains("fences");
+                    tile.order.sheet(sheet);
+                    tile.door_fence = name.contains("fences");
+                    tile.special_door = tile.door_fence;
                     tile.street_edge = file == "newtiledefinitions"
                         && sheet == "blends_street_01"
                         && (8..=11).contains(&i);
@@ -714,15 +802,31 @@ fn definitions(media: &Path) -> Result<HashMap<String, Tile>> {
                     }
                     tiles.entry(name).insert_entry(tile).into_mut()
                 };
+                let mut properties = map_storage::Properties::default();
                 for _ in 0..r.count(1024)? {
-                    target.property(r.line()?, r.line()?)?;
+                    let (key, value) = (r.line()?, r.line()?);
+                    target.property(key, value)?;
+                    properties.observe(key, value);
                 }
+                grids.insert(properties, i, target)?;
             }
+            grids.resolve(sheet, &mut group, &mut tiles)?;
         }
         if !r.0.is_empty() {
             return Err(invalid());
         }
     }
+    map_doors::pairs(&mut tiles)?;
+    tiles.insert(
+        "jumbo_tree_01_0".to_owned(),
+        Tile {
+            skip: true,
+            blocks_glass: true,
+            order: map_order::Facts::jumbo(),
+            ..Tile::default()
+        },
+    );
+    window_floors::prepare(&mut tiles)?;
     Ok(tiles)
 }
 
@@ -775,6 +879,7 @@ impl Cell {
         for _ in 0..r.count(65536)? {
             local.push(tiles.get(r.line()?).copied().unwrap_or(Tile {
                 skip: true,
+                order: map_order::Facts::missing(),
                 ..Tile::default()
             }));
         }
@@ -865,6 +970,13 @@ impl Cell {
                 .tiles
                 .get(usize::try_from(idx).map_err(|_| invalid())?)
                 .ok_or_else(invalid)?;
+            // This pass supplies historical policy and visuals only. The
+            // effective damaged sprite still owns its real object ordinal.
+            if tile.storage_prior && object != 0 {
+                object = object.checked_add(1).ok_or_else(invalid)?;
+                stack = None;
+                continue;
+            }
             let overlay = tile.overlay && !tile.switch;
             // FixStackableObjects replaces the sprite in place. Require
             // a consecutive matching base and the exact level displacement.
@@ -1009,6 +1121,11 @@ impl Cell {
         for (i, raw) in words.iter().enumerate() {
             let idx = usize::try_from(u32::from_le_bytes(*raw)).map_err(|_| invalid())?;
             let tile = self.tiles.get(idx).ok_or_else(invalid)?;
+            // A plain trim reclassified as a damage variant does not
+            // remove an independent solid wall from the reach mask.
+            if tile.storage_prior && i != 0 {
+                continue;
+            }
             ambiguous |= tile.floor != (i == 0)
                 || tile.skip
                 || tile.opening
@@ -1166,7 +1283,10 @@ fn ordinary_door(cell: &Cell, x: u8, y: u8, layers: &[u8]) -> Option<([u8; 4], u
                 return None;
             }
         } else if part.door != 0 {
-            if part.door != wall
+            // The legacy explicit-control list has no initial-open bit.
+            // Paired open variants are handled by the all-floor index.
+            if part.leaf_open
+                || part.door != wall
                 || part.attachment != wall
                 || !part.door_material
                 || !part.door_sound
@@ -1845,6 +1965,12 @@ mod map_doors;
 /// Complete room rectangles shared by floor-aware discovery passes.
 mod map_rooms;
 
+/// Shared base-map object addresses for all placement families.
+mod map_order;
+
+/// Stationary storage projected onto the shared object order.
+mod map_storage;
+
 /// Independent window discovery across the full signed floor range.
 mod window_floors;
 
@@ -1877,10 +2003,17 @@ fn main() -> Result<()> {
     if media == "--doors" {
         let media = args.next().ok_or_else(invalid)?;
         let output = args.next().ok_or_else(invalid)?;
+        let panels = args.next();
+        let controls = args.next();
         if args.next().is_some() {
             return Err(invalid());
         }
-        return map_doors::run(Path::new(&media), Path::new(&output));
+        return map_doors::run(
+            Path::new(&media),
+            Path::new(&output),
+            panels.as_deref().map(Path::new),
+            controls.as_deref().map(Path::new),
+        );
     }
     if media == "--audit" {
         let media = args.next().ok_or_else(invalid)?;
@@ -1904,6 +2037,8 @@ fn main() -> Result<()> {
     let interiors = args.next();
     let facades = args.next();
     let unstocked = args.next();
+    let troughs = args.next();
+    let racks = args.next();
     if args.next().is_some() {
         return Err(invalid());
     }
@@ -1921,6 +2056,8 @@ fn main() -> Result<()> {
     let interiors = interiors.as_deref().map(Path::new);
     let facades = facades.as_deref().map(Path::new);
     let unstocked = unstocked.as_deref().map(Path::new);
+    let troughs = troughs.as_deref().map(Path::new);
+    let racks = racks.as_deref().map(Path::new);
     for path in [
         Some(output),
         cartons,
@@ -1935,6 +2072,8 @@ fn main() -> Result<()> {
         interiors,
         facades,
         unstocked,
+        troughs,
+        racks,
     ]
     .into_iter()
     .flatten()
@@ -1955,6 +2094,8 @@ fn main() -> Result<()> {
     }
     let mut records = Vec::new();
     let mut appearances = Vec::new();
+    let mut ordered_slots = Vec::new();
+    let mut feeders = Vec::new();
     let mut complete: Coverage = [[0; 10]; 63];
     let mut sites = Vec::new();
     let mut barriers = Barriers::default();
@@ -1988,6 +2129,15 @@ fn main() -> Result<()> {
             |layers, position| {
                 let start = records.len();
                 cell.storage_rows(layers, position, &mut records, unstocked.is_some())?;
+                if unstocked.is_some() {
+                    map_storage::collect(
+                        &cell,
+                        layers,
+                        position,
+                        &mut ordered_slots,
+                        &mut feeders,
+                    )?;
+                }
                 if visuals.is_some()
                     && let [x, y, 0] = position
                     && let Some(site) =
@@ -2130,6 +2280,16 @@ fn main() -> Result<()> {
                 || (!endpoints.contains(&key)
                     && sites.binary_search_by(|row| row[..5].cmp(&key)).is_err())
         });
+    }
+    if unstocked.is_some() {
+        let rows = map_storage::merge(&mut records, ordered_slots, &sites)?;
+        if let Some(path) = racks {
+            File::create_new(path)?.write_all(rows.as_flattened())?;
+        }
+    }
+    if let Some(path) = troughs {
+        let links = map_storage::links(feeders, &records)?;
+        File::create_new(path)?.write_all(links.as_flattened())?;
     }
     let policy = separate_policy(&mut records, unstocked.is_some());
     if let Some(path) = unstocked {

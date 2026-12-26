@@ -2,6 +2,145 @@
 
 use super::*;
 
+/// Verifies all eight sweep squares and a room across a cell seam.
+///
+/// # Errors
+///
+/// Propagates an unexpected synthetic header, address or stack rejection.
+///
+/// # Panics
+///
+/// Fails on acceptance of an overlapping root or an extra landing object.
+#[test]
+fn sweep_needs_all_eight_squares_and_indoor_destination() -> Result<()> {
+    let root = [0, 254, 1, 255, 255, 11];
+    let mut bad = Sweeps::default();
+    assert!(bad.load(&[root, root].concat()).is_err());
+    let mut sweep = Sweeps::default();
+    sweep.load(&root)?;
+    assert_eq!(sweep.chunks.len(), 4);
+    let mut floor = Sprite {
+        known: true,
+        ..Sprite::default()
+    };
+    floor.hints.floor = true;
+    floor.hints.diamond = true;
+    for (i, [a, x]) in [[0, 254], [0, 255], [1, 0], [1, 1]].into_iter().enumerate() {
+        let panel = Sprite {
+            known: true,
+            door: 2,
+            segment: u8::try_from(i + 1).unwrap(),
+            fence: true,
+            ..Sprite::default()
+        };
+        sweep.inspect([a, x, 1, 255, 255], &[floor, panel], &[0, 1])?;
+        sweep.inspect([a, x, 2, 0, 255], &[floor], &[0])?;
+    }
+    assert!(!sweep.complete());
+    let mut data = 1i32.to_le_bytes().to_vec();
+    data.extend(b"room\n");
+    for field in [-1i32, 1, 257, 256, 1, 1, 0] {
+        data.extend(field.to_le_bytes());
+    }
+    sweep.rooms(&mut Input(&data), [0, 1])?;
+    assert!(sweep.complete());
+    let mut occupied = Sweeps::default();
+    occupied.load(&root)?;
+    assert!(
+        occupied
+            .inspect([1, 1, 2, 0, 255], &[floor, floor], &[0, 1])
+            .is_err()
+    );
+    Ok(())
+}
+
+/// Rechecks extra control bits from the raw leaf and surviving objects.
+///
+/// # Errors
+///
+/// Propagates an unexpected synthetic identity or projection error.
+///
+/// # Panics
+///
+/// Fails if forced access, incorrect strength or host obstruction is missed.
+#[test]
+fn supplemental_controls_use_the_actual_leaf() -> Result<()> {
+    let mut gate = Sprite {
+        known: true,
+        door: 1,
+        fence: true,
+        ..Sprite::default()
+    };
+    gate.hints.door_hoppable = true;
+    let mut obstacle = Sprite {
+        known: true,
+        ..Sprite::default()
+    };
+    obstacle.hints.solid_trans = true;
+    let check = |layers: &[Sprite], high: u8| -> Result<u64> {
+        let mut audit = Audit::default();
+        let mut level = Level::default();
+        audit
+            .index
+            .insert([1, 0, 2, 0, 0, 0, 0], Family::Door, high | 1)?;
+        audit.site([1, 0, 2, 0, 0], layers, &mut level)?;
+        Ok(level.doors.matched)
+    };
+    assert_eq!(check(&[gate], 192)?, 1);
+    assert_eq!(check(&[gate], 64)?, 0);
+    assert_eq!(check(&[gate, obstacle], 192)?, 0);
+    gate.hints.door_hoppable = false;
+    assert_eq!(check(&[gate], 128)?, 1);
+    gate.fence = false;
+    assert_eq!(check(&[gate], 64)?, 1);
+    gate.hints.door_forced = true;
+    assert_eq!(check(&[gate], 64)?, 0);
+    Ok(())
+}
+
+/// Checks a grid seam and refuses a false link to an unrelated master.
+///
+/// # Errors
+///
+/// Propagates an unexpected synthetic site or link error.
+///
+/// # Panics
+///
+/// Fails if a passive site becomes usable storage or an invalid link passes.
+#[test]
+fn troughs_preserve_denominator_and_check_grid_membership() -> Result<()> {
+    let mut audit = Audit::default();
+    let mut level = Level::default();
+    let child = [1, 255, 1, 7, 253, 0, 0];
+    let master = [2, 0, 1, 7, 253, 0, 0];
+    for (key, delta) in [(child, [1, 0]), (master, [0, 0])] {
+        let [a, x, b, y, z, ..] = key;
+        audit.index.insert(key, Family::Trough, 0)?;
+        audit.index.links.insert(key, delta);
+        let declared = Sprite {
+            known: true,
+            primary: Some(0),
+            trough: Some(Trough {
+                group: Some(7),
+                delta,
+            }),
+            ..Sprite::default()
+        };
+        audit.site([a, x, b, y, z], &[declared], &mut level)?;
+    }
+    assert_eq!((level.storage.total, level.storage.matched), (2, 0));
+    assert_eq!((level.troughs.total, level.troughs.matched), (2, 2));
+    audit.check_troughs()?;
+    audit.troughs.get_mut(&master).unwrap().group = Some(8);
+    assert!(audit.check_troughs().is_err());
+    audit.index.links.insert(child, [255; 2]);
+    audit.check_troughs()?;
+    audit.troughs.get_mut(&master).unwrap().group = None;
+    assert!(audit.check_troughs().is_err());
+    audit.index.links.insert(master, [254; 2]);
+    audit.check_troughs()
+}
+
 /// Creates a two-level pack with a single negative-floor primary and freezer.
 ///
 /// The other 1,023 chunks are structurally present and empty.
@@ -143,5 +282,110 @@ fn compare_door_ordinal_and_edge_independently() -> Result<()> {
     assert!(control(&[3], 0).is_err());
     assert!(control(&[1], 4).is_err());
     assert!(records::<7>(&[0; 6]).is_err());
+    Ok(())
+}
+
+/// Checks independent ordinal shifts from wall priority and tree replacement.
+///
+/// # Errors
+///
+/// Propagates an unexpected projection failure.
+///
+/// # Panics
+///
+/// Fails if a vanished object occupies a slot or the later wall misses the door.
+#[test]
+fn projected_slots_are_physical() -> Result<()> {
+    let normal = Sprite {
+        known: true,
+        ..Sprite::default()
+    };
+    let base = Sprite {
+        hints: Tile {
+            floor: true,
+            diamond: true,
+            ..Tile::default()
+        },
+        ..normal
+    };
+    let tree = Sprite {
+        tree: true,
+        ..normal
+    };
+    let trim = Sprite {
+        hints: Tile {
+            overlay: true,
+            attachment: 1,
+            ..Tile::default()
+        },
+        ..normal
+    };
+    let door = Sprite { door: 2, ..normal };
+    let wall = Sprite {
+        wall: true,
+        hints: Tile {
+            walls: 1,
+            ..Tile::default()
+        },
+        ..normal
+    };
+    let frame = Sprite {
+        hints: Tile {
+            frame: 1,
+            ..Tile::default()
+        },
+        ..normal
+    };
+    let stack = [
+        base,
+        base,
+        trim,
+        tree,
+        door,
+        tree,
+        wall,
+        trim,
+        frame,
+        normal,
+        Sprite::default(),
+    ];
+    let ranks = projection(&stack)?;
+    assert_eq!(
+        &ranks[..stack.len()],
+        &[
+            ATTACHED, 0, 1, ATTACHED, 3, 4, 2, ATTACHED, ATTACHED, 5, ATTACHED
+        ]
+    );
+    assert!(projection(&[normal; 256]).is_err());
+    Ok(())
+}
+
+/// Checks that a wrong garage side or panel profile never matches.
+///
+/// # Errors
+///
+/// Propagates a synthetic fixture error.
+///
+/// # Panics
+///
+/// Fails on accidental acceptance of a single door or different panel.
+#[test]
+fn require_exact_panel_role() -> Result<()> {
+    let mut audit = Audit::default();
+    let mut level = Level::default();
+    let mut member = Sprite {
+        known: true,
+        door: 2,
+        ..Sprite::default()
+    };
+    audit
+        .index
+        .insert([1, 1, 2, 2, 255, 0, 0], Family::Panel, 0xb3)?;
+    audit.site([1, 1, 2, 2, 255], &[member], &mut level)?;
+    member.segment = 11;
+    audit.site([1, 1, 2, 2, 255], &[member], &mut level)?;
+    member.side = true;
+    audit.site([1, 1, 2, 2, 255], &[member], &mut level)?;
+    assert_eq!((level.doors.total, level.doors.matched), (3, 1));
     Ok(())
 }

@@ -6,7 +6,8 @@ limits for the base map. The server
 does not need the installation or this executable at runtime. The scanner neither
 generates items nor verifies that a player may access the listed containers.
 
-See [the independent map census](map-audit.md) for all-floor denominators,
+See [square object order](map-order.md) for shared address rules and
+[the independent map census](map-audit.md) for all-floor denominators,
 index comparisons and unresolved layers.
 
 ## Single doors across floors
@@ -22,6 +23,23 @@ rectangles crossing cell boundaries and omits `emptyoutside` as in
 static host without a solid, solid-transparent or tree obstruction, and a
 normal 500-health leaf without forced locks. Bit 5 identifies the open
 member of the sprite pair derived by `IsoWorld.setOpenDoorProperties`.
+When bit 4 is clear, the two highest bits describe the additional
+single-leaf profiles checked after projecting the object list.
+
+| Bits 7–6 | Profile | Addresses | Initial access |
+| --- | --- | ---: | --- |
+| 00 | No additional control | | Original checks only |
+| 01 | Ordinary leaf, health 500 | 1,106 | Room side or already open |
+| 10 | Gate, health 100 | 43 | Room side or already open |
+| 11 | Climbable gate, health 100 | 1,862 | Both locks clear on toggle |
+
+These profiles check the leaf itself for the fence name, forced locking
+and `HoppableW` or `HoppableN`. A surviving solid, transparent solid or
+tree at the host disqualifies all three. The client can clear the locks
+on a climbable gate without an indoor room. The other profiles preserve
+the distinction between approaching an unlocked door and opening from
+inside. See [single leaves and double doors](../docs/protocol/packets/game-197-SyncIsoObject.md#additional-single-leaves-and-double-doors)
+for the action, persistence and delivery rules.
 
 `CellLoader.DoTileObjectCreation` inserts a single leaf as a special object.
 Only independent objects advance its ordinal. A later wall or frame can
@@ -53,12 +71,108 @@ crate stack retains its address without granting ordinary controls.
 
 The Build 42.23.0 file holds 77,937 single leaves in 545,559 bytes.
 Its SHA-256 is
-`2c1c62c5e5511a9337f65df95b18a9425b9909a2ca81079dbec4bb26bcaef7df`.
-Of 73,199 statically eligible addresses, 53,572 have rooms on both
+`439ceec4b27ecc8dc133d4a8bf13a8830b3bd0460d2d0d521a5f448ad67dbc47`.
+Of 73,199 original eligible addresses, 53,572 have rooms on both
 sides, 8,469 on the host alone and 10,925 only across the leaf. Of
 the 233 remaining addresses, 101 are initially open. This leaves 73,067
-addresses with a verified side or initial opening. Both old door files
-still reproduce their 24,410 ground keys and 24,208 control directions.
+addresses with a verified side or initial opening. The 3,011 additional
+profiles raise the total to 76,078 single-leaf controls. Both old door
+files still reproduce their 24,410 ground keys and 24,208 control directions.
+
+## Multipart door panels
+
+The optional third path in
+`target/discover_map.exe --doors $media target/map-doors.bin target/door-panels.bin`
+enables a separate index of double-door and garage panels. The two
+indices share the object ordering pass. Only the leaf's own declaration
+identifies a panel. Frame decorations and cutaway hints do not qualify.
+Both indices sort on the same six-byte address. In the panel flag byte,
+bit 0 selects west (0) or north (1), bit 1 preserves the garage's
+`InteriorSide` property, and bits 2 and 3 record the same two independent
+room memberships as single doors. The upper nibble represents one of
+these original sprite roles.
+
+| Value | Family | Member | Initially open |
+| --- | --- | --- | --- |
+| 1–4 | Double door | 1–4 | No |
+| 5–8 | Double door | 1–4 | Yes |
+| 9–11 | Garage | Left edge, middle, right edge | No |
+| 12–14 | Garage | Left edge, middle, right edge | Yes |
+
+`IsoWorld.setOpenDoorProperties`, `IsoDoor.getDoubleDoorIndex` and
+`getGarageDoorIndex` establish the open variants. Closed double doors
+progress along increasing X for north edges or decreasing Y for west
+edges. Opening moves the middle members one square perpendicular to the
+outer members. `IsoDoor.getDoubleDoorObject` finds each part on its
+actual footprint and checks its direction and normalized member index.
+Garage sections follow the same longitudinal order. As shown by
+`getGarageDoorPrev` and `getGarageDoorNext`, there can be more than
+one middle section, so membership cannot be inferred by grouping every
+three consecutive rows.
+
+`CellLoader.DoTileObjectCreation` clears the initial double-door locks.
+Garage doors start locked exactly when closed and are not key-locked.
+For a garage, `ToggleDoorActual` tests the actor's side against
+`InteriorSide` separately from building room membership. These static
+records do not authorize a single-leaf toggle. Changing a whole group
+requires live member states and the family-specific obstruction test,
+including vehicle intersections. Open double-door movement also needs
+new object-list positions for the two displaced members.
+
+The panel file contains 12,918 records in 90,426 bytes with SHA-256
+`89347b15ab55337c31ee80f17512b640b66622857edc7a3b8362f49f9b14a55a`.
+Of 9,629 garage sections, 9,545 form 2,898 complete garages, 457 of
+them initially open. The widths of 2, 3, 4, 5 and 6 sections have
+362, 1,340, 1,182, 11 and 3 assemblies respectively. The other 84
+sections retain only their address. The remaining 3,289 panel records
+belong to double doors. There are 528 complete closed groups and 1,177
+other panel addresses, including 68 initially open members. Incomplete
+and inconsistent groups grant no collective control.
+
+### Double-door sweep
+
+Appending `target/double-controls.bin` after the panel path produces
+one six-byte record per eligible, initially closed assembly. The five
+coordinate bytes identify member 1. Bit 0 selects a north edge, bit 1
+selects health 100 instead of 500, and bits 2 and 3 record indoor
+membership of the destinations of members 2 and 3. Other bits are zero.
+This additional pass reads the relevant cells across source boundaries.
+No object names or pictures enter the result.
+
+`IsoDoor.isDoubleDoorObstructed` and `hasSomething4x4` check two adjacent
+2×2 areas. The supported sweep requires diamond flooring on all eight
+squares. Floor attachments and replaced floor layers must consume no
+extra object slots. Only the four corresponding closed panels may add
+objects. Solids, transparent solids, trees, water, other wall edges,
+unknown layers and overlapping sweeps are excluded. Both original and
+alternate sprites have to agree on the family, health and member.
+The closed panel's own matching `DoorWallN` or `DoorWallW` faces outside
+the swept area. `IsoDoor.isSomethingTo` inspects the interior edges from
+the northwest corner of each 2×2 area. A crossing cut or a separate wall
+therefore remains excluded.
+`getSpriteEdge(false)` must put the opened sprites on the outer edges.
+The client uses member-dependent sprite displacements of 5,3,4,4 for
+north-facing leaves and 4,4,5,3 for west-facing leaves. The constructor
+assigns fence sprites health 100. Forced locks with the special 2000
+health profile are excluded.
+
+`IsoDoor.toggleDoubleDoorObject` keeps members 1 and 4 fixed, removes
+the two middle objects and appends their replacements on the inward
+neighbors of members 1 and 4. The reverse transition appends them
+to the original two squares. In this profile both directions preserve
+ordinal 1 after the sole floor and move no other object. The replacement
+keeps the original north flag. This static proof leaves vehicle and
+mutable object intersections, loaded chunks and current state to the
+live action owner. An open bit by itself cannot move a panel.
+
+The 2,016-byte control file has SHA-256
+`4feb46573ce8781e7905a265e5236ee0073123eeb6479aff415a46620839efab`.
+Exactly 336 of the 528 complete groups pass this proof. All have
+health 100 and ordinal 1 on every member. The 2,688 swept squares
+are disjoint. Of the 336 assemblies, 198 stay within one chunk, 118
+span two and 20 span four. The server must consider the entire swept
+area, including cells without a door in the current configuration.
+Live replay across chunk boundaries remains **UNVERIFIED**.
 
 ## Run from the repository root
 
@@ -69,7 +183,7 @@ Use a new output file in an existing directory outside the installation.
 ```powershell
 New-Item -ItemType Directory -Force target | Out-Null
 rustc --edition 2024 -O tools/discover_map.rs -o target/discover_map.exe
-& target/discover_map.exe 'C:\Program Files (x86)\Steam\steamapps\common\ProjectZomboid\media' target/slots.bin target/cartons.bin target/reach.bin target/windows.bin target/pane-sides.bin target/doors.bin target/door-controls.bin target/window-controls.bin target/visuals.bin target/cells.bin target/window-interiors.bin target/facade-panes.bin target/unstocked.bin
+& target/discover_map.exe 'C:\Program Files (x86)\Steam\steamapps\common\ProjectZomboid\media' target/slots.bin target/cartons.bin target/reach.bin target/windows.bin target/pane-sides.bin target/doors.bin target/door-controls.bin target/window-controls.bin target/visuals.bin target/cells.bin target/window-interiors.bin target/facade-panes.bin target/unstocked.bin target/troughs.bin target/racks.bin
 ```
 
 Only use the output after a successful exit. The tool opens the destination
@@ -85,6 +199,8 @@ Only X 0–77 and Y 0–62 are supported. The last two bits of each row must
 be zero. The scanner sets a bit only once, after all 1,024 chunks, including
 empty runs, pass the structural checks and consume the lot pack exactly.
 It writes this file last, after processing all 4,065 distinct cells.
+The SHA-256 digest is
+`3768c1486c6bdf0f92cd521cf3eb0fc22741c956429423a2050d1842884d47a8`.
 
 The [server grid](../docs/protocol/packets/game-039-ServerMap.md)
 counts four server cells along each source-cell axis. A single set bit
@@ -106,6 +222,8 @@ The fifth gives the object index and the last identifies one of three families.
 Fridges must be last in the layer stack with no compressed object indices.
 The existing address scan must also have admitted the primary compartment
 at that exact index. The Build 42.23.0 output occupies 3,534 bytes.
+The SHA-256 digest is
+`fe8842ea9fe69f0430ae48174961e573e14de24a3317abf1d1fda3149019fa73`.
 See [plant initialization](../docs/protocol/packets/game-205-UpdateItemSprite.md)
 and [fridge overlays](../docs/protocol/packets/game-211-UpdateOverlaySprite.md).
 The index contains no graphics, object inventories or random state.
@@ -133,25 +251,24 @@ Selected room hints also specialize storage and counters. Capacities and profile
 are Ruzoid policy. The output contains no room names, sprite identifiers, textures,
 item tables or raw game data.
 
-The reference run processed 4,065 cells and found 266,875 unique addresses
-on 243,055 squares, including 10,599 secondary slots. The 2,401,875-byte
+The reference run processed 4,065 cells and found 284,929 unique addresses
+on 259,681 squares, including 10,769 secondary slots. The 2,564,361-byte
 output has SHA-256
-`49a4e3fd24646b9a01623aaf2cfb67c26d4baf53b4af69ee18fe349b92d586e0`.
+`14ed1321aa45c2f58d4438ebd235b9c1f79bffe4bf49c8e158afc5756c875da0`.
 
 The thirteenth output `unstocked.bin` enables additional ordinary storage.
 Each sorted row has one bit, least significant first. A set bit marks a
-primary Storage slot that never generates items, regardless of room hints.
+Storage or Fridge slot that never generates items, regardless of room hints.
 The [first access](../docs/protocol/packets/game-134-RequestItemsForContainer.md#additional-stationary-storage)
 creates an empty slot only after checking for saved contents and loose
 placements. Omitting the thirteenth output retains the original narrower
 address set to avoid accidentally giving new slots a loot rule.
 
-The scanner uses the sprite's container property, subject to the same
-ordinal and attachment checks as existing slots. It excludes floor stashes,
-crop markers, uncertain constructors and troughs. Earlier window endpoints
-and furniture sites take priority. Of 26,985 additional candidates, 93
-overlapped existing ground window landings. The remaining 26,892 have a
-set bit.
+The original policy pass uses the sprite's container property, subject
+to strict ordinal and attachment checks. It initially excluded 93 of
+26,985 additional candidates that overlapped ground window landings.
+The remaining 26,892 have a set bit. A second pass now handles objects
+that coexist with glass. Movable furniture sites retain their reservation.
 
 The [appliance pass](../docs/protocol/packets/game-134-RequestItemsForContainer.md#appliance-storage-and-nearby-devices)
 accepts independently constructed objects with consistent sprite declarations.
@@ -163,22 +280,37 @@ alone claims no slot. The additional pass rejects mixed freezers, scripted
 entities and conflicting constructors. Lamp discovery retains its original
 stricter basis.
 
-Removing the 46,615 marked rows reproduces all 220,260 original records
-and reach masks byte for byte. The 33,360-byte policy has SHA-256
-`35ad703727eda1999b47813a7fc88881a77e9fe892c29d35def4f97140fcf92f`.
-The [audit](map-audit.md) classifies all 20,928 remaining declarations
-outside the index. They include alternate states and multipart objects
-for which a raw declaration alone cannot establish access.
+The [shared object pass](../docs/protocol/packets/game-134-RequestItemsForContainer.md#shared-object-order)
+resolves another 18,054 addresses, including 390 refrigerated compartments.
+The policy pass and the ordered projection must agree on every existing key.
+All 266,875 previous keys and access masks survived the transition. Exactly
+one previously stocked key had identified shelving at the ordinal of an
+independent wall-mounted fireplace. Its default capacity changes from 10 to
+20 for fresh discoveries, and it starts empty. Shelving at the next ordinal
+also starts empty. Existing saves retain their contents and capacity under
+the original key. The 35,617-byte bitmap marks 64,670 slots and has SHA-256
+`1b16b69d85f819c3855af6f53a66c58f711552156ff7d4676779b9c3bf83502d`.
 
-The 3,533 unsupported profile declarations break down into 2,874 trough
-placements, 460 fireplaces and 199 campfires. Troughs require master
-object resolution. Wall fireplaces take a dedicated constructor before
-the overlay branch. The current attachment model cannot safely derive
-all affected ordinals from that flag. Campfires have sprite-specific
-exceptions in the loader. Do not treat those three families as ordinary
-standalone containers. The other diagnostic categories use the first
-applicable reason in the audit. A square with both an opening and a
-scripted object can therefore fail more than one discovery condition.
+The optional fourteenth output `troughs.bin` accounts for the remaining
+2,874 [passive declarations](../docs/protocol/packets/game-134-RequestItemsForContainer.md#passive-trough-references)
+in the [independent census](map-audit.md). Each eight-byte record contains
+X and Y as big-endian unsigned shorts, a signed floor, the object ordinal
+and two unsigned displacements. The 2,223 typed owners use (0,0). The 231
+resolved members use a positive horizontal or vertical displacement to
+the unique same-grid owner, including across source cells. A missing or
+ambiguous owner uses (255,255) for four members. The 416 declarations
+without the typed class use (254,254). This is separate from slot discovery.
+The 22,992-byte file has SHA-256
+`4b1ee9905334aa379653c2bda5a1cc05c3b2cbd3be4a0a404d09180cd531d818`.
+
+The optional fifteenth output `racks.bin` records each physical
+`clothingrack` before room names influence loot policy. Its 3,689
+sorted unsigned 24-bit big-endian integers are zero-based row numbers
+in `storage.bin`. Of these, 3,625 have the ClothingStore policy and
+64 start empty. The [deposit restriction](../docs/protocol/packets/game-120-ItemTransaction.md#clothing-rack-deposits)
+does not apply to ordinary counters in the same room. The 11,067-byte
+index has SHA-256
+`dfb9b15c3f8c436906e8c28312ebc9fb8e6ca9b10e83651f60bf100bec4d673f`.
 
 The scanner recognizes a limited set of stacks. `IsoGridSquare.FixStackableObjects`
 replaces an upper sprite in place, preserving the object index. Each level must
@@ -325,20 +457,22 @@ compare every restored byte with the original. A mismatch fails the build.
 
 | Index | Source bytes | Embedded bytes |
 | --- | ---: | ---: |
-| Storage slots | 2,401,875 | 564,266 |
+| Storage slots | 2,564,361 | 596,664 |
 | Furniture sites | 102,732 | 33,512 |
-| Storage and furniture | 2,504,607 | 597,778 |
 | Indoor floor runs | 912,720 | 389,333 |
-| Single doors | 545,559 | 224,486 |
-| Supplemental windows | 375,207 | 142,337 |
-| All five streams | 4,338,093 | 1,353,934 |
+| Single doors | 545,559 | 224,515 |
+| Multipart panels | 90,426 | 33,882 |
+| Supplemental windows | 613,128 | 199,886 |
+| **Six packed streams** | **4,828,926** | **1,477,792** |
 
-These are payload sizes before executable linking. Storage and furniture save
-1,906,829 bytes (76.13%). All five streams save 2,984,159 bytes.
-The masks and original ground-level window lists remain separate.
-Cargo checks that the loot mask has the expected length and set bits
-refer only to primary Storage slots. Padding bits must be zero.
-No new dependency, game installation or scanner run is required for Cargo.
+These are payload sizes before executable linking. The packed streams save
+3,351,134 bytes. The masks, original ground-level lists, passive trough
+records (22,992 bytes), rack references (11,067 bytes) and
+reversible double-door roots (2,016 bytes)
+remain separate. Cargo checks that the loot mask has the expected
+length and each set bit refers to an eligible storage or refrigerated
+compartment. Padding bits must be zero. No new dependency, game
+installation or scanner run is required for Cargo.
 
 The five-byte coordinate key becomes the unsigned difference from its
 predecessor, starting at zero. Each stream has three fixed tables sorted
@@ -346,14 +480,16 @@ by decreasing frequency, then by byte order. Codes 0–127 identify a
 complete common row. Other rows use a delta code 128–254 or 255 and
 an unsigned base-128 literal, followed by a suffix code 0–254 or 255
 and the original suffix. The suffix holds four bytes for a slot and one
-for a furniture site or a run. Doors and supplemental windows use two.
+for a furniture site or a run. Door leaves and panels use two bytes.
+Supplemental windows use three.
 New combinations can always be stored literally.
 
-[Bootstrap](../crates/server/src/bootstrap.rs) restores all five arrays
-before starting Tokio, with 4,338,093 bytes of restored records per
+[Bootstrap](../crates/server/src/bootstrap.rs) restores all six arrays
+before starting Tokio, with 4,828,926 bytes of restored records per
 process. The server creates no map files. Binary search retains the
-original row order and mask offsets. Lookups allocate nothing after
-initialization. Direct library callers can prepare the same arrays with
+original row order and mask offsets. Single-address searches allocate
+nothing after initialization. Resolving a garage builds a bounded list
+of up to six members. Direct library callers can prepare the same arrays with
 `world::storage::prepare()` before starting time-sensitive work.
 
 Run the timing test by itself for a cold initialization. It checks every
@@ -373,19 +509,24 @@ The 2026-12-26 release check with the door index present measured
 on the original bytes and 23.308 ms on the restored array. This test
 measures storage lookups only.
 
-With the final 266,875 slots the five-stream restore took 4.830 ms.
+With the earlier 266,875 slots the five-stream restore took 4.830 ms.
 The median sweep took 27.195 ms for the original rows and 28.271 ms
 for the restored rows. These Windows x64 measurements are local samples.
+
+The six-stream Windows x64 release check restored 284,929 slots
+and the other five arrays in 5.432 ms. The median full storage sweep
+took 29.983 ms on the original rows and 32.584 ms after restoration.
+These measurements exclude server startup and subsequent SQLite work.
 
 ## Interaction masks
 
 The optional fourth argument requires the two address outputs. It stores one
-byte for each of the 266,875 sorted slot rows followed by one byte per 17,122
+byte for each of the 284,929 sorted slot rows followed by one byte per 17,122
 sorted furniture sites. Update `crates/world/data/storage.bin`, `cartons.bin`,
-`unstocked.bin` and `reach.bin` from the same successful scan. Compare all four digests.
+`unstocked.bin`, `troughs.bin`, `racks.bin` and `reach.bin` from the same successful scan. Compare all six digests.
 Changing a sort key without changing the length would shift the meaning of
-the masks. The reference `reach.bin` has 283,997 bytes and SHA-256
-`5bebf609e7aa312acaee7e6a095900fbe8b358a2041bdc4ebdba3bd635be8d9a`.
+the masks. The reference `reach.bin` has 302,051 bytes and SHA-256
+`ad04c08cbddec200d033b5d98b0565881351a445726988c2cee6e6bbc0a4381c`.
 
 Bits 0 through 7 indicate a blocked approach from NW, N, NE, W, E, SW, S
 and SE respectively. A zero bit means no confirmed static wall. Standing on
@@ -593,12 +734,18 @@ signed floor layers. The first nonzero storage profile still wins.
 The previous three window lists retain all ground addresses. This
 additional list includes only independent new host squares.
 
-Each sorted seven-byte record has two big-endian u16 coordinates,
+Each sorted eight-byte record has two big-endian u16 coordinates,
 signed i8 Z, a byte object ordinal and a flag byte. Low bits 1 and 2
-mean west and north. Bits 2 and 3 indicate a clear floor on the host
+mean west and north. Bits 2 and 3 indicate an allowed stance on the host
 and neighbor respectively. Bits 4 and 5 indicate room membership on
 those sides. Bit 6 permits a normal opening. Bit 7 identifies a
-verified curtain at the immediately following ordinal.
+verified curtain at the immediately following ordinal. The last byte
+records a host and neighbor glass exclusion in bits 0 and 1 for
+otherwise usable sides. Its upper six bits distinguish ordinary (0),
+shattered (1), glass removed (2), protected (3), unsupported sprite
+(4), mutable (5) and uncertain surface (6). Only ordinary and mutable
+sites can grant actions. The complete sort key is XYZ
+and ordinal, so a corner retains each of its panes.
 
 `CellLoader` creates separate objects for an ordinary wall frame and a
 pane. A wall overlay with a matching wall and a floor overlay on a
@@ -610,22 +757,51 @@ objects count. A permanent lowercase window with a verified smash
 offset creates a single pane whether freestanding or on a matched
 frame. It never grants an opening. The loader reuses or replaces the
 first diamond floor for a second opaque diamond floor, retaining one
-floor object. Ambiguous prefixes, doors mixed with panes, multiple
-panes at one address, exceptional floors, unsupported collision
-shapes and dynamic placements are excluded. Both the actor's side
+floor object. The shared object-order resolver assigns ordinals to
+independent objects, including mixed walls, neighboring storage and
+multiple windows on one square. Ambiguous prefixes cannot identify
+a window reliably. Both the actor's side
 and the other side are checked at the same elevation. Without a floor
 `IsoGridSquare.isFree(false)` cannot authorize an ordinary landing.
 See [multilevel windows](../docs/protocol/packets/game-122-NetTimedAction.md#multilevel-windows).
 
-The Build 42.23.0 output has 53,601 additional addresses, comprising
-120 below ground, 20,555 on the ground and 32,926 above. Its 375,207
+Before resolving ordinals, `IsoWorld` indexes variant offsets within
+each sprite sheet. `IsoSprite.getSprite` adds a signed displacement to
+the numeric suffix. `CellLoader.DoTileObjectCreation` checks the removed
+variant before the smashed variant and constructs the base window with
+the corresponding damage. The open variant is not remapped by that
+loader. Door, light switch and curtain constructors precede the lower
+case window flags. A sprite name alone cannot identify its runtime type.
+The `IsoWindow` constructor reads permanent locking and separate open
+and smash offsets. `IsoWindow.isInvincible` consults the sprite and
+same-axis objects at the host. Mutable sites occur only opposite the
+window. They keep the static host and plain-floor stance, while a
+strike toward the furniture must use its current stored revision and
+collision. Eleven kinds have `solidtrans` and four do not. None has
+`solid`. See [movable landings](../docs/protocol/packets/game-137-AddBrokenGlass.md#movable-furniture).
+
+The Build 42.23.0 output has 76,641 additional addresses, comprising
+137 below ground, 29,632 on the ground and 46,872 above. Its 613,128
 bytes have SHA-256
-`6bc23d9fb10b2d005d7cd9c753c1ec14c443cbd35289aadf9799597f34870af3`.
-Of these addresses, 7 below ground, 2,100 at ground level and 17,948
-above ground have both an operable sprite and a clear interior side.
-Across the four address lists, 40,884 out of 81,805 indexed panes
-satisfy those static first-opening conditions. The remainder include
-fixed panes and windows which support impact only. Initial placement
+`155c1562fcffd32dff4354fa04642a9565c22ccd2518d36d81720e7ebae273ce`.
+Of these addresses, 12 below ground, 8,069 at ground level and 22,511
+above ground have both an operable sprite and an interior stance.
+Across the four address lists, 51,421 out of 104,845 indexed panes
+satisfy those static first-opening conditions. A full ordinal census
+is different from the number of reachable or operable windows.
+
+The supplemental index contains 69,223 intact panes with at least one
+direct stance. Of those, 238 have a movable landing opposite the host,
+including 190 initially bare floors and 48 initially occupied floors.
+These 238 admit 206 two-sided and 32 reverse-only approaches, with 204
+possible first indoor openings. The other 7,418 placements comprise
+5,886 with no verified direct approach, 378 shattered, 302 with glass
+removed and 852 protected. Across the four lists, 65,517 panes admit
+timed strikes from both sides and 31,910 from one side. Initial indoor
+opening is possible from both sides of 195 panes and one side of 51,226.
+The 96 squares hosting two panes each have at
+most one operable window. Their impact records use distinct ordinals,
+even if both face the same direction. Initial placement
 in a procedurally generated basement and nonzero-floor behavior in a
 live session remain **UNVERIFIED**.
 
@@ -660,8 +836,8 @@ clear nine-by-four exterior rectangle with the inspected street base,
 two bare middle strips and the supported shoulder overlays. See
 [parking](../docs/VEHICLES.md#muldraugh-parking-space).
 
-Cargo delta-encodes the indoor runs, single door and supplemental
+Cargo delta-encodes the indoor runs, doors, panels and supplemental
 window addresses with the same codebooks used for storage. It decodes
 and compares each stream byte for byte before embedding it. The startup
-worker restores all five immutable indexes together before admission.
+worker restores all six immutable indexes together before admission.
 The server never scans a client, map pack or game installation.

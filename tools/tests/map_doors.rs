@@ -2,6 +2,134 @@
 
 use super::*;
 
+/// Checks reversible panel ordinals and rejects obstructions and side cuts.
+///
+/// # Panics
+///
+/// Fails if a moving member can displace an object or cross a wall.
+#[test]
+fn reversible_sweep_requires_only_floor_and_last_panel() {
+    let [base, wall, part] = station();
+    let door = Tile {
+        door_panel: 2,
+        door_motion: true,
+        door_fence: true,
+        walls: 1,
+        door_wall: 1,
+        ..part
+    };
+    let attachment = Tile {
+        decoration: true,
+        ..Tile::default()
+    };
+    assert_eq!(sweep_stack(&[base, base, attachment], 0), Some(false));
+    assert_eq!(sweep_stack(&[base, door, attachment], 2), Some(true));
+    assert!(sweep_stack(&[base, door], 0).is_none());
+    assert!(sweep_stack(&[base, wall, door], 2).is_none());
+    assert!(sweep_stack(&[base, door, Tile::default()], 2).is_none());
+    assert!(sweep_stack(&[base, Tile { walls: 3, ..door }], 2).is_none());
+    assert!(
+        sweep_stack(
+            &[
+                base,
+                Tile {
+                    door_motion: false,
+                    ..door
+                }
+            ],
+            2
+        )
+        .is_none()
+    );
+    assert!(
+        sweep_stack(
+            &[
+                base,
+                Tile {
+                    blocks_glass: true,
+                    ..attachment
+                }
+            ],
+            0
+        )
+        .is_none()
+    );
+    assert!(sweep_stack(&[base, door], 3).is_none());
+    assert!(sweep_stack(&[], 0).is_none());
+}
+
+/// Verifies role, strength and outward orientation of the paired sprite.
+///
+/// # Panics
+///
+/// Fails when an inward-facing, unrelated or forced-lock variant is accepted.
+#[test]
+fn movement_requires_a_checked_open_variant() {
+    let closed = Tile {
+        door_panel: 3,
+        door: 2,
+        ..Tile::default()
+    };
+    let open = Tile {
+        door_panel: 7,
+        door: 1,
+        door_swing: 1,
+        leaf_open: true,
+        ..Tile::default()
+    };
+    let check = |alternate| {
+        paired_panel(
+            "test_7",
+            &closed,
+            &HashMap::from([("test_11".into(), alternate)]),
+        )
+    };
+    assert_eq!(check(open), Some(true));
+    assert_eq!(
+        check(Tile {
+            door_swing: 0,
+            ..open
+        }),
+        Some(false)
+    );
+    assert_eq!(
+        check(Tile {
+            door_panel: 6,
+            ..open
+        }),
+        Some(false)
+    );
+    assert_eq!(
+        check(Tile {
+            door_forced: true,
+            ..open
+        }),
+        Some(false)
+    );
+    assert_eq!(
+        check(Tile {
+            door_fence: true,
+            ..open
+        }),
+        Some(false)
+    );
+}
+
+/// Exercises both orientations across a source cell boundary.
+///
+/// # Panics
+///
+/// Fails on coordinate wraparound or a signed floor mismatch.
+#[test]
+fn sweep_crosses_cells_without_wrapping() {
+    let n = footprint([0, 255, 1, 255, 254], true).unwrap();
+    assert_eq!(n[7], [1, 2, 2, 0, 254]);
+    let w = footprint([0, 255, 1, 0, 255], false).unwrap();
+    assert_eq!(w[7], [1, 0, 0, 253, 255]);
+    assert!(footprint([0, 0, 0, 0, 0], false).is_none());
+    assert!(footprint([255, 254, 1, 0, 0], true).is_none());
+}
+
 /// Creates a floor, door wall and ordinary west leaf in loader order.
 fn station() -> [Tile; 3] {
     [
@@ -288,4 +416,71 @@ fn addressable_does_not_imply_controllable() {
     assert_eq!(leaf(&[floor, opening, frame, door]), Some((3, 1)));
     assert_eq!(leaf(&[floor, wall, door, base, upper]), Some((2, 1)));
     assert!(leaf(&[floor, base, upper, wall, door]).is_none());
+}
+
+/// Distinguishes panel roles, garage access and ordinary decorative frames.
+///
+/// # Errors
+///
+/// Propagates an unexpected synthetic metadata rejection.
+///
+/// # Panics
+///
+/// Fails on an out-of-range role, a changed zero ordinal, a missing open
+/// flag or a garage incorrectly accepted as an ordinary leaf.
+#[test]
+fn garage_and_double_profiles() -> Result<()> {
+    let mut garage = Tile::default();
+    garage.property("doorN", "")?;
+    garage.property("GarageDoor", "5")?;
+    garage.property("InteriorSide", "")?;
+    assert_eq!(panel(&[garage]), Some((0, 0xd3)));
+    assert!(garage.leaf_open);
+    assert_eq!(leaf(&[garage]), None);
+    let mut double = Tile::default();
+    double.property("doorW", "")?;
+    double.property("DoubleDoor", "4")?;
+    let [base, wall, _] = station();
+    assert_eq!(panel(&[base, double, wall]), Some((2, 0x40)));
+    assert!(panel(&[double, garage]).is_none());
+    assert!(double.property("GarageDoor", "1").is_err());
+    assert!(Tile::default().property("GarageDoor", "7").is_err());
+    assert!(Tile::default().property("DoubleDoor", "0").is_err());
+    let mut painted = wall;
+    painted.property("DoubleDoor2", "")?;
+    assert!(panel(&[base, painted]).is_none());
+    Ok(())
+}
+
+/// Verifies climbability on the selected leaf and ground-independent clearance.
+///
+/// # Panics
+///
+/// Fails on an unlock granted by neighboring trim or a missed obstruction.
+#[test]
+fn supplemental_controls_use_the_leaf_and_live_objects() {
+    let [base, wall, mut door] = station();
+    let rail = Tile {
+        door_hoppable: true,
+        ..wall
+    };
+    assert_eq!(supplemental(&[base, rail, door], 1), 0);
+    assert_eq!(supplemental(&[rail, door], 5), 64);
+    door.door_fence = true;
+    assert_eq!(supplemental(&[base, rail, door], 1), 0);
+    assert_eq!(supplemental(&[base, rail, door], 33), 128);
+    door.door_hoppable = true;
+    assert_eq!(supplemental(&[base, door], 1), 192);
+    let crate_tile = Tile {
+        solid_trans: true,
+        ..Tile::default()
+    };
+    assert_eq!(supplemental(&[base, door, crate_tile], 1), 0);
+    let trim = Tile {
+        decoration: true,
+        ..crate_tile
+    };
+    assert_eq!(supplemental(&[base, door, trim], 1), 192);
+    door.door_forced = true;
+    assert_eq!(supplemental(&[base, door], 5), 0);
 }

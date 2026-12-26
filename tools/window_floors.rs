@@ -4,7 +4,7 @@
 //! only relevant packs to classify the two same-floor surfaces, including
 //! a possible neighboring cell. No tile names or artwork leave the scanner.
 
-use super::{Cell, Tile, definitions, invalid, read};
+use super::{Cell, Tile, definitions, invalid, map_order, read};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -17,6 +17,75 @@ type Address = [u8; 5];
 
 /// Cell-local floor location. Both coordinates are in 0 through 255.
 type Local = [u8; 3];
+
+/// Binds damage variants in `tiles` to the corresponding closed sprite.
+///
+/// The removed variant has precedence over shattered glass. A signed
+/// displacement is relative to the source suffix in the same sheet.
+///
+/// # Errors
+///
+/// Rejects an invalid suffix or conflicting edge directions at a single
+/// damage variant. No map data is written by this step.
+pub(super) fn prepare(tiles: &mut HashMap<String, Tile>) -> Result<()> {
+    let mut variants = HashMap::<String, Tile>::new();
+    let mut invalid_offsets = Vec::new();
+    let mut bases: Vec<_> = tiles.iter().filter(|(_, t)| t.pane != 0).collect();
+    bases.sort_unstable_by_key(|(name, _)| *name);
+    for (name, original) in bases {
+        let (sheet, suffix) = name.rsplit_once('_').ok_or_else(invalid)?;
+        let index = suffix.parse::<i32>().map_err(|_| invalid())?;
+        for (offset, state) in [
+            (original.window_smashed_offset, 1),
+            (original.window_removed_offset, 2),
+            (original.window_open_offset, 0),
+        ] {
+            if offset == 0 {
+                continue;
+            }
+            let target = index.checked_add(i32::from(offset)).ok_or_else(invalid)?;
+            let id = format!("{sheet}_{target}");
+            if !tiles.contains_key(&id) {
+                invalid_offsets.push((name.clone(), state));
+                continue;
+            }
+            if state == 0 {
+                continue;
+            }
+            let mut mapped = *original;
+            mapped.window_damage = state;
+            mapped.smashable = false;
+            mapped.opens = false;
+            if let Some(other) = variants.get(&id) {
+                if other.window_damage > state {
+                    continue;
+                }
+                if other.window_damage == state {
+                    if other.pane != mapped.pane {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+            }
+            variants.insert(id, mapped);
+        }
+    }
+    for (name, state) in invalid_offsets {
+        let tile = tiles.get_mut(&name).ok_or_else(invalid)?;
+        match state {
+            0 => tile.window_open_offset = 0,
+            1 => tile.window_smashed_offset = 0,
+            _ => tile.window_removed_offset = 0,
+        }
+    }
+    for (target, mut variant) in variants {
+        if let Some(tile) = tiles.get_mut(&target) {
+            variant.storage_prior = super::map_storage::prior(tile);
+            *tile = variant;
+        }
+    }
+    Ok(())
+}
 
 /// Updates the room bits on previously indexed ground `panes` and `facades`.
 ///
@@ -65,6 +134,8 @@ struct Candidate {
     ordinal: u8,
     /// Axis in bits 0–1, ordinary operation and direct curtain in 6–7.
     kind: u8,
+    /// State before player actions, with zero denoting a usable intact model.
+    state: u8,
 }
 
 /// Resolves a tile layer `word` in the current `cell` or reports absence.
@@ -73,157 +144,150 @@ fn tile<'a>(cell: &'a Cell, word: &[u8; 4]) -> Option<&'a Tile> {
         .get(usize::try_from(u32::from_le_bytes(*word)).ok()?)
 }
 
-/// Finds one supported intact window in `layers` at local `position` in `cell`.
+/// Decodes the bounded tile ordinals in `layers` against the current `cell`.
 ///
-/// The presence of an actual floor affects the ordinal, independently
-/// of room membership. Omit unknown insertion rules and mixed door stacks.
-fn candidate(cell: &Cell, position: Local, layers: &[u8]) -> Option<Candidate> {
+/// # Errors
+///
+/// Rejects partial records, oversized stacks and unknown layer indices.
+fn stack(cell: &Cell, layers: &[u8]) -> Result<Vec<Tile>> {
     let (words, []) = layers.as_chunks::<4>() else {
-        return None;
+        return Err(invalid());
     };
-    let mut slot = 0_u8;
-    let mut floor = false;
-    let mut wall = 0;
-    let mut frame = 0;
-    let mut found = None;
-    for (i, word) in words.iter().enumerate() {
-        let part = tile(cell, word)?;
-        if part.special_surface || part.door != 0 || part.door_frame != 0 || part.door_wall != 0 {
-            return None;
-        }
-        if part.pane != 0 {
-            let axis = part.pane;
-            if !matches!(axis, 1 | 2)
-                || !part.smashable
-                || found.is_some()
-                || slot > 126
-                || part.blocks_glass
-                || part.decoration
-                || part.overlay
-            {
-                return None;
-            }
-            let fixed = part.permanent
-                && !part.opens
-                && !part.closed
-                && part.frame == 0
-                && (frame == 0 || frame == axis)
-                && wall & axis == 0
-                && part.attachment == 0
-                && part.glass_wall == 0;
-            let combined = part.frame == axis && frame == 0 && part.permanent && !part.opens;
-            let separate =
-                frame == axis && part.frame == 0 && part.closed && part.attachment == axis;
-            if !combined && !separate && !fixed {
-                return None;
-            }
-            let operable = separate && part.opens && !part.permanent;
-            let attached = operable
-                && words
-                    .get(i + 1)
-                    .and_then(|next| tile(cell, next))
-                    .is_some_and(|p| {
-                        p.drape == axis
-                            && p.attachment == axis
-                            && p.window_object
-                            && p.movable
-                            && !p.skip
-                            && !p.decoration
-                            && !p.overlay
-                            && !p.blocks_glass
-                            && !p.special_surface
-                            && !p.countertop
-                            && !p.switch
-                    });
-            found = Some((
-                slot,
-                axis | (u8::from(operable) << 6) | (u8::from(attached) << 7),
-            ));
-        } else if found.is_some() {
-            continue;
-        } else if part.frame != 0 {
-            if frame != 0
-                || wall & part.frame != 0
-                || !matches!(part.frame, 1 | 2)
-                || part.overlay
-                || part.decoration
-            {
-                return None;
-            }
-            frame = part.frame;
-        } else if part.skip || part.anchor || part.countertop || part.carton != 0 {
-            return None;
-        } else if part.decoration {
-            if !floor || part.overlay || part.diamond || part.switch {
-                return None;
-            }
-            continue;
-        } else if part.overlay && !part.switch {
-            if !matches!(part.attachment, 1 | 2) || part.attachment & (wall | frame) == 0 {
-                return None;
-            }
-            continue;
-        } else if part.floor {
-            if floor && slot == 1 && part.plain() {
-                continue;
-            }
-            if floor || slot != 0 || !part.diamond {
-                return None;
-            }
-            floor = true;
-        } else if matches!(part.opaque, 1 | 2)
-            && part.opaque == part.walls
-            && frame == 0
-            && wall == 0
-            && !part.opening
-            && !part.blocks_glass
-            && !part.movable
-        {
-            wall = part.opaque;
-        } else if part.walls != 0 || part.blocks_glass || (!part.movable && !part.attached_floor) {
-            // A second wall may change frame insertion. Unidentified
-            // scenery can also disappear during client object creation.
-            return None;
-        }
-        slot = slot.checked_add(1)?;
+    if words.len() > usize::from(u8::MAX) {
+        return Err(invalid());
     }
-    let (ordinal, kind) = found?;
+    words
+        .iter()
+        .map(|word| tile(cell, word).copied().ok_or_else(invalid))
+        .collect()
+}
+
+/// Checks if the sprite `pane` creates a real window before any decoration handling.
+fn is_window(pane: &Tile) -> bool {
+    matches!(pane.pane, 1 | 2) && pane.door == 0 && !pane.switch && pane.drape == 0 && !pane.curtain
+}
+
+/// Finds all window ordinals at `position` in `cell` from the original `layers`.
+///
+/// Skips allocation for a square without panes. A separate curtain must be
+/// the next independent object on the same axis. Unsupported models still
+/// have an address but cannot acquire interaction rights.
+///
+/// # Errors
+///
+/// Rejects malformed indices, unresolved object lists and impossible map edges.
+fn candidates(cell: &Cell, position: Local, layers: &[u8]) -> Result<Vec<Candidate>> {
+    if !layers
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|w| tile(cell, w).is_some_and(is_window))
+    {
+        return Ok(Vec::new());
+    }
+    let parts = stack(cell, layers)?;
+    let order = map_order::resolve(&parts).ok_or_else(invalid)?;
     let [a, b] = cell.origin;
     let [x, y, z] = position;
     let host = [a, x, b, y, z];
-    let mut other = host;
-    if kind & 3 == 1 {
-        [other[0], other[1]] = u16::from_be_bytes([a, x]).checked_sub(1)?.to_be_bytes();
-    } else {
-        [other[2], other[3]] = u16::from_be_bytes([b, y]).checked_sub(1)?.to_be_bytes();
+    let mut found = Vec::new();
+    for (layer, part) in parts.iter().enumerate().filter(|(_, t)| is_window(t)) {
+        let ordinal = order.ordinal(layer).ok_or_else(invalid)?;
+        let axis = part.pane;
+        let mut other = host;
+        if axis == 1 {
+            [other[0], other[1]] = u16::from_be_bytes([a, x])
+                .checked_sub(1)
+                .ok_or_else(invalid)?
+                .to_be_bytes();
+        } else {
+            [other[2], other[3]] = u16::from_be_bytes([b, y])
+                .checked_sub(1)
+                .ok_or_else(invalid)?
+                .to_be_bytes();
+        }
+        let protected = part.window_invincible
+            || parts.iter().enumerate().any(|(i, t)| {
+                t.window_invincible
+                    && (t.frame | t.walls | t.pane | t.glass_wall) & axis != 0
+                    && order.ordinal(i).is_some()
+            });
+        let state = if part.window_damage != 0 {
+            part.window_damage
+        } else if protected {
+            3
+        } else if part.window_smashed_offset == 0 {
+            4
+        } else {
+            0
+        };
+        let operable = state == 0 && part.closed && part.window_open_offset != 0 && !part.permanent;
+        let attached = operable
+            && parts.get(layer + 1).is_some_and(|p| {
+                order.ordinal(layer + 1) == ordinal.checked_add(1)
+                    && p.drape == axis
+                    && p.attachment == axis
+                    && p.window_object
+                    && p.movable
+                    && !p.skip
+                    && !p.decoration
+                    && !p.overlay
+                    && !p.blocks_glass
+                    && !p.special_surface
+                    && !p.countertop
+                    && !p.switch
+            });
+        found.push(Candidate {
+            host,
+            other,
+            ordinal,
+            kind: axis | (u8::from(operable) << 6) | (u8::from(attached) << 7),
+            state,
+        });
     }
-    Some(Candidate {
-        host,
-        other,
-        ordinal,
-        kind,
-    })
+    Ok(found)
 }
 
-/// Checks a complete same-story landing stack from `cell`.
+/// Direction-independent surface predicates for a square next to a real window.
+#[derive(Clone, Copy, Default)]
+struct Surface {
+    /// A player can stand on this side of the window.
+    stand: bool,
+    /// Loose glass can be placed here after a strike from the other side.
+    glass: bool,
+}
+
+/// Resolves `layers` in `cell` after attachments, replacements and skipped trees.
 ///
-/// A clear surface needs a solid floor. A known obstruction or a void
-/// returns false, whereas an exceptional or unresolved surface yields none.
-fn clear(cell: &Cell, layers: &[u8]) -> Option<bool> {
-    let (words, []) = layers.as_chunks::<4>() else {
-        return None;
-    };
+/// Requires a floor or stairs before authorizing a stance on furniture.
+/// Solid-transparent furniture at the window can support the character
+/// without meeting the independent `isFree(false)` landing rule.
+///
+/// # Errors
+///
+/// Rejects an unresolved layer or an invalid stack.
+fn surface(cell: &Cell, layers: &[u8]) -> Result<Surface> {
+    let parts = stack(cell, layers)?;
+    let order = map_order::resolve(&parts).ok_or_else(invalid)?;
     let mut floor = false;
-    let mut blocked = false;
-    for word in words {
-        let p = tile(cell, word)?;
-        if p.special_surface || (p.skip && p.frame == 0 && p.pane == 0) {
-            return None;
+    let mut stairs = false;
+    let mut solid = false;
+    let mut furniture = false;
+    let mut tree = false;
+    for (layer, part) in parts.iter().enumerate() {
+        if order.ordinal(layer).is_none() {
+            continue;
         }
-        floor |= p.floor;
-        blocked |= p.blocks_glass;
+        floor |= part.floor;
+        stairs |= part.window_stairs;
+        solid |= part.solid;
+        furniture |= part.solid_trans;
+        tree |= part.order.tree;
     }
-    Some(floor && !blocked)
+    Ok(Surface {
+        stand: (floor || stairs) && !solid && !tree,
+        glass: stairs || (floor && !solid && !furniture && !tree),
+    })
 }
 
 /// Loads a full cell and its layers by `origin` using verified `tiles` and `map`.
@@ -276,6 +340,13 @@ pub(super) fn run(media: &Path, data: &Path, output: &Path) -> Result<()> {
         furniture.insert([a, x, b, y, z]);
     }
     let tiles = definitions(&media)?;
+    for tile in tiles.values() {
+        if let Some(kind) = tile.variant()
+            && (tile.solid || tile.solid_trans != (kind <= 11))
+        {
+            return Err(invalid());
+        }
+    }
     let map = media.join("maps").join("Muldraugh, KY");
     let rooms = super::map_rooms::interiors(&map)?;
     let mut origins = HashSet::new();
@@ -300,11 +371,16 @@ pub(super) fn run(media: &Path, data: &Path, output: &Path) -> Result<()> {
         }
         let (cell, pack) = source(&map, &tiles, origin)?;
         cell.scan(&pack, |layers, position| {
-            if let Some(window) = candidate(&cell, position, layers)
-                && !known.contains(&window.host)
-                && !furniture.contains(&window.host)
-                && !furniture.contains(&window.other)
-            {
+            for mut window in candidates(&cell, position, layers)? {
+                if known.contains(&window.host) {
+                    continue;
+                }
+                if furniture.contains(&window.host) {
+                    return Err(invalid());
+                }
+                if window.state == 0 && furniture.contains(&window.other) {
+                    window.state = 5;
+                }
                 if pending.len() >= 524_288 {
                     return Err(invalid());
                 }
@@ -329,12 +405,12 @@ pub(super) fn run(media: &Path, data: &Path, output: &Path) -> Result<()> {
             // An unpopulated lotpack location has no solid floor.
             surfaces.insert(
                 [a, x, b, y, z],
-                (Some(false), rooms.contains(&[a, x, b, y, z])),
+                (Surface::default(), rooms.contains(&[a, x, b, y, z])),
             );
         }
         cell.scan(&pack, |layers, position @ [x, y, z]| {
             if positions.contains(&position) {
-                surfaces.get_mut(&[a, x, b, y, z]).ok_or_else(invalid)?.0 = clear(&cell, layers);
+                surfaces.get_mut(&[a, x, b, y, z]).ok_or_else(invalid)?.0 = surface(&cell, layers)?;
             }
             Ok(())
         })?;
@@ -345,29 +421,42 @@ pub(super) fn run(media: &Path, data: &Path, output: &Path) -> Result<()> {
         other,
         ordinal,
         kind,
+        mut state,
     } in pending
     {
-        let Some(&(Some(h), inside)) = surfaces.get(&host) else {
-            continue;
-        };
-        let Some(&(Some(o), neighbor)) = surfaces.get(&other) else {
-            continue;
-        };
-        if !h && !o {
-            continue;
-        }
+        let &(h, inside) = surfaces.get(&host).ok_or_else(invalid)?;
+        let (o, neighbor) = surfaces.get(&other).copied().unwrap_or_else(|| {
+            if state == 0 {
+                state = 6;
+            }
+            (Surface::default(), false)
+        });
         let [a, x, b, y, z] = host;
-        let flags = kind
-            | (u8::from(h) << 2)
-            | (u8::from(o) << 3)
-            | (u8::from(inside) << 4)
-            | (u8::from(neighbor) << 5);
-        records.push([a, x, b, y, z, ordinal, flags]);
+        if state == 5 && !o.stand {
+            return Err(invalid());
+        }
+        let flags = if matches!(state, 0 | 5) {
+            kind | (u8::from(h.stand) << 2)
+                | (u8::from(o.stand) << 3)
+                | (u8::from(inside) << 4)
+                | (u8::from(neighbor) << 5)
+        } else {
+            kind & 3
+        };
+        let metadata =
+            (state << 2) | u8::from(h.stand && !h.glass) | (u8::from(o.stand && !o.glass) << 1);
+        records.push([a, x, b, y, z, ordinal, flags, metadata]);
     }
     records.sort_unstable();
+    // At most one managed opening per host is representable by
+    // the existing control table. Fixed panes have independent impacts.
+    let mut managed = HashSet::new();
     if records
-        .windows(2)
-        .any(|p| matches!(p,[a,b] if a.get(..5)==b.get(..5)))
+        .iter()
+        .any(|&[a, x, b, y, z, _, flags, _]| flags & 64 != 0 && !managed.insert([a, x, b, y, z]))
+        || records
+            .windows(2)
+            .any(|p| matches!(p,[a,b] if a.get(..6)==b.get(..6)))
     {
         return Err(invalid());
     }
